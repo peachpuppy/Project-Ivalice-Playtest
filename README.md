@@ -1,5 +1,31 @@
 # Project Ivalice: FFTA2 as a native PC game
 
+This is a hobby project to bring *Final Fantasy Tactics A2* to PC properly. Not an emulator: the
+game's own code gets translated and compiled into a real Windows program, on your own PC, from
+your own cartridge copy.
+
+The big extra is an optional **widescreen mode**: one 16:9 screen with the battle, town and menu
+layouts redrawn to fit, instead of two little DS screens side by side. You can still play the
+original two-screen layout if you prefer.
+
+It's playable from New Game well into the story, and I'm looking for playtesters to find what
+breaks. No game files are included and none will ever be shared: you need your own copy.
+
+## Download and play (Windows 10/11, 64-bit)
+
+1. Download **Project-Ivalice-Playtest.zip** from the
+   [latest release](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/latest)
+   (145 MB) and unzip it.
+2. Run `Setup.cmd` and pick your own game file (North American release, `.nds`). It builds the
+   game on your PC in about 10-30 minutes and needs about 6 GB of free disk space. Nothing is
+   downloaded.
+3. Run `Play Widescreen.cmd` (recommended) or `Play Standard.cmd`.
+
+Controls, saves and how to report problems are in the ZIP's `README.txt`. Building from source
+instead: [PLAYTESTING.md](PLAYTESTING.md).
+
+## Technical summary
+
 Project Ivalice is a static recompilation of *Final Fantasy Tactics A2: Grimoire of the Rift*
 (DS). The game's own ARM9 and ARM7 machine code is translated to C ahead of time and
 compiled into a native x86-64 program. There is no emulator CPU in the play loop. DS hardware

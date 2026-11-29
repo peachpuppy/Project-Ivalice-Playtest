@@ -12,7 +12,7 @@ a ROM.** You build the game yourself from a copy of a cartridge you own.
 If you received the **Project Ivalice Playtest** ZIP, you do not need anything on this page:
 unzip it, run `Setup.cmd`, select your own game file, and play with `Play Widescreen.cmd`.
 It bundles a compiler, Python and the translator, downloads nothing, and builds the game
-on your PC from your own file (about 10 minutes). Its `README.txt` has the details.
+on your PC from your own file (about 10-30 minutes). Its `README.txt` has the details.
 
 The rest of this page builds from the repository instead (for developers).
 

@@ -29,7 +29,19 @@
  *     Cristoph (Black Mage) and Karie (White Mage), and its try-on differences
  *     (Dagger for Shortsword: Attack -2, Evasion +2).
  * Every read is bounds-checked and validated; when anything does not check out
- * the panel is not shown and the viewer keeps its usual layout. */
+ * the panel is not shown and the viewer keeps its usual layout.
+ *
+ * The Unit Info menu (main menu > Unit Info: the roster, the unit menu and
+ * Change Equipment) is the same screen in the game: it sets the same three
+ * fields (unit, step, shown item) and shows the same blue info page, so the
+ * same layout and panel appear there (widescreen menus, 2026-11-28). One more
+ * read-only field tells the two apart:
+ *   - 0x02132434 u32: 1 while the shop's fitting room is open (set on entry,
+ *     cleared back at the Shop Menu), 0 in the Unit Info menu and during Buy
+ *     (Wood Village and town-shop saves, 13 + 15 RAM dumps).
+ * In the Unit Info menu the panel takes the colours of the game's own Unit
+ * Info page instead of the shop's, and its A button reads "Equip" instead of
+ * "Buy"; any other value keeps the fitting room's panel exactly as it was. */
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -40,7 +52,7 @@ namespace viewer_fitting {
 using viewer_shop::Ram;
 using viewer_shop::Item;
 
-constexpr uint32_t unit_ptr_addr=0x02132648u,step_addr=0x021326D4u;
+constexpr uint32_t unit_ptr_addr=0x02132648u,step_addr=0x021326D4u,fitting_flag_addr=0x02132434u;
 constexpr uint32_t roster_addr=0x0212B120u,record_size=0x11Cu;
 constexpr int roster_slots=32;   // the active party is the first 8; the rest stay plausible
 constexpr int unit_name_count=779,gear_slots=5;
@@ -128,6 +140,7 @@ inline bool dark(const uint32_t* s){
 // ---- tracker -------------------------------------------------------------------
 struct Tracker {
     bool active=false;
+    bool unit_menu=false;                 // the Unit Info menu (not the shop's fitting room)
     Step step=Step::choose_unit;
     Unit unit;
     std::array<Item,gear_slots> gear{};   // the unit's equipped items, named
@@ -167,6 +180,8 @@ struct Tracker {
         if(!here){leave();return;}
         active=true;
         if(level>0)fade=level;else if(black)fade=0;
+        const bool menu=r.u32(fitting_flag_addr)==0; // 1 = fitting room; anything else keeps its panel
+        if(menu!=unit_menu){unit_menu=menu;++version;}
         step=s==0?Step::choose_unit:s==2?Step::choose_slot:Step::try_item;
         const uint32_t hovered=r.u32(viewer_shop::selected_item_addr);
         const int hover=hovered>=1 && hovered<=static_cast<uint32_t>(viewer_shop::equipment_last)?static_cast<int>(hovered):0;
@@ -217,7 +232,7 @@ inline void draw_panel(const Tracker& t,uint32_t* out,int pw,int ph){
     if(!cv.ok())return;
     cv.frame();
     const bool trying=t.step==Step::try_item && t.shown.ok;
-    const int foot=cv.foot(trying?"Buy":"Select");
+    const int foot=cv.foot(trying?(t.unit_menu?"Equip":"Buy"):"Select");
     if(!t.unit.ok)return;
     const int left=5,right=pw-5,bottom=foot-1;
     // Columns of the comparison: now | new | difference.
@@ -241,7 +256,7 @@ inline void draw_panel(const Tracker& t,uint32_t* out,int pw,int ph){
         y+=lh;
     }
     if(trying){
-        cv.bar(y,"TRYING ON");y+=bh;
+        cv.bar(y,t.unit_menu?"CHANGE TO":"TRYING ON");y+=bh;
         cv.text(left,y+2,name_or(t.shown.name,"?"),c_bright,right);y+=tight?11:13;
         const char* was=nullptr;
         for(const Item& it:t.gear)if(it.ok && it.id==t.was_id)was=it.name;
@@ -307,10 +322,25 @@ inline void draw_panel(const Tracker& t,uint32_t* out,int pw,int ph){
     if(!any && fits(lh))cv.text(left+2,y,"Nothing equipped",c_dim,right);
 }
 
+// The Unit Info menu's panel: the shop panel's frame, bars and shading in the
+// colours of the game's own Unit Info page (sampled from its upper screen:
+// outline 182038, rim 61FBFB, header bars 1859BA, dark field 004979, teal rule
+// 08B2B2). Text, values, the gold A/B bar and the green/red differences keep
+// their colours, so both panels read the same way.
+constexpr std::array<std::array<uint32_t,2>,8> unit_info_colours{{
+    {viewer_shop::c_outer,0x182038},{viewer_shop::c_rim,0x61fbfb},{viewer_shop::c_rim_shade,0x083869},
+    {viewer_shop::c_fill,0x004979},{viewer_shop::c_bar,0x1859ba},{viewer_shop::c_bar_text,0x9fe3f3},
+    {viewer_shop::c_line,0x08b2b2},{viewer_shop::c_shadow,0x002830}}};
+inline uint32_t unit_info_colour(uint32_t v){
+    for(const auto& m:unit_info_colours)if(v==m[0])return m[1];
+    return v;
+}
 // Draw the fitting-room panel into `out` (pw x ph, 0x00RRGGBB, row stride pw),
 // at the brightness of the game's fade (black while both screens are black).
 inline void render(const Tracker& t,uint32_t* out,int pw,int ph){
     draw_panel(t,out,pw,ph);
+    if(out && pw>0 && ph>0 && t.unit_menu)
+        for(size_t i=0,n=static_cast<size_t>(pw)*static_cast<size_t>(ph);i<n;++i)out[i]=unit_info_colour(out[i]);
     if(!out || pw<=0 || ph<=0 || t.fade>=256)return;
     const uint32_t f=static_cast<uint32_t>(std::max(0,t.fade));
     for(size_t i=0,n=static_cast<size_t>(pw)*static_cast<size_t>(ph);i<n;++i){

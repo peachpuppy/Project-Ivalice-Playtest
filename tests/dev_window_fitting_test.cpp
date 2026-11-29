@@ -54,6 +54,7 @@ static void build_ram(){
     w16(rec+0x3C,100);w16(rec+0x3E,82);w16(rec+0x40,40);w16(rec+0x42,63); // shown 25 20 10 15 before gear
     w16(rec+0x44,10);w16(rec+0x46,11);
     w32(viewer_fitting::unit_ptr_addr,rec);
+    w32(viewer_fitting::fitting_flag_addr,1); // the shop's fitting room (0 = the Unit Info menu)
 }
 static std::vector<uint32_t> screen(uint32_t c){return std::vector<uint32_t>(256*192,c);}
 static void put(std::vector<uint32_t>& s,int x,int y,uint32_t c){s[static_cast<size_t>(y)*256+x]=c;}
@@ -108,6 +109,42 @@ int main(){
         CHECK(s[0]==0 && s[96*75+48]!=0);
     }
 
+    // The Unit Info menu (fitting flag 0): the same tracker and panel, in the
+    // game's Unit Info colours, with "Equip" for A; flag 1 again is the shop's
+    // fitting room, drawn exactly as before.
+    {
+        const int pw=118,ph=220;
+        std::vector<uint32_t> shop_panel(static_cast<size_t>(pw)*ph,0),menu_panel(shop_panel),again(shop_panel);
+        CHECK(!t.unit_menu && t.step==Step::try_item);
+        viewer_fitting::render(t,shop_panel.data(),pw,ph);
+        w32(viewer_fitting::fitting_flag_addr,0);
+        const uint64_t before=t.version;
+        t.update(info.data(),scene.data(),ram.data());
+        CHECK(t.active && t.unit_menu && t.version!=before && t.step==Step::try_item && t.with_tried(defense)==33);
+        viewer_fitting::render(t,menu_panel.data(),pw,ph);
+        int shop_colours=0,menu_fill=0,menu_bar=0,green=0;
+        for(uint32_t v:menu_panel){shop_colours+=v==c_fill||v==c_rim||v==c_bar||v==c_outer||v==c_line;
+            menu_fill+=v==0x004979u;menu_bar+=v==0x1859bau;green+=v==0x86e7aeu;}
+        CHECK(shop_colours==0 && menu_fill>0 && menu_bar>0 && green>0);
+        int fill=0;for(uint32_t v:shop_panel)fill+=v==c_fill;
+        CHECK(fill>0);
+        // The foot's A label and the comparison bar differ ("Equip"/"Buy", "CHANGE TO"/"TRYING ON").
+        bool foot_differs=false;
+        for(int y=ph-18;y<ph-4;++y)for(int x=19;x<pw/2;++x){
+            const size_t i=static_cast<size_t>(y)*pw+x;
+            foot_differs|=(shop_panel[i]==c_outer)!=(menu_panel[i]==0x182038u);
+        }
+        CHECK(foot_differs);
+        // Any other flag value keeps the fitting room's panel.
+        w32(viewer_fitting::fitting_flag_addr,5);
+        t.update(info.data(),scene.data(),ram.data());
+        CHECK(!t.unit_menu);
+        w32(viewer_fitting::fitting_flag_addr,1);
+        t.update(info.data(),scene.data(),ram.data());
+        viewer_fitting::render(t,again.data(),pw,ph);
+        CHECK(!t.unit_menu && again==shop_panel);
+    }
+
     // The info page at half brightness (the game's fade) is still the fitting
     // room, and the panel follows the fade; a one-frame redraw keeps it.
     {
@@ -150,6 +187,6 @@ int main(){
     w32(viewer_fitting::step_addr,0);t.update(info.data(),scene.data(),ram.data());CHECK(t.active);
     // No RAM view: nothing shown.
     t.update(info.data(),scene.data(),nullptr);CHECK(!t.active);
-    std::puts("dev_window_fitting: record, stat rule, steps, enter/leave, drawing PASS");
+    std::puts("dev_window_fitting: record, stat rule, steps, Unit Info menu, enter/leave, drawing PASS");
     return 0;
 }

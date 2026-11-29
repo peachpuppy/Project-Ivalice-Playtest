@@ -10,6 +10,7 @@
  *   Square / Xbox X      -> Y              Triangle / Xbox Y -> X
  *   L1 / LB              -> L              R1 / RB          -> R
  *   Options / Start      -> Start          Create / Back    -> Select
+ *   L2 / LT, R2 / RT     -> nothing (a controls file can map them)
  *   L3 (left stick click)   -> viewer law panel toggle (host only)
  *   R3 (right stick click)  -> viewer info toggle (host only, never sent
  *                              to the game; see VIEWER_HOST_INFO)
@@ -123,25 +124,27 @@ inline uint32_t stick_dpad(int x,int y,uint32_t previous){
     return out;
 }
 
+// Physical pad buttons (PAD_* bits, by position) -> DS buttons. The default
+// is the mapping above; a controls file (dev_window_controls.hpp) may change
+// any DS button's pad buttons. L3/R3 stay host-only viewer buttons, and the
+// left stick always also moves the D-pad.
+struct PadMap {
+    // pad[i] = PAD_* bits that press DS button bit i (DEV_BUTTON_* = 1u<<i).
+    uint32_t pad[12]={PAD_CROSS,PAD_CIRCLE,PAD_CREATE,PAD_OPTIONS,PAD_RIGHT,PAD_LEFT,PAD_UP,PAD_DOWN,
+                      PAD_R1,PAD_L1,PAD_TRIANGLE,PAD_SQUARE};
+    uint32_t apply(uint32_t physical) const{
+        uint32_t out=0;
+        for(unsigned bit=0;bit<12;++bit)if(physical&pad[bit])out|=1u<<bit;
+        if(physical&PAD_R3)out|=VIEWER_HOST_INFO;
+        if(physical&PAD_L3)out|=VIEWER_HOST_LAW;
+        return out;
+    }
+};
+
 // `stick` keeps the previous stick-derived D-pad bits for hysteresis.
-inline uint32_t dualsense_to_ds(const DualSenseState& state,uint32_t& stick){
+inline uint32_t dualsense_to_ds(const DualSenseState& state,uint32_t& stick,const PadMap& map=PadMap{}){
     if(state.layout==Layout::none){stick=0;return 0;}
-    const uint32_t b=state.buttons;
-    uint32_t out=0;
-    if(b&PAD_UP)out|=DEV_BUTTON_UP;
-    if(b&PAD_DOWN)out|=DEV_BUTTON_DOWN;
-    if(b&PAD_LEFT)out|=DEV_BUTTON_LEFT;
-    if(b&PAD_RIGHT)out|=DEV_BUTTON_RIGHT;
-    if(b&PAD_CROSS)out|=DEV_BUTTON_A;
-    if(b&PAD_CIRCLE)out|=DEV_BUTTON_B;
-    if(b&PAD_SQUARE)out|=DEV_BUTTON_Y;
-    if(b&PAD_TRIANGLE)out|=DEV_BUTTON_X;
-    if(b&PAD_L1)out|=DEV_BUTTON_L;
-    if(b&PAD_R1)out|=DEV_BUTTON_R;
-    if(b&PAD_OPTIONS)out|=DEV_BUTTON_START;
-    if(b&PAD_CREATE)out|=DEV_BUTTON_SELECT;
-    if(b&PAD_R3)out|=VIEWER_HOST_INFO;
-    if(b&PAD_L3)out|=VIEWER_HOST_LAW;
+    const uint32_t out=map.apply(state.buttons);
     stick=stick_dpad(static_cast<int>(state.lx)-128,static_cast<int>(state.ly)-128,stick);
     return out|stick;
 }
@@ -153,23 +156,32 @@ enum : uint16_t {
     XI_START=0x0010,XI_BACK=0x0020,XI_LEFT_THUMB=0x0040,XI_RIGHT_THUMB=0x0080,XI_LEFT_SHOULDER=0x0100,XI_RIGHT_SHOULDER=0x0200,
     XI_A=0x1000,XI_B=0x2000,XI_X=0x4000,XI_Y=0x8000,
 };
-// XInput thumb Y is positive up; stick_dpad expects positive down.
-inline uint32_t xinput_to_ds(uint16_t buttons,int16_t thumb_lx,int16_t thumb_ly,uint32_t& stick){
+// XInput face buttons by position -> PAD_* bits. Triggers are analog
+// (0..255); they count as L2/R2 beyond XInput's own threshold (30).
+inline uint32_t xinput_physical(uint16_t buttons,uint8_t left_trigger=0,uint8_t right_trigger=0){
     uint32_t out=0;
-    if(buttons&XI_DPAD_UP)out|=DEV_BUTTON_UP;
-    if(buttons&XI_DPAD_DOWN)out|=DEV_BUTTON_DOWN;
-    if(buttons&XI_DPAD_LEFT)out|=DEV_BUTTON_LEFT;
-    if(buttons&XI_DPAD_RIGHT)out|=DEV_BUTTON_RIGHT;
-    if(buttons&XI_A)out|=DEV_BUTTON_A;
-    if(buttons&XI_B)out|=DEV_BUTTON_B;
-    if(buttons&XI_X)out|=DEV_BUTTON_Y;
-    if(buttons&XI_Y)out|=DEV_BUTTON_X;
-    if(buttons&XI_LEFT_SHOULDER)out|=DEV_BUTTON_L;
-    if(buttons&XI_RIGHT_SHOULDER)out|=DEV_BUTTON_R;
-    if(buttons&XI_START)out|=DEV_BUTTON_START;
-    if(buttons&XI_BACK)out|=DEV_BUTTON_SELECT;
-    if(buttons&XI_RIGHT_THUMB)out|=VIEWER_HOST_INFO;
-    if(buttons&XI_LEFT_THUMB)out|=VIEWER_HOST_LAW;
+    if(buttons&XI_DPAD_UP)out|=PAD_UP;
+    if(buttons&XI_DPAD_DOWN)out|=PAD_DOWN;
+    if(buttons&XI_DPAD_LEFT)out|=PAD_LEFT;
+    if(buttons&XI_DPAD_RIGHT)out|=PAD_RIGHT;
+    if(buttons&XI_A)out|=PAD_CROSS;
+    if(buttons&XI_B)out|=PAD_CIRCLE;
+    if(buttons&XI_X)out|=PAD_SQUARE;
+    if(buttons&XI_Y)out|=PAD_TRIANGLE;
+    if(buttons&XI_LEFT_SHOULDER)out|=PAD_L1;
+    if(buttons&XI_RIGHT_SHOULDER)out|=PAD_R1;
+    if(buttons&XI_START)out|=PAD_OPTIONS;
+    if(buttons&XI_BACK)out|=PAD_CREATE;
+    if(buttons&XI_RIGHT_THUMB)out|=PAD_R3;
+    if(buttons&XI_LEFT_THUMB)out|=PAD_L3;
+    if(left_trigger>30)out|=PAD_L2;
+    if(right_trigger>30)out|=PAD_R2;
+    return out;
+}
+// XInput thumb Y is positive up; stick_dpad expects positive down.
+inline uint32_t xinput_to_ds(uint16_t buttons,int16_t thumb_lx,int16_t thumb_ly,uint32_t& stick,
+                             const PadMap& map=PadMap{},uint8_t left_trigger=0,uint8_t right_trigger=0){
+    const uint32_t out=map.apply(xinput_physical(buttons,left_trigger,right_trigger));
     const int x=thumb_lx/256,y=-(thumb_ly/256);
     stick=stick_dpad(std::max(-128,std::min(127,x)),std::max(-128,std::min(127,y)),stick);
     return out|stick;

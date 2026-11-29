@@ -1,12 +1,14 @@
 /* Project Ivalice playtest launcher (Windows).
  *
  * Built on the player's PC by the playtest Setup with the bundled compiler, twice:
- *   -DIVALICE_LAUNCH_VERSION=L"widescreen"  -> "Project Ivalice (Widescreen).exe"
- *   -DIVALICE_LAUNCH_VERSION=L"standard"    -> "Project Ivalice (Standard).exe"
+ *   (no option)          -> "Project Ivalice (Widescreen).exe"
+ *   -DIVALICE_STANDARD   -> "Project Ivalice (Standard).exe"
+ * (Plain on/off switches: Windows PowerShell 5.1 drops quotes inside arguments.)
  * It sits in the playtest folder and runs, without a console window:
  *   tools\python\python.exe -B game\tools\play.py --build build --version <version>
  * play.py's messages go to last-session.txt next to this program. If the session ends
  * with an error, a message box points there. Saves are handled by play.py as before.
+ * Message boxes are titled with the first line of VERSION.txt, if present.
  *
  * Copyright (C) 2026 Project Ivalice contributors. SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -14,15 +16,32 @@
 #include <windows.h>
 #include <wchar.h>
 
-#ifndef IVALICE_LAUNCH_VERSION
+#ifdef IVALICE_STANDARD
+#define IVALICE_LAUNCH_VERSION L"standard"
+#else
 #define IVALICE_LAUNCH_VERSION L"widescreen"
 #endif
-#ifndef IVALICE_RELEASE
-#define IVALICE_RELEASE L"v0.2.0"
-#endif
+
+static wchar_t release_title[128] = L"Project Ivalice";
+
+/* First line of VERSION.txt (plain ASCII, e.g. "Project Ivalice v0.2.0"), if present. */
+static void read_release(const wchar_t* root) {
+    wchar_t path[MAX_PATH + 32];
+    swprintf(path, MAX_PATH + 32, L"%ls\\VERSION.txt", root);
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return;
+    char text[100] = {0};
+    DWORD got = 0;
+    if (ReadFile(file, text, sizeof text - 1, &got, NULL)) {
+        DWORD n = 0;
+        while (n < got && text[n] >= 32 && text[n] < 127) { release_title[n] = (wchar_t)text[n]; ++n; }
+        if (n) release_title[n] = L'\0';
+    }
+    CloseHandle(file);
+}
 
 static void fail(const wchar_t* text) {
-    MessageBoxW(NULL, text, L"Project Ivalice " IVALICE_RELEASE, MB_OK | MB_ICONERROR);
+    MessageBoxW(NULL, text, release_title, MB_OK | MB_ICONERROR);
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show) {
@@ -33,6 +52,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
     wchar_t* slash = wcsrchr(root, L'\\');
     if (!slash) { fail(L"Could not find the playtest folder."); return 1; }
     *slash = L'\0';
+    read_release(root);
 
     wchar_t python[MAX_PATH + 64], log[MAX_PATH + 64], command[4 * MAX_PATH + 256];
     swprintf(python, MAX_PATH + 64, L"%ls\\tools\\python\\python.exe", root);
@@ -42,7 +62,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
         return 1;
     }
     swprintf(command, 4 * MAX_PATH + 256,
-             L"\"%ls\" -B \"%ls\\game\\tools\\play.py\" --build \"%ls\\build\" --version " IVALICE_LAUNCH_VERSION L" %ls",
+             L"\"%ls\" -B -u \"%ls\\game\\tools\\play.py\" --build \"%ls\\build\" --version " IVALICE_LAUNCH_VERSION L" %ls",
              python, root, root, args ? args : L"");
 
     SECURITY_ATTRIBUTES inherit = {sizeof inherit, NULL, TRUE};
@@ -72,7 +92,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
         wchar_t text[MAX_PATH + 256];
         swprintf(text, MAX_PATH + 256,
                  L"The game session ended with an error (code %lu). Your save was not changed.\n\n"
-                 L"Details are in:\n%ls\n\nPlease include that file when you report the problem.",
+                 L"Details are in:\n%ls\n\nPlease include the error message when you report the problem.",
                  (unsigned long)code, log);
         fail(text);
     }

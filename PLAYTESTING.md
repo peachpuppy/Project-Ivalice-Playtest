@@ -10,7 +10,8 @@ a ROM.** You build the game yourself from a copy of a cartridge you own.
 ## Easiest: the Windows playtest package
 
 If you received the **Project Ivalice Playtest** ZIP, you do not need anything on this page:
-unzip it, run `Setup.cmd`, select your own game file, and play with `Play Widescreen.cmd`.
+unzip it, run `Setup.cmd`, select your own game file, and play with
+`Project Ivalice (Widescreen).exe`, which Setup creates.
 It bundles a compiler, Python and the translator, downloads nothing, and builds the game
 on your PC from your own file (about 10-30 minutes). Its `README.txt` has the details.
 
@@ -108,7 +109,11 @@ Controls (keyboard, or any connected gamepad):
 | Q / W | L / R |
 | Enter / Shift | Start / Select |
 | Hold Tab | Fast-forward |
-| Esc | End the session |
+| Hold Esc (about 1.5 s) | End the session (a quick tap does nothing) |
+| F11 | Full screen |
+
+**Changing buttons:** use **Settings > Controls** in the game window's menu bar, or edit
+`controls.ini` next to your saves (created on the first run); see [docs/CONTROLS.md](docs/CONTROLS.md).
 
 **Saving:** save inside the game as you normally would, then close the window. Your save is kept
 in `%LOCALAPPDATA%\ProjectIvalice\saves\current.bin` (Linux: `~/.local/share/project-ivalice/saves/`).

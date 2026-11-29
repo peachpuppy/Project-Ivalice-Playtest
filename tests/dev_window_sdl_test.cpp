@@ -71,13 +71,15 @@ void check_input(DevWindow* window) {
     handle_event(window,event);CHECK(buttons(window)==DEV_BUTTON_L);
     focus(window,false);CHECK(buttons(window)==0);
     window->controllers.clear();focus(window,true);
-    CHECK(controller_button(SDL_CONTROLLER_BUTTON_DPAD_UP)==DEV_BUTTON_UP);
-    CHECK(controller_button(SDL_CONTROLLER_BUTTON_START)==DEV_BUTTON_START);
+    auto pad=[&](Uint8 b){return window->pad_map.apply(controller_button(b));};
+    CHECK(pad(SDL_CONTROLLER_BUTTON_DPAD_UP)==DEV_BUTTON_UP);
+    CHECK(pad(SDL_CONTROLLER_BUTTON_START)==DEV_BUTTON_START);
     CHECK(controller_button(SDL_CONTROLLER_BUTTON_GUIDE)==0);
     // Face buttons by position, as on Windows: left (X) is DS Y, top (Y) is DS X.
-    CHECK(controller_button(SDL_CONTROLLER_BUTTON_X)==DEV_BUTTON_Y);
-    CHECK(controller_button(SDL_CONTROLLER_BUTTON_Y)==DEV_BUTTON_X);
-    CHECK(controller_button(SDL_CONTROLLER_BUTTON_B)==DEV_BUTTON_B);
+    CHECK(pad(SDL_CONTROLLER_BUTTON_X)==DEV_BUTTON_Y);
+    CHECK(pad(SDL_CONTROLLER_BUTTON_Y)==DEV_BUTTON_X);
+    CHECK(pad(SDL_CONTROLLER_BUTTON_B)==DEV_BUTTON_B);
+    CHECK(pad(SDL_CONTROLLER_BUTTON_RIGHTSTICK)==viewer_pad::VIEWER_HOST_INFO);
     // Left stick works as a D-pad with hysteresis.
     window->controllers.push_back({nullptr,43,0});window->frames=20;
     SDL_Event axis{};axis.type=SDL_CONTROLLERAXISMOTION;axis.caxis.which=43;
@@ -90,7 +92,11 @@ void check_input(DevWindow* window) {
     window->frames=40;CHECK(buttons(window)==DEV_BUTTON_DOWN);
     focus(window,false);CHECK(buttons(window)==0);
     window->controllers.clear();focus(window,true);
-    CHECK(key_button(SDL_SCANCODE_TAB)==0);
+    CHECK(window->keys[SDL_SCANCODE_TAB]==0 && window->keys[SDL_SCANCODE_ESCAPE]==0);
+    // Esc: a short press never closes; releasing cancels; a held Esc closes.
+    key(window,SDL_SCANCODE_ESCAPE,true);CHECK(window->quit_hold.held && !window->closing);
+    check_quit_hold(window);CHECK(!window->closing);
+    key(window,SDL_SCANCODE_ESCAPE,false);CHECK(!window->quit_hold.held && !window->closing);
 }
 void check_stylus(DevWindow* window) {
     focus(window,true);window->frames=10;

@@ -19,6 +19,7 @@
 #include "dev_window_speed.hpp"
 #include "dev_window_layout.hpp"
 #include "dev_window_hud.hpp"
+#include "dev_window_controls.hpp"
 #include "dev_input.h"
 #include "dev_perf.h"
 #include <SDL.h>
@@ -28,6 +29,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -96,49 +98,33 @@ private:
     }
 };
 
-uint32_t key_button(SDL_Scancode key) {
-    switch(key) {
-    case SDL_SCANCODE_A:case SDL_SCANCODE_Z:return DEV_BUTTON_A;
-    case SDL_SCANCODE_B:case SDL_SCANCODE_X:return DEV_BUTTON_B;
-    case SDL_SCANCODE_RETURN:return DEV_BUTTON_START;
-    case SDL_SCANCODE_LSHIFT:case SDL_SCANCODE_RSHIFT:return DEV_BUTTON_SELECT;
-    case SDL_SCANCODE_RIGHT:return DEV_BUTTON_RIGHT;
-    case SDL_SCANCODE_LEFT:return DEV_BUTTON_LEFT;
-    case SDL_SCANCODE_UP:return DEV_BUTTON_UP;
-    case SDL_SCANCODE_DOWN:return DEV_BUTTON_DOWN;
-    case SDL_SCANCODE_Q:return DEV_BUTTON_L;
-    case SDL_SCANCODE_W:return DEV_BUTTON_R;
-    case SDL_SCANCODE_S:return DEV_BUTTON_X;
-    case SDL_SCANCODE_Y:return DEV_BUTTON_Y;
-    default:return 0;
-    }
-}
 // SDL names face buttons by Xbox position (A bottom, B right, X left, Y top),
-// also for DualSense and the Steam virtual pad. The DS has X on top and Y on
-// the left, so X/Y swap here exactly as viewer_pad::xinput_to_ds does.
+// also for DualSense and the Steam virtual pad. They become position bits
+// (viewer_pad::PAD_*); the PadMap then gives DS buttons, by default with X on
+// top and Y on the left exactly as viewer_pad::xinput_to_ds does.
 uint32_t controller_button(Uint8 button) {
     switch(button) {
-    case SDL_CONTROLLER_BUTTON_A:return DEV_BUTTON_A;
-    case SDL_CONTROLLER_BUTTON_B:return DEV_BUTTON_B;
-    case SDL_CONTROLLER_BUTTON_X:return DEV_BUTTON_Y;
-    case SDL_CONTROLLER_BUTTON_Y:return DEV_BUTTON_X;
-    case SDL_CONTROLLER_BUTTON_BACK:return DEV_BUTTON_SELECT;
-    case SDL_CONTROLLER_BUTTON_START:return DEV_BUTTON_START;
-    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:return DEV_BUTTON_RIGHT;
-    case SDL_CONTROLLER_BUTTON_DPAD_LEFT:return DEV_BUTTON_LEFT;
-    case SDL_CONTROLLER_BUTTON_DPAD_UP:return DEV_BUTTON_UP;
-    case SDL_CONTROLLER_BUTTON_DPAD_DOWN:return DEV_BUTTON_DOWN;
-    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:return DEV_BUTTON_L;
-    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:return DEV_BUTTON_R;
-    case SDL_CONTROLLER_BUTTON_RIGHTSTICK:return viewer_pad::VIEWER_HOST_INFO; // host only
-    case SDL_CONTROLLER_BUTTON_LEFTSTICK:return viewer_pad::VIEWER_HOST_LAW;   // host only
+    case SDL_CONTROLLER_BUTTON_A:return viewer_pad::PAD_CROSS;
+    case SDL_CONTROLLER_BUTTON_B:return viewer_pad::PAD_CIRCLE;
+    case SDL_CONTROLLER_BUTTON_X:return viewer_pad::PAD_SQUARE;
+    case SDL_CONTROLLER_BUTTON_Y:return viewer_pad::PAD_TRIANGLE;
+    case SDL_CONTROLLER_BUTTON_BACK:return viewer_pad::PAD_CREATE;
+    case SDL_CONTROLLER_BUTTON_START:return viewer_pad::PAD_OPTIONS;
+    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:return viewer_pad::PAD_RIGHT;
+    case SDL_CONTROLLER_BUTTON_DPAD_LEFT:return viewer_pad::PAD_LEFT;
+    case SDL_CONTROLLER_BUTTON_DPAD_UP:return viewer_pad::PAD_UP;
+    case SDL_CONTROLLER_BUTTON_DPAD_DOWN:return viewer_pad::PAD_DOWN;
+    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:return viewer_pad::PAD_L1;
+    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:return viewer_pad::PAD_R1;
+    case SDL_CONTROLLER_BUTTON_RIGHTSTICK:return viewer_pad::PAD_R3; // host only (info)
+    case SDL_CONTROLLER_BUTTON_LEFTSTICK:return viewer_pad::PAD_L3;  // host only (objective panel)
     default:return 0;
     }
 }
 struct Controller {
     SDL_GameController* handle=nullptr;
     SDL_JoystickID id=-1;
-    uint32_t buttons=0;
+    uint32_t buttons=0; // viewer_pad::PAD_* position bits (triggers as L2/R2)
     uint32_t stick=0;   // left stick as D-pad bits (with hysteresis)
     int x=0,y=0;        // left stick, -128..127, +y down
 };
@@ -171,6 +157,12 @@ struct DevWindow {
     SDL_Texture* queue_texture=nullptr; // queue sprites side by side (alpha), rebuilt on change
     uint64_t queue_version=~0ull;
     std::array<SDL_Rect,4> queue_src{};
+    // Player controls (IVALICE_DEV_CONTROLS file, else the built-in map) and
+    // "hold Esc to quit" (dev_window_controls.hpp).
+    std::array<uint32_t,512> keys=viewer_controls::Map{}.sdl_table();
+    viewer_pad::PadMap pad_map{};
+    viewer_controls::QuitHold<Clock> quit_hold;
+    std::string title; // window title while Esc is not held
 };
 
 namespace {
@@ -258,8 +250,8 @@ void update_buttons(DevWindow* window) {
     uint32_t held=0;
     if(viewer_active(window)) {
         for(unsigned i=0;i<window->down.size();++i)
-            if(window->down[i])held|=key_button(static_cast<SDL_Scancode>(i));
-        for(const auto& controller:window->controllers)held|=controller.buttons|controller.stick;
+            if(window->down[i] && i<window->keys.size())held|=window->keys[i];
+        for(const auto& controller:window->controllers)held|=window->pad_map.apply(controller.buttons)|controller.stick;
     }
     const uint32_t pressed=held&~window->held;
     window->held=held;
@@ -270,6 +262,7 @@ void update_buttons(DevWindow* window) {
 }
 void clear_input(DevWindow* window) {
     window->held=0;window->down.fill(false);window->latch_until.fill(0);
+    if(window->quit_hold.held){window->quit_hold.release();SDL_SetWindowTitle(window->handle,window->title.c_str());}
     window->touch.cancel();
     for(auto& controller:window->controllers)controller.buttons=controller.stick=0;
     window->pacing.release();window->audio.suspend();
@@ -343,8 +336,14 @@ void handle_event(DevWindow* window,const SDL_Event& event) {
         if(code==SDL_SCANCODE_TAB) {
             if(down) {window->audio.suspend();window->pacing.press();}
             else window->pacing.release();
-        } else if(code==SDL_SCANCODE_ESCAPE && down) {
-            close_window(window);
+        } else if(code==SDL_SCANCODE_ESCAPE) {
+            // Esc must be held (QuitHold, about 1.5 s); a short press does nothing.
+            if(down) {
+                window->quit_hold.press(Clock::now());
+                SDL_SetWindowTitle(window->handle,(std::string("Project Ivalice - ")+viewer_controls::quit_hold_text()).c_str());
+            } else if(window->quit_hold.held) {
+                window->quit_hold.release();SDL_SetWindowTitle(window->handle,window->title.c_str());
+            }
         } else if(hud_mode(window) && down && code==SDL_SCANCODE_J) {
             window->law_open=!window->law_open;window->hud.law_auto=0;
         } else if(single_screen(window) && down && code==SDL_SCANCODE_I) {
@@ -382,6 +381,13 @@ void handle_event(DevWindow* window,const SDL_Event& event) {
     case SDL_CONTROLLERAXISMOTION:
         for(auto& controller:window->controllers)if(controller.id==event.caxis.which) {
             const int value=event.caxis.value/256; // -128..127; SDL +y is down
+            if(event.caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERLEFT || event.caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERRIGHT) {
+                // Triggers (0..32767) count as L2/R2 past XInput's threshold (30 of 255).
+                const uint32_t bit=event.caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERLEFT?viewer_pad::PAD_L2:viewer_pad::PAD_R2;
+                if(event.caxis.value>30*128 && viewer_active(window))controller.buttons|=bit;
+                else controller.buttons&=~bit;
+                update_buttons(window);break;
+            }
             if(event.caxis.axis==SDL_CONTROLLER_AXIS_LEFTX)controller.x=value;
             else if(event.caxis.axis==SDL_CONTROLLER_AXIS_LEFTY)controller.y=value;
             else break;
@@ -396,21 +402,45 @@ void pump(DevWindow* window) {
     SDL_Event event{};
     while(SDL_PollEvent(&event))handle_event(window,event);
 }
+// Held Esc: once due, end the session exactly as closing the window does.
+void check_quit_hold(DevWindow* window) {
+    if(window->closing || !window->quit_hold.due(Clock::now()))return;
+    std::fprintf(stderr,"DEV_WINDOW_QUIT esc_held frame=%llu\n",static_cast<unsigned long long>(window->frames));
+    window->quit_hold.release();
+    close_window(window);
+}
 // Title bar speed readout, refreshed about twice a second from the regular
 // input poll (so it also falls during a long stalled frame).
 void show_speed(DevWindow* window,Clock::time_point now) {
     viewer_speed::Reading reading;
     if(!window->speed.sample(window->frames,now,reading))return;
+    if(window->quit_hold.held)return; // the title says "Keep holding Esc to quit"
     char title[128];
     if(viewer_speed::format_title(title,sizeof(title),reading,window->pacing.mode==Pacing::Mode::fast_forward)>0)
         SDL_SetWindowTitle(window->handle,title);
+}
+// While Esc is held: a gold-framed bar over the play view fills up (SDL has no
+// text here; the window title says "Keep holding Esc to quit").
+void draw_quit_hold(DevWindow* window,int x,int y,int w,int h) {
+    if(!window->quit_hold.held || w<=0 || h<=0)return;
+    const double progress=window->quit_hold.progress(Clock::now());
+    const int bw=w*3/5,bh=std::max(4,h/24),b=std::max(1,h/200);
+    const SDL_Rect frame{x+(w-bw)/2-b,y+h*3/4-b,bw+2*b,bh+2*b},track{x+(w-bw)/2,y+h*3/4,bw,bh};
+    const SDL_Rect done{track.x,track.y,static_cast<int>(bw*progress),bh};
+    SDL_SetRenderDrawColor(window->renderer,200,170,90,255);SDL_RenderFillRect(window->renderer,&frame);
+    SDL_SetRenderDrawColor(window->renderer,20,24,36,255);SDL_RenderFillRect(window->renderer,&track);
+    SDL_SetRenderDrawColor(window->renderer,200,170,90,255);if(done.w>0)SDL_RenderFillRect(window->renderer,&done);
 }
 bool render_frame(DevWindow* window) {
     if(SDL_UpdateTexture(window->texture,nullptr,window->pixels.data(),256*4)!=0)return false;
     // One backbuffer composition, then one presentation; no visible erase.
     SDL_SetRenderDrawColor(window->renderer,0,0,0,255);
     if(SDL_RenderClear(window->renderer)!=0)return false;
-    if(!single_screen(window))return SDL_RenderCopy(window->renderer,window->texture,nullptr,nullptr)==0;
+    if(!single_screen(window)) { // stacked: logical 256x384 units
+        if(SDL_RenderCopy(window->renderer,window->texture,nullptr,nullptr)!=0)return false;
+        draw_quit_hold(window,0,192,256,192);
+        return true;
+    }
     // Single screen: lower (play view) as main, upper as info; same texture.
     int out_w=0,out_h=0;
     const viewer_hud::Plan hud=hud_plan(window,out_w,out_h);
@@ -474,6 +504,7 @@ bool render_frame(DevWindow* window) {
         SDL_SetRenderDrawColor(window->renderer,60,80,110,255);
         SDL_RenderDrawRect(window->renderer,&box);
     }
+    draw_quit_hold(window,plan.main.x,plan.main.y,plan.main.w,plan.main.h);
     return true;
 }
 } // namespace
@@ -497,8 +528,13 @@ DevWindow* dev_window_create(DevWindowReadAudio callback) {
                      viewer_layout::name(window->layout.arrange),window->layout.info?1:0,width,height);
     }
     // SDL has no text drawing here; the single-screen hint goes in the title.
-    window->handle=SDL_CreateWindow(single_screen(window)?"Project Ivalice - I / R3: Info   F2: layout   F11: full screen"
-        :"Project Ivalice - Native development",SDL_WINDOWPOS_CENTERED,
+    {
+        const viewer_controls::Map controls=viewer_controls::load_from_environment();
+        window->keys=controls.sdl_table();window->pad_map=controls.pad;
+    }
+    window->title=single_screen(window)?"Project Ivalice - I / R3: Info   F2: layout   F11: full screen   Hold Esc: quit"
+        :"Project Ivalice - Native development";
+    window->handle=SDL_CreateWindow(window->title.c_str(),SDL_WINDOWPOS_CENTERED,
         SDL_WINDOWPOS_CENTERED,width,height,SDL_WINDOW_RESIZABLE|SDL_WINDOW_ALLOW_HIGHDPI);
     if(window->handle) {
         window->renderer=SDL_CreateRenderer(window->handle,-1,SDL_RENDERER_ACCELERATED);
@@ -521,6 +557,7 @@ int dev_window_poll(DevWindow* window,uint32_t* buttons) {
     const auto now=Clock::now();
     if(now>=window->next_pump) {
         pump(window);window->next_pump=now+std::chrono::milliseconds(4);
+        check_quit_hold(window);
         if(!window->closing) {
             // Keep the sound device fed between frames, so a slow frame does
             // not drain it. This only moves already-mixed host PCM.
@@ -548,7 +585,7 @@ int dev_window_wide_hud(const DevWindow*) {return 0;}
 void dev_window_guest_ram(DevWindow*,const uint8_t*) {}
 int dev_window_present(DevWindow* window,const uint32_t* upper,const uint32_t* lower,uint64_t frame) {
     if(!window || !upper || !lower)return 0;
-    uint64_t measured=dev_perf_clock();pump(window);
+    uint64_t measured=dev_perf_clock();pump(window);check_quit_hold(window);
     if(window->closing) {dev_perf_add(DEV_PERF_WINDOW,measured);return 0;}
     std::memcpy(window->pixels.data(),upper,256*192*sizeof(uint32_t));
     std::memcpy(window->pixels.data()+256*192,lower,256*192*sizeof(uint32_t));

@@ -43,7 +43,7 @@ using viewer_layout::Rect;
 using viewer_layout::screen_w;
 using viewer_layout::screen_h;
 
-enum class Page : uint8_t {other,battle,info};
+enum class Page : uint8_t {other,battle,info,clan};
 
 // Host pixels are 0x00RRGGBB. A small tolerance absorbs colour expansion
 // differences between capture paths; fades fall outside it (page "other").
@@ -65,6 +65,23 @@ inline Page classify(const uint32_t* upper){
     if(close_to(at(upper,60,4),0x0082a2) && close_to(at(upper,200,4),0x00598a) &&
        close_to(at(upper,128,20),0x002830))return Page::info;
     return Page::other;
+}
+// Widescreen menus (2026-11-29): the Clan Menu (main menu > Clan Info). The
+// lower screen is the game's parchment page with the clan crest (2D layers
+// only, so it cannot widen like the 3D scenes); the upper screen is the clan
+// page (name, members, quests, talents, CP, gil, date). Both are fixed art:
+// these points hold the same colour on four saves (Wood Village, Camoa,
+// Tramdine, post-game) and differ on the area map, the main menu, the Unit
+// Info menu, the fitting room and the town. The menu card at the left and the
+// clan's own values are never probed. The area and world maps show the same
+// upper page, so the lower screen is what says the Clan Menu is open.
+inline bool clan_menu(const uint32_t* upper,const uint32_t* lower){
+    return upper && lower &&
+           close_to(at(upper,123,42),0xc3d392) && close_to(at(upper,226,21),0xd3c379) &&
+           close_to(at(upper,62,21),0x189279) && close_to(at(upper,164,0),0x283830) &&
+           close_to(at(lower,124,0),0xe7ae5d) && close_to(at(lower,208,0),0x9e6d34) &&
+           close_to(at(lower,145,20),0xd7964d) && close_to(at(lower,187,21),0xc7863c) &&
+           close_to(at(lower,254,36),0x6d3c14);
 }
 // Formation: the lower screen's wide "2/6 Unit(s)" badge (left edge; `stride`
 // = row width, so the widened frame can be searched where the badge moved).
@@ -251,11 +268,13 @@ struct Tracker {
     std::array<Rect,4> chips{}; // weakness fields with icons (source rects), w==0 if none
     uint64_t version=0;   // increments when the queue snapshot changes
     Queue queue;
+    bool clan_side=false; // widescreen: the Clan Menu brings the clan page beside the play view
     static constexpr unsigned hold_frames=12,slide_frames=6,law_frames=240;
     // `left`: the widened lower screen when the runtime moved HUD pieces (the
     // formation badge is then at its left edge), `left_stride` its width.
     void update(const uint32_t* upper,const uint32_t* lower=nullptr,const uint32_t* left=nullptr,int left_stride=screen_w){
-        const Page seen=classify(upper);
+        Page seen=classify(upper);
+        if(seen==Page::other && clan_side && clan_menu(upper,lower))seen=Page::clan;
         if(seen!=Page::other){
             if(seen==Page::battle && page!=Page::battle)law_auto=law_frames; // battle (or formation) begins
             page=seen;hold=hold_frames;
@@ -274,7 +293,7 @@ struct Tracker {
         else if(hold>0)--hold;
         else {page=Page::other;deploy=false;inspect=false;preview=false;chips={};queue=Queue{};++version;}
         if(law_auto>0)--law_auto;
-        if(page==Page::info){if(slide<slide_frames)++slide;}
+        if(page==Page::info || page==Page::clan){if(slide<slide_frames)++slide;}
         else slide=0;
     }
 };
@@ -493,6 +512,7 @@ inline const wchar_t* context_hint(const Tracker& t){
     case Page::battle:return t.deploy?L"Deploying.\n\nJ / L3 / helm:\nobjective and law\nI / R3: top screen"
                                      :L"Turn order:\nunder the height.\n\nJ / L3 / helm:\nobjective and law\nI / R3: top screen";
     case Page::info:return L"Details on the right.\nBack closes them.";
+    case Page::clan:return L"Clan details on the right.\nBack closes the menu.";
     default:return L"I / R3:\nshow the top screen";
     }
 }

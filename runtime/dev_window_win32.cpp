@@ -15,9 +15,12 @@
 #include "dev_window_hud.hpp"
 #include "dev_window_shop.hpp"
 #include "dev_window_fitting.hpp"
+#include "dev_window_controls.hpp"
+#include "dev_window_controls_win32.hpp"
 #include "dev_input.h"
 #include "dev_perf.h"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -81,6 +84,13 @@ struct DevWindow {
     // Fitting room (ws6): the same merchant layout, with the unit / try-on panel
     // in place of the upper screen beside the play view (dev_window_fitting.hpp).
     viewer_fitting::Tracker fitting;int fitting_logged=-1;
+    // Player controls (IVALICE_DEV_CONTROLS file, else the built-in map) and
+    // "hold Esc to quit" (dev_window_controls.hpp).
+    std::array<uint32_t,256> keys=viewer_controls::Map{}.win32_table();
+    viewer_controls::QuitHold<> quit_hold;
+    viewer_controls::Map controls;             // what `keys` and the pad map were built from
+    viewer_controls::PathString controls_path; // IVALICE_DEV_CONTROLS (empty: none)
+    HMENU menu=nullptr;                        // File / Settings / View / Help (hidden in full screen)
 };
 static bool single_screen(const DevWindow* window){return window->layout.mode==viewer_layout::Mode::single;}
 static bool hud_mode(const DevWindow* window){return single_screen(window) && window->layout.hud;}
@@ -221,6 +231,33 @@ static void draw_queue(DevWindow* window,HDC dc,const viewer_hud::Plan& hud){
 }
 // Single-screen composition: the DS lower screen is the main play view, the
 // upper screen is the info panel (pop-up, side panel or above a reserved area).
+// "Keep holding Esc to quit" with a filling bar, over the play view while
+// Esc is held (same box style as the startup hint).
+static void draw_quit_hold(const DevWindow* window,HDC dc,int x,int y,int w,int h){
+    if(!window->quit_hold.held || w<=0 || h<=0)return;
+    const double progress=window->quit_hold.progress(std::chrono::steady_clock::now());
+    const int size=std::max(14,h/22);
+    HFONT font=CreateFontW(-size,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
+                           CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_SWISS,L"Segoe UI");
+    HGDIOBJ previous=font?SelectObject(dc,font):nullptr;
+    const wchar_t* text=L"Keep holding Esc to quit";
+    RECT measure{0,0,0,0};DrawTextW(dc,text,-1,&measure,DT_SINGLELINE|DT_CALCRECT);
+    const int bar=std::max(4,size/3);
+    const int bw=std::min(w-8,static_cast<int>(measure.right-measure.left)+size*2);
+    const int bh=static_cast<int>(measure.bottom-measure.top)+size+bar+size/2;
+    const int bx=x+(w-bw)/2,by=y+(h-bh)/2;
+    fill(dc,{bx-2,by-2,bw+4,bh+4},RGB(200,170,90));
+    fill(dc,{bx,by,bw,bh},RGB(20,24,36));
+    SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(240,230,200));
+    RECT box{bx,by+size/2,bx+bw,by+size/2+(measure.bottom-measure.top)};
+    DrawTextW(dc,text,-1,&box,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+    const int track_x=bx+size,track_w=bw-2*size,track_y=by+bh-bar-size/2;
+    fill(dc,{track_x,track_y,track_w,bar},RGB(60,64,80));
+    fill(dc,{track_x,track_y,static_cast<int>(track_w*progress),bar},RGB(200,170,90));
+    if(previous)SelectObject(dc,previous);
+    if(font)DeleteObject(font);
+    SelectObject(dc,GetStockObject(DEFAULT_GUI_FONT));
+}
 static void compose_single(DevWindow* window,HDC dc,RECT area){
     const viewer_hud::Plan hud=hud_mode(window)?hud_plan(window,area):viewer_hud::Plan{};
     const viewer_layout::Plan plan=hud_mode(window)?hud.base:single_plan(window,area);
@@ -391,6 +428,7 @@ static void compose_single(DevWindow* window,HDC dc,RECT area){
     if(previous_font)SelectObject(dc,previous_font);
     if(text_font)DeleteObject(text_font);
     SelectObject(dc,GetStockObject(DEFAULT_GUI_FONT));
+    draw_quit_hold(window,dc,plan.main.x,plan.main.y,plan.main.w,plan.main.h);
 }
 static bool compose_frame(DevWindow* window,HDC visible,RECT area){
     if(!size_backing(window,visible,area.right,area.bottom))return false;
@@ -406,7 +444,7 @@ static bool compose_frame(DevWindow* window,HDC visible,RECT area){
     FillRect(dc,&area,reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
     RECT help=area;help.bottom=42;SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(210,210,210));
     SelectObject(dc,GetStockObject(DEFAULT_GUI_FONT));
-    DrawTextW(dc,L"Arrows: Move   Z/A: Confirm   X/B: Back   Enter: Start   Shift: Select\nQ/W: L/R   Esc: Close   Pad: Cross Confirm, Circle Back, Options Start",-1,&help,DT_CENTER|DT_WORDBREAK);
+    DrawTextW(dc,L"Arrows: Move   Z/A: Confirm   X/B: Back   Enter: Start   Shift: Select\nQ/W: L/R   Hold Esc: Quit   Pad: Cross Confirm, Circle Back, Options Start",-1,&help,DT_CENTER|DT_WORDBREAK);
     const RECT display=display_rect(area);
     BITMAPINFO bitmap{};bitmap.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
     bitmap.bmiHeader.biWidth=256;bitmap.bmiHeader.biHeight=-384;
@@ -414,21 +452,12 @@ static bool compose_frame(DevWindow* window,HDC visible,RECT area){
     SetStretchBltMode(dc,COLORONCOLOR);
     StretchDIBits(dc,display.left,display.top,display.right-display.left,display.bottom-display.top,
                   0,0,256,384,window->pixels.data(),&bitmap,DIB_RGB_COLORS,SRCCOPY);
+    draw_quit_hold(window,dc,display.left,display.top,display.right-display.left,display.bottom-display.top);
     BitBlt(visible,0,0,area.right,area.bottom,dc,0,0,SRCCOPY);
     dev_perf_add(DEV_PERF_PAINT,measured);dev_perf_painted(window->frames);
     return true;
 }
-static uint32_t key_button(WPARAM key){
-    switch(key){
-    case 'A':case 'Z':return DEV_BUTTON_A;case 'B':case 'X':return DEV_BUTTON_B;
-    case VK_RETURN:return DEV_BUTTON_START;case VK_SHIFT:return DEV_BUTTON_SELECT;
-    case VK_RIGHT:return DEV_BUTTON_RIGHT;case VK_LEFT:return DEV_BUTTON_LEFT;
-    case VK_UP:return DEV_BUTTON_UP;case VK_DOWN:return DEV_BUTTON_DOWN;
-    case 'Q':return DEV_BUTTON_L;case 'W':return DEV_BUTTON_R;
-    case 'S':return DEV_BUTTON_X;case 'Y':return DEV_BUTTON_Y;
-    default:return 0;
-    }
-}
+static uint32_t key_button(const DevWindow* window,WPARAM key){return key<256?window->keys[key]:0u;}
 // Keyboard and gamepads merge into one held mask. A newly pressed button is
 // latched for three frames so a short tap is never missed by the guest.
 static void toggle_law(DevWindow* window){
@@ -448,18 +477,21 @@ static void toggle_fullscreen(DevWindow* window){
         if(!GetWindowPlacement(handle,&window->placement) ||
            !GetMonitorInfoW(MonitorFromWindow(handle,MONITOR_DEFAULTTOPRIMARY),&monitor))return;
         SetWindowLongW(handle,GWL_STYLE,style&~WS_OVERLAPPEDWINDOW);
+        if(window->menu)SetMenu(handle,nullptr); // no menu bar in full screen
         const RECT& r=monitor.rcMonitor;
         SetWindowPos(handle,HWND_TOP,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOOWNERZORDER|SWP_FRAMECHANGED);
         window->fullscreen=true;
     }else{
         SetWindowLongW(handle,GWL_STYLE,style|WS_OVERLAPPEDWINDOW);
+        if(window->menu)SetMenu(handle,window->menu);
+        if(!IsWindowVisible(handle))window->placement.showCmd=SW_HIDE; // never show a hidden window
         SetWindowPlacement(handle,&window->placement);
         SetWindowPos(handle,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_FRAMECHANGED);
         window->fullscreen=false;
     }
 }
 static void update_buttons(DevWindow* window){
-    uint32_t held=window->pad_buttons;for(unsigned code=0;code<256;++code)if(window->down[code])held|=key_button(code);
+    uint32_t held=window->pad_buttons;for(unsigned code=0;code<256;++code)if(window->down[code])held|=key_button(window,code);
     uint32_t pressed=held&~window->held;window->held=held;
     // Host-only pad button (R3). It never reaches the game: see dev_window_poll.
     if((pressed&viewer_pad::VIEWER_HOST_INFO) && single_screen(window))toggle_info(window);
@@ -488,6 +520,115 @@ static void show_speed(DevWindow* window,std::chrono::steady_clock::time_point n
 static bool audio_audible(const DevWindow* window){
     return viewer_focused(window) && window->pacing.mode!=ViewerPacing::Mode::fast_forward;
 }
+// Lets go of every held key, button, latch, stylus and the Esc hold: on focus
+// loss, around the menu bar's own key loop and around the Controls window, so
+// a key released while the menu had the keyboard never stays "held".
+static void clear_input(DevWindow* window){
+    window->touch.cancel();
+    if(GetCapture()==window->handle)ReleaseCapture();
+    window->pacing.release();
+    window->quit_hold.release();
+    window->held=0;window->pad_buttons=0;for(auto& down:window->down)down=false;
+    for(auto& until:window->latch_until)until=0;
+}
+// ---- Menu bar (Windows only for v0.2.0; the SDL window has no native menu).
+#ifndef IVALICE_VERSION_TEXT
+#define IVALICE_VERSION_TEXT "0.2.0" // the release may set its own with a compile definition
+#endif
+#define IVALICE_WIDEN2(x) L##x
+#define IVALICE_WIDEN(x) IVALICE_WIDEN2(x)
+#define IVALICE_VERSION_WIDE IVALICE_WIDEN(IVALICE_VERSION_TEXT)
+enum : UINT {MENU_QUIT=101,MENU_CONTROLS=201,MENU_FULLSCREEN=301,MENU_INFO=302,MENU_LAW=303,MENU_LAYOUT=304,
+             MENU_HELP_CONTROLS=401,MENU_ABOUT=402};
+static HMENU build_menu(){
+    HMENU bar=CreateMenu(),file=CreatePopupMenu(),settings=CreatePopupMenu(),view=CreatePopupMenu(),help=CreatePopupMenu();
+    if(!bar || !file || !settings || !view || !help){
+        for(HMENU m:{bar,file,settings,view,help})if(m)DestroyMenu(m);
+        return nullptr;
+    }
+    AppendMenuW(file,MF_STRING,MENU_QUIT,L"&Quit\tHold Esc");
+    AppendMenuW(settings,MF_STRING,MENU_CONTROLS,L"&Controls...");
+    AppendMenuW(view,MF_STRING,MENU_FULLSCREEN,L"&Full screen\tF11");
+    AppendMenuW(view,MF_STRING,MENU_INFO,L"Show &top screen\tI");
+    AppendMenuW(view,MF_STRING,MENU_LAW,L"&Objective panel\tJ");
+    AppendMenuW(view,MF_STRING,MENU_LAYOUT,L"Next &layout\tF2");
+    AppendMenuW(help,MF_STRING,MENU_HELP_CONTROLS,L"&Controls");
+    AppendMenuW(help,MF_STRING,MENU_ABOUT,L"&About Project Ivalice");
+    AppendMenuW(bar,MF_POPUP,reinterpret_cast<UINT_PTR>(file),L"&File");
+    AppendMenuW(bar,MF_POPUP,reinterpret_cast<UINT_PTR>(settings),L"&Settings");
+    AppendMenuW(bar,MF_POPUP,reinterpret_cast<UINT_PTR>(view),L"&View");
+    AppendMenuW(bar,MF_POPUP,reinterpret_cast<UINT_PTR>(help),L"&Help");
+    return bar;
+}
+// Grey out what the current layout cannot do; tick what is on (same rules as the keys).
+static void update_menu(DevWindow* window){
+    HMENU m=window->menu;if(!m)return;
+    auto enable=[&](UINT id,bool on){EnableMenuItem(m,id,MF_BYCOMMAND|(on?MF_ENABLED:MF_GRAYED));};
+    auto check=[&](UINT id,bool on){CheckMenuItem(m,id,MF_BYCOMMAND|(on?MF_CHECKED:MF_UNCHECKED));};
+    enable(MENU_FULLSCREEN,single_screen(window));check(MENU_FULLSCREEN,window->fullscreen);
+    enable(MENU_INFO,single_screen(window));check(MENU_INFO,single_screen(window) && window->layout.info);
+    enable(MENU_LAW,hud_mode(window));check(MENU_LAW,hud_mode(window) && window->law_open);
+    enable(MENU_LAYOUT,single_screen(window) && !window->layout.hud);
+}
+static void next_layout(DevWindow* window){
+    window->layout.arrange=viewer_layout::next(window->layout.arrange);
+    if(window->layout.arrange!=viewer_layout::Arrange::overlay)window->layout.info=true;
+    std::fprintf(stderr,"DEV_WINDOW_LAYOUT arrange=%s\n",viewer_layout::name(window->layout.arrange));
+    InvalidateRect(window->handle,nullptr,FALSE);
+}
+static void apply_controls(void* context){
+    auto* window=static_cast<DevWindow*>(context);
+    window->keys=window->controls.win32_table();window->pads.set_map(window->controls.pad);
+    std::fprintf(stderr,"DEV_WINDOW_CONTROLS changed\n");
+}
+// Settings > Controls...: modal; the game waits while it is open.
+static void open_controls(DevWindow* window){
+    window->audio.suspend();clear_input(window);
+    viewer_controls::Win32ControlsDialog::Host host;
+    host.map=&window->controls;host.pads=&window->pads;host.path=window->controls_path;
+    host.apply=apply_controls;host.context=window;
+    HWND dialog=viewer_controls::Win32ControlsDialog::create(window->handle,host);
+    viewer_controls::Win32ControlsDialog::run_modal(window->handle,dialog);
+    clear_input(window);
+}
+static std::wstring controls_text(const DevWindow* window){
+    std::wstring text=L"DS button:  keyboard  |  gamepad\n\n";
+    for(int row=0;row<12;++row){
+        const unsigned bit=viewer_controls::Win32ControlsDialog::display_bit(row);
+        text+=viewer_controls::widen(viewer_controls::ds_name(bit))+L":  "+viewer_controls::widen(window->controls.describe_keys(bit))+
+              L"  |  "+viewer_controls::widen(window->controls.describe_pad(bit))+L"\n";
+    }
+    text+=L"\nHold Esc: quit    Hold Tab: fast-forward    F11: full screen\n"
+          L"I / R3: top screen    J / L3: objective panel    Mouse: touch screen\n\n"
+          L"Change these in Settings > Controls...";
+    return text;
+}
+static void menu_command(DevWindow* window,UINT id){
+    HWND handle=window->handle;
+    switch(id){
+    case MENU_QUIT: // the same clean exit as closing the window
+        std::fprintf(stderr,"DEV_WINDOW_QUIT menu frame=%llu\n",static_cast<unsigned long long>(window->frames));
+        window->audio.suspend();window->closing=true;ShowWindow(handle,SW_HIDE);break;
+    case MENU_CONTROLS:open_controls(window);break;
+    case MENU_FULLSCREEN:if(single_screen(window))toggle_fullscreen(window);break;
+    case MENU_INFO:if(single_screen(window))toggle_info(window);break;
+    case MENU_LAW:if(hud_mode(window))toggle_law(window);break;
+    case MENU_LAYOUT:if(single_screen(window) && !window->layout.hud)next_layout(window);break;
+    case MENU_HELP_CONTROLS:
+        window->audio.suspend();
+        MessageBoxW(handle,controls_text(window).c_str(),L"Controls",MB_OK|MB_ICONINFORMATION);
+        clear_input(window);break;
+    case MENU_ABOUT:
+        window->audio.suspend();
+        MessageBoxW(handle,L"Project Ivalice " IVALICE_VERSION_WIDE L" (playtest)\n\n"
+                           L"A native PC build made from your own copy of the game.\n"
+                           L"Project Ivalice's original code is licensed GPL-3.0-or-later.\n"
+                           L"Not affiliated with or endorsed by the game's publishers.",
+                    L"About Project Ivalice",MB_OK|MB_ICONINFORMATION);
+        clear_input(window);break;
+    default:break;
+    }
+}
 static LRESULT CALLBACK window_proc(HWND handle,UINT message,WPARAM key,LPARAM value){
     auto* window=reinterpret_cast<DevWindow*>(GetWindowLongPtrW(handle,GWLP_USERDATA));
     if(message==WM_NCCREATE){
@@ -497,19 +638,27 @@ static LRESULT CALLBACK window_proc(HWND handle,UINT message,WPARAM key,LPARAM v
     if(window){
         switch(message){
         case WM_CLOSE:window->audio.suspend();window->closing=true;ShowWindow(handle,SW_HIDE);return 0;
-        case WM_DESTROY:window->audio.close();window->closing=true;release_backing(window);return 0;
+        case WM_DESTROY:
+            window->audio.close();window->closing=true;release_backing(window);
+            if(window->menu && GetMenu(handle)!=window->menu)DestroyMenu(window->menu); // detached in full screen
+            window->menu=nullptr;return 0;
         // The complete client is composed offscreen. Never erase the visible
         // surface between the completed source frame and its replacement.
         case WM_ERASEBKGND:return 1;
-        case WM_ENTERMENULOOP:case WM_ENTERSIZEMOVE:
+        case WM_ENTERMENULOOP:
+            // Menu bar opened (mouse, Alt or F10): the game waits inside the
+            // menu's own loop. Let go of everything so nothing stays held.
+            window->audio.suspend();clear_input(window);break;
+        case WM_EXITMENULOOP:clear_input(window);break;
+        case WM_ENTERSIZEMOVE:
             window->audio.suspend();break;
+        case WM_INITMENUPOPUP:update_menu(window);break;
+        case WM_COMMAND:
+            if(HIWORD(key)==0 && value==0){menu_command(window,LOWORD(key));return 0;}
+            break;
         case WM_KILLFOCUS:
-            window->touch.cancel();
-            if(GetCapture()==handle)ReleaseCapture();
             window->audio.suspend();
-            window->pacing.release();
-            window->held=0;window->pad_buttons=0;for(auto& down:window->down)down=false;
-            for(auto& until:window->latch_until)until=0;return 0;
+            clear_input(window);return 0;
         case WM_LBUTTONDOWN:case WM_MOUSEMOVE:case WM_LBUTTONUP:{
             RECT area{};GetClientRect(handle,&area);
             const int mouse_x=static_cast<short>(LOWORD(value)),mouse_y=static_cast<short>(HIWORD(value));
@@ -566,32 +715,33 @@ static LRESULT CALLBACK window_proc(HWND handle,UINT message,WPARAM key,LPARAM v
                 }
                 return 0;
             }
-            if(key==VK_ESCAPE){window->audio.suspend();window->closing=true;ShowWindow(handle,SW_HIDE);return 0;}
+            // Esc must be held (QuitHold, about 1.5 s); a short press does nothing.
+            if(key==VK_ESCAPE){
+                if((value & (1L<<30))==0){window->quit_hold.press(std::chrono::steady_clock::now());InvalidateRect(handle,nullptr,FALSE);}
+                return 0;
+            }
             // Single-screen presentation keys (none of them is a game key).
             if(single_screen(window) && (value & (1L<<30))==0){
                 if(key=='I'){toggle_info(window);return 0;}
                 if(key=='J' && window->layout.hud){toggle_law(window);return 0;}
-                if(key==VK_F2 && !window->layout.hud){
-                    window->layout.arrange=viewer_layout::next(window->layout.arrange);
-                    if(window->layout.arrange!=viewer_layout::Arrange::overlay)window->layout.info=true;
-                    std::fprintf(stderr,"DEV_WINDOW_LAYOUT arrange=%s\n",viewer_layout::name(window->layout.arrange));
-                    InvalidateRect(handle,nullptr,FALSE);return 0;
-                }
+                if(key==VK_F2 && !window->layout.hud){next_layout(window);return 0;}
                 if(key==VK_F11){toggle_fullscreen(window);return 0;}
             }
-            uint32_t button=key_button(key);
+            uint32_t button=key_button(window,key);
             if(button){record_key(window,key,true);return 0;}
             break;
         }
         case WM_KEYUP:{
             if(key==VK_TAB){window->pacing.release();return 0;}
-            uint32_t button=key_button(key);if(button){record_key(window,key,false);return 0;}break;
+            if(key==VK_ESCAPE){window->quit_hold.release();InvalidateRect(handle,nullptr,FALSE);return 0;}
+            uint32_t button=key_button(window,key);if(button){record_key(window,key,false);return 0;}break;
         }
         case WM_SYSKEYUP:
             if(key==VK_TAB)window->pacing.release();
             // Alt can change an already-held key's release message. Release
             // its game button, then preserve Windows' normal Alt/F4 handling.
-            if(key_button(key))record_key(window,key,false);
+            if(key==VK_ESCAPE)window->quit_hold.release();
+            if(key_button(window,key))record_key(window,key,false);
             break;
         case WM_SIZE:
             if(key==SIZE_MINIMIZED){
@@ -609,6 +759,17 @@ static LRESULT CALLBACK window_proc(HWND handle,UINT message,WPARAM key,LPARAM v
     }
     return DefWindowProcW(handle,message,key,value);
 }
+// Held Esc: once due, end the session exactly as closing the window does.
+static void check_quit_hold(DevWindow* window){
+    if(window->closing || !window->quit_hold.held)return;
+    if(!window->quit_hold.due(std::chrono::steady_clock::now())){
+        InvalidateRect(window->handle,nullptr,FALSE); // keep the bar moving during a slow frame
+        return;
+    }
+    std::fprintf(stderr,"DEV_WINDOW_QUIT esc_held frame=%llu\n",static_cast<unsigned long long>(window->frames));
+    window->quit_hold.release();
+    window->audio.suspend();window->closing=true;ShowWindow(window->handle,SW_HIDE);
+}
 static void pump(DevWindow* window){
     MSG message{};
     while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){
@@ -620,6 +781,17 @@ int dev_window_requested(){
     size_t size=0;if(getenv_s(&size,nullptr,0,"IVALICE_DEV_WINDOW") || size!=2)return 0;
     char value[2]={0,0};return !getenv_s(&size,value,sizeof(value),"IVALICE_DEV_WINDOW") && value[0]=='1';
 }
+// Makes the client exactly width x height (a menu bar that wraps to two rows,
+// or a DPI rounding, would otherwise take height from the picture).
+static void fit_client(HWND handle,int width,int height){
+    RECT client{},outer{};
+    if(!GetClientRect(handle,&client) || !GetWindowRect(handle,&outer))return;
+    const int dw=width-client.right,dh=height-client.bottom;
+    if(dw || dh)SetWindowPos(handle,nullptr,0,0,(outer.right-outer.left)+dw,(outer.bottom-outer.top)+dh,
+                             SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+    GetClientRect(handle,&client);
+    std::fprintf(stderr,"DEV_WINDOW_MENU client=%ldx%ld wanted=%dx%d\n",client.right,client.bottom,width,height);
+}
 DevWindow* dev_window_create(DevWindowReadAudio read_audio){
     HINSTANCE instance=GetModuleHandleW(nullptr);
     WNDCLASSW type{};type.lpfnWndProc=window_proc;type.hInstance=instance;
@@ -627,6 +799,10 @@ DevWindow* dev_window_create(DevWindowReadAudio read_audio){
     if(!RegisterClassW(&type) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return nullptr;
     auto* window=new DevWindow;
     window->title_crest.load();
+    {
+        window->controls=viewer_controls::load_from_environment(&window->controls_path);
+        window->keys=window->controls.win32_table();window->pads.set_map(window->controls.pad);
+    }
     {
         char layout[32]{};size_t length=0;
         if(!getenv_s(&length,layout,sizeof(layout),"IVALICE_DEV_LAYOUT") && length>0)
@@ -640,6 +816,7 @@ DevWindow* dev_window_create(DevWindowReadAudio read_audio){
     if(single_screen(window)){
         size_t wide_size=0;const bool wide=!getenv_s(&wide_size,nullptr,0,"IVALICE_DEV_WIDE") && wide_size>1;
         window->wide_mode=wide && window->layout.hud;
+        window->hud.clan_side=window->wide_mode; // widescreen menus: the Clan Menu's clan page beside the play view
         if(wide && window->layout.hud)viewer_layout::initial_size_wide(work.right-work.left,work.bottom-work.top,width,height);
         else viewer_layout::initial_size(work.right-work.left,work.bottom-work.top,width,height);
         window->hint_until=std::chrono::steady_clock::now()+std::chrono::seconds(8);
@@ -647,11 +824,15 @@ DevWindow* dev_window_create(DevWindowReadAudio read_audio){
                      viewer_layout::name(window->layout.arrange),window->layout.info?1:0,width,height);
     }
     RECT frame{0,0,width,height};
-    AdjustWindowRect(&frame,WS_OVERLAPPEDWINDOW,FALSE);
+    // The menu bar adds to the window, never takes from the picture: the client
+    // (game) area keeps exactly the size chosen above (16:9 stays exact).
+    window->menu=build_menu();
+    AdjustWindowRect(&frame,WS_OVERLAPPEDWINDOW,window->menu?TRUE:FALSE);
     window->handle=CreateWindowExW(0,type.lpszClassName,L"Project Ivalice - Native development",
         WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,frame.right-frame.left,frame.bottom-frame.top,
-        nullptr,nullptr,instance,window);
-    if(!window->handle){delete window;return nullptr;}
+        nullptr,window->menu,instance,window);
+    if(!window->handle){if(window->menu)DestroyMenu(window->menu);delete window;return nullptr;}
+    fit_client(window->handle,width,height);
     char sound[2]{};size_t length=0;
     if(!getenv_s(&length,nullptr,0,"IVALICE_DEV_WINDOW_AUDIO") && length==2 &&
        !getenv_s(&length,sound,sizeof(sound),"IVALICE_DEV_WINDOW_AUDIO") && sound[0]=='1')window->audio.enable(read_audio);
@@ -666,6 +847,7 @@ int dev_window_poll(DevWindow* window,uint32_t* buttons){
     auto now=std::chrono::steady_clock::now();
     if(now>=window->next_pump){
         pump(window);window->next_pump=now+std::chrono::milliseconds(4);
+        check_quit_hold(window);
         if(!window->closing){
             poll_gamepads(window);
             // Keep the sound device fed between frames, so a slow frame does
@@ -691,7 +873,7 @@ void dev_window_guest_ram(DevWindow* window,const uint8_t* main_ram){if(window)w
 int dev_window_present_wide(DevWindow* window,const uint32_t* upper,const uint32_t* lower,
                             const uint32_t* lower_wide,unsigned lower_width,
                             const int* ui_groups,unsigned ui_count,uint64_t frame){
-    if(!window || !upper || !lower)return 0;uint64_t measured=dev_perf_clock();pump(window);if(window->closing){dev_perf_add(DEV_PERF_WINDOW,measured);return 0;}
+    if(!window || !upper || !lower)return 0;uint64_t measured=dev_perf_clock();pump(window);check_quit_hold(window);if(window->closing){dev_perf_add(DEV_PERF_WINDOW,measured);return 0;}
     std::memcpy(window->pixels.data(),upper,256u*192u*sizeof(uint32_t));
     std::memcpy(window->pixels.data()+256u*192u,lower,256u*192u*sizeof(uint32_t));
     if(window->wide_mode && !window->title_crest.frame.empty()){ // title crest on/off, one line per change (diagnostic)

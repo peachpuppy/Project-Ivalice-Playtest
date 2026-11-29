@@ -23,14 +23,17 @@ checksum and rejects other dumps. We don’t supply ROMs or game files.
 
 1. Download **Project-Ivalice-Playtest.zip** from the
    [latest release](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/latest)
-   (145 MB) and unzip it.
-2. Run `Setup.cmd` and pick your own game file (North American release, `.nds`). It builds the
-   game on your PC in about 10-30 minutes and needs about 6 GB of free disk space. Nothing is
-   downloaded.
-3. Run `Play Widescreen.cmd` (recommended) or `Play Standard.cmd`.
+   (about 145 MB) and unzip it.
+2. Double-click `Setup.cmd`, pick your own game file and wait for the progress bar (about
+   10-30 minutes, once). It needs about 6 GB of free space while building and about 1 GB
+   afterwards. Nothing is downloaded.
+3. Double-click **`Project Ivalice (Widescreen).exe`** (recommended) or
+   `Project Ivalice (Standard).exe`. Setup creates both on your PC.
 
-Controls, saves and how to report problems are in the ZIP's `README.txt`. Building from source
-instead: [PLAYTESTING.md](PLAYTESTING.md).
+In the game window: hold **Esc** for about 1.5 seconds to quit, **F11** for full screen, and
+**Settings > Controls** to change keyboard or gamepad buttons. Your saves are kept in
+`%LOCALAPPDATA%\ProjectIvalice`. More details are in the ZIP's `README.txt`. Building from
+source instead: [PLAYTESTING.md](PLAYTESTING.md).
 
 ## Reporting problems
 

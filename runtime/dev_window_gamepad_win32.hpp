@@ -64,6 +64,10 @@ public:
         scan_at_[0]=now+std::chrono::milliseconds(300);
         scan_at_[1]=now+std::chrono::seconds(2);
     }
+    // Physical pad buttons -> DS buttons (default: the built-in mapping).
+    void set_map(const PadMap& map){map_=map;}
+    // PAD_* position bits held at the last poll, on any pad (Controls window).
+    uint32_t physical() const{return physical_;}
     // Returns DS button bits; zero while the viewer is not focused.
     uint32_t poll(bool focused){
         if(!opened_)return 0;
@@ -74,7 +78,7 @@ public:
             if(devices_.empty() && now>=next_fallback_){due=true;next_fallback_=now+std::chrono::seconds(10);}
             if(due)scan();
         }
-        uint32_t out=0;
+        uint32_t out=0,physical=0;
         if(get_state_){
             for(DWORD index=0;index<4;++index){
                 Slot& slot=slots_[index];
@@ -85,7 +89,9 @@ public:
                         slot.connected=true;
                         std::fprintf(stderr,"DEV_WINDOW_CONTROLLER connected=xinput slot=%lu\n",static_cast<unsigned long>(index));
                     }
-                    out|=xinput_to_ds(state.Gamepad.wButtons,state.Gamepad.sThumbLX,state.Gamepad.sThumbLY,slot.stick);
+                    physical|=xinput_physical(state.Gamepad.wButtons,state.Gamepad.bLeftTrigger,state.Gamepad.bRightTrigger);
+                    out|=xinput_to_ds(state.Gamepad.wButtons,state.Gamepad.sThumbLX,state.Gamepad.sThumbLY,slot.stick,
+                                     map_,state.Gamepad.bLeftTrigger,state.Gamepad.bRightTrigger);
                 }else{
                     if(slot.connected)std::fprintf(stderr,"DEV_WINDOW_CONTROLLER disconnected=xinput slot=%lu\n",static_cast<unsigned long>(index));
                     slot.connected=false;slot.stick=0;
@@ -101,9 +107,10 @@ public:
                 device_change(); // a reconnecting pad shows up again shortly
                 continue;
             }
-            out|=device.buttons;
+            out|=device.buttons;physical|=device.physical;
             ++i;
         }
+        physical_=physical;
         return focused?out:0;
     }
     void close(){
@@ -125,7 +132,7 @@ private:
         HANDLE file=INVALID_HANDLE_VALUE,event=nullptr;
         OVERLAPPED overlapped{};
         bool pending=false,crc_seen=false,announced=false;
-        uint32_t buttons=0,stick=0;
+        uint32_t buttons=0,stick=0,physical=0;
         USHORT product=0;
         std::wstring path;
         std::array<uint8_t,1024> buffer{}; // >= any DualSense input report
@@ -226,7 +233,7 @@ private:
             std::fprintf(stderr,"DEV_WINDOW_CONTROLLER connected=dualsense product=%04x transport=%s\n",
                          static_cast<unsigned>(device.product),transport);
         }
-        device.buttons=dualsense_to_ds(state,device.stick);
+        device.buttons=dualsense_to_ds(state,device.stick,map_);device.physical=state.buttons;
     }
     // `error` is the Windows error that ended reading, or 0 on a normal close.
     static void close_device(Hid& device,DWORD error){
@@ -242,10 +249,12 @@ private:
         }
         if(device.event){CloseHandle(device.event);device.event=nullptr;}
         if(device.announced)std::fprintf(stderr,"DEV_WINDOW_CONTROLLER disconnected=dualsense error=%lu\n",error);
-        device.announced=false;device.buttons=0;
+        device.announced=false;device.buttons=0;device.physical=0;
     }
 
     bool opened_=false;
+    PadMap map_{};
+    uint32_t physical_=0;
     HMODULE xinput_=nullptr,hid_=nullptr,setupapi_=nullptr;
     GetState get_state_=nullptr;
     HidGuid hid_guid_=nullptr;

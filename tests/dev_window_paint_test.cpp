@@ -7,7 +7,7 @@ static void check_viewer_pacing(){
     ViewerPacing pacing;
     const auto start=pacing.origin;
     const auto period=std::chrono::microseconds(16715);
-    CHECK(key_button(VK_TAB)==0);
+    CHECK(viewer_controls::Map{}.win32_table()[VK_TAB]==0 && viewer_controls::Map{}.win32_table()[VK_ESCAPE]==0);
     pacing.release(); // A stray release in normal play must preserve the schedule.
     CHECK(pacing.deadline(1,start)==start+period);
     pacing.press();
@@ -164,6 +164,11 @@ static void check_single(){
     SendMessageW(handle,WM_KEYDOWN,VK_F2,0);CHECK(touch.layout.arrange==viewer_layout::Arrange::side && touch.layout.info);
     SendMessageW(handle,WM_KEYDOWN,VK_F2,0);CHECK(touch.layout.arrange==viewer_layout::Arrange::panel);
     SendMessageW(handle,WM_KEYDOWN,VK_F2,0);CHECK(touch.layout.arrange==viewer_layout::Arrange::overlay);
+    // Esc: a short press never closes; releasing cancels (hold timing: controls test).
+    SendMessageW(handle,WM_KEYDOWN,VK_ESCAPE,0);CHECK(touch.quit_hold.held && !touch.closing);
+    check_quit_hold(&touch);CHECK(!touch.closing);
+    SendMessageW(handle,WM_KEYDOWN,VK_ESCAPE,1L<<30);CHECK(touch.quit_hold.held); // a repeat keeps the start
+    SendMessageW(handle,WM_KEYUP,VK_ESCAPE,0);CHECK(!touch.quit_hold.held && !touch.closing);
     // R3 (host bit) toggles info and is removed from the game's buttons.
     const bool shown=touch.layout.info;
     touch.pad_buttons=static_cast<uint32_t>(viewer_pad::VIEWER_HOST_INFO)|static_cast<uint32_t>(DEV_BUTTON_A);update_buttons(&touch);
@@ -175,7 +180,84 @@ static void check_single(){
     DevWindow stacked;CHECK(!single_screen(&stacked));
     stacked.pad_buttons=viewer_pad::VIEWER_HOST_INFO;update_buttons(&stacked);CHECK(!stacked.layout.info);
 }
+// Menu bar and Settings > Controls on hidden windows (never shown, no game).
+static void check_menu_and_controls(){
+    HINSTANCE instance=GetModuleHandleW(nullptr);
+    WNDCLASSW type{};type.hInstance=instance;type.lpfnWndProc=window_proc;
+    type.lpszClassName=L"IvaliceAuthoredMenu";CHECK(RegisterClassW(&type));
+    DevWindow window;window.layout=viewer_layout::parse("single");
+    window.menu=build_menu();CHECK(window.menu);
+    RECT frame{0,0,1280,720};AdjustWindowRect(&frame,WS_OVERLAPPEDWINDOW,TRUE);
+    HWND handle=CreateWindowExW(0,type.lpszClassName,L"",WS_OVERLAPPEDWINDOW,0,0,frame.right-frame.left,frame.bottom-frame.top,
+                                nullptr,window.menu,instance,&window);
+    CHECK(handle);window.handle=handle;
+    fit_client(handle,1280,720);
+    RECT client{};GetClientRect(handle,&client);
+    CHECK(client.right==1280 && client.bottom==720 && GetMenu(handle)==window.menu); // 16:9 picture kept exactly
+    // A narrow window whose menu might wrap is corrected too.
+    fit_client(handle,320,180);GetClientRect(handle,&client);CHECK(client.right==320 && client.bottom==180);
+    fit_client(handle,1280,720);
+    // Greyed / ticked items follow the layout.
+    update_menu(&window);
+    CHECK(!(GetMenuState(window.menu,MENU_INFO,MF_BYCOMMAND)&MF_GRAYED));
+    CHECK(GetMenuState(window.menu,MENU_LAW,MF_BYCOMMAND)&MF_GRAYED); // no objective panel in plain single mode
+    SendMessageW(handle,WM_COMMAND,MENU_INFO,0);CHECK(window.layout.info);
+    update_menu(&window);CHECK(GetMenuState(window.menu,MENU_INFO,MF_BYCOMMAND)&MF_CHECKED);
+    SendMessageW(handle,WM_COMMAND,MENU_INFO,0);CHECK(!window.layout.info);
+    // Full screen hides the menu bar; leaving it brings the bar and the same picture size back.
+    SendMessageW(handle,WM_COMMAND,MENU_FULLSCREEN,0);CHECK(window.fullscreen && GetMenu(handle)==nullptr);
+    SendMessageW(handle,WM_COMMAND,MENU_FULLSCREEN,0);CHECK(!window.fullscreen && GetMenu(handle)==window.menu);
+    GetClientRect(handle,&client);CHECK(client.right==1280 && client.bottom==720);
+    // Opening the menu (Alt, F10 or mouse) lets go of held game keys and the Esc hold.
+    SendMessageW(handle,WM_KEYDOWN,'Z',0);uint32_t buttons=0;CHECK(dev_window_poll(&window,&buttons) && (buttons&DEV_BUTTON_A));
+    SendMessageW(handle,WM_KEYDOWN,VK_ESCAPE,0);CHECK(window.quit_hold.held);
+    SendMessageW(handle,WM_ENTERMENULOOP,FALSE,0);
+    CHECK(window.held==0 && !window.down['Z'] && !window.quit_hold.held);
+    window.frames+=10;CHECK(dev_window_poll(&window,&buttons) && buttons==0);
+    SendMessageW(handle,WM_EXITMENULOOP,FALSE,0);CHECK(window.held==0);
+
+    // Settings > Controls: change keys and pad buttons at once, reset, save.
+    const std::filesystem::path file=std::filesystem::temp_directory_path()/"ivalice-controls-dialog-test.ini";
+    std::error_code ignore;std::filesystem::remove(file,ignore);
+    window.controls_path=file.native();
+    using Dialog=viewer_controls::Win32ControlsDialog;
+    Dialog::Host host;host.map=&window.controls;host.pads=&window.pads;host.path=window.controls_path;
+    host.apply=apply_controls;host.context=&window;
+    HWND dialog=Dialog::create(handle,host);CHECK(dialog);
+    Dialog::State* s=Dialog::state(dialog);CHECK(s && s->capture_row<0);
+    // Click the keyboard box of row 0 (DS A), then press K.
+    SendMessageW(dialog,WM_LBUTTONDOWN,0,MAKELPARAM(s->px(200),s->px(74+10)));
+    CHECK(s->capture_row==0 && s->capture_col==1);
+    SendMessageW(dialog,WM_KEYDOWN,VK_TAB,0);CHECK(s->capture_row==0 && s->status.find(L"used by the game window")!=std::wstring::npos);
+    SendMessageW(dialog,WM_KEYDOWN,'K',0);
+    CHECK(s->capture_row<0 && window.keys['K']==DEV_BUTTON_A && window.keys['Z']==0 && s->dirty());
+    // Ctrl+click adds: A gets Space as well.
+    SendMessageW(dialog,WM_LBUTTONDOWN,MK_CONTROL,MAKELPARAM(s->px(200),s->px(74+10)));
+    SendMessageW(dialog,WM_KEYDOWN,VK_SPACE,0);
+    CHECK(window.keys['K']==DEV_BUTTON_A && window.keys[VK_SPACE]==DEV_BUTTON_A);
+    // Gamepad box of row 1 (DS B): R3 refused, then L2 taken.
+    SendMessageW(dialog,WM_LBUTTONDOWN,0,MAKELPARAM(s->px(400),s->px(74+26+10)));
+    CHECK(s->capture_row==1 && s->capture_col==2);
+    Dialog::pad(dialog,viewer_pad::PAD_R3);CHECK(s->capture_row==1);
+    Dialog::pad(dialog,viewer_pad::PAD_L2);
+    CHECK(s->capture_row<0 && window.controls.pad.pad[1]==viewer_pad::PAD_L2);
+    uint32_t stick=0;CHECK(viewer_pad::xinput_to_ds(0,0,0,stick,window.controls.pad,200,0)==DEV_BUTTON_B); // the live pad map changed
+    // Esc during a capture cancels it; Save writes the file; it reads back the same.
+    Dialog::begin(dialog,2,1,false);SendMessageW(dialog,WM_KEYDOWN,VK_ESCAPE,0);CHECK(s->capture_row<0 && IsWindow(dialog));
+    CHECK(Dialog::save(dialog) && !s->dirty());
+    std::string text;CHECK(viewer_controls::read_file(window.controls_path,text));
+    CHECK(viewer_controls::parse(text).errors.empty() && viewer_controls::parse(text).map==window.controls);
+    // Reset to defaults: applies at once (unsaved until Save).
+    SendMessageW(dialog,WM_COMMAND,Dialog::ID_RESET,0);
+    CHECK(window.controls==viewer_controls::Map{} && window.keys==viewer_controls::Map{}.win32_table() && s->dirty());
+    CHECK(DestroyWindow(dialog));
+    std::filesystem::remove(file,ignore);
+    // File > Quit ends the session the same way as closing the window.
+    SendMessageW(handle,WM_COMMAND,MENU_QUIT,0);CHECK(window.closing && !IsWindowVisible(handle));
+    CHECK(DestroyWindow(handle));CHECK(UnregisterClassW(type.lpszClassName,instance));
+}
 int main(){
+    check_menu_and_controls();
     check_single();
     check_stylus();
     check_viewer_pacing();

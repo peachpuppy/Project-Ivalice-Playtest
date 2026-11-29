@@ -117,6 +117,17 @@ if(BUILD_TESTING)
   set_tests_properties(authored_rgb555_demo PROPERTIES TIMEOUT 15
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/authored-rgb555-demo"
     PASS_REGULAR_EXPRESSION "PASS: [0-9]+ focused authored demo checks")
+  # Player controls file parser, built-in key/pad map and hold-Esc timing (authored text only).
+  add_executable(authored_dev_window_controls_test tests/dev_window_controls_test.cpp)
+  target_include_directories(authored_dev_window_controls_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_window_controls_test)
+  if(MSVC)
+    target_compile_options(authored_dev_window_controls_test PRIVATE /WX)
+  else()
+    target_compile_options(authored_dev_window_controls_test PRIVATE -Wpedantic -Werror)
+  endif()
+  add_test(NAME authored_dev_window_controls COMMAND authored_dev_window_controls_test)
+  set_tests_properties(authored_dev_window_controls PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_window_controls: PASS")
   add_library(ivalice_native_context STATIC runtime/ivalice_native_context.c)
   target_include_directories(ivalice_native_context PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
   target_link_libraries(ivalice_native_context PUBLIC ivalice_ipc ivalice_exmem)

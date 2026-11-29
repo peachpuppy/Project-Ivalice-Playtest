@@ -154,6 +154,31 @@ static void check_plan(){
     p=plan(1280,800,*bt,true,false);CHECK(p.base.info.w>0 && p.side.w==0);
 }
 
+// Widescreen menus: the Clan Menu (parchment lower screen + clan upper page)
+// slides the clan page in beside the play view, only when enabled (wide mode).
+static void check_clan_menu(){
+    auto upper=blank(0x203040),lower=blank(0x203040);
+    put(upper,123,42,0xc3d392);put(upper,226,21,0xd3c379);put(upper,62,21,0x189279);put(upper,164,0,0x283830);
+    put(lower,124,0,0xe7ae5d);put(lower,208,0,0x9e6d34);put(lower,145,20,0xd7964d);put(lower,187,21,0xc7863c);put(lower,254,36,0x6d3c14);
+    CHECK(clan_menu(upper.data(),lower.data()));
+    CHECK(!clan_menu(upper.data(),blank(0x203040).data()));   // area/world map: same upper page, other lower screen
+    CHECK(!clan_menu(blank(0x203040).data(),lower.data()));
+    CHECK(classify(upper.data())==Page::other);                // the upper page alone is not a page of its own
+    auto off=std::make_unique<Tracker>();                      // standard layout: unchanged
+    for(int i=0;i<10;++i)off->update(upper.data(),lower.data());
+    CHECK(off->page==Page::other && off->slide==0);
+    auto on=std::make_unique<Tracker>();on->clan_side=true;
+    for(int i=0;i<10;++i)on->update(upper.data(),lower.data());
+    CHECK(on->page==Page::clan && on->slide==Tracker::slide_frames);
+    Plan p=plan(1280,720,*on,false,false,342);
+    CHECK(p.side.w==384 && p.side.h==288 && p.wide.w==0 && p.base.main.x+p.base.main.w<=p.side.x && p.side.x+p.side.w<=1280);
+    CHECK(!shows_wide(*on,false,342));
+    // Leaving the menu: after the hold the page drops and the panel goes.
+    const auto map=blank(0x203040);
+    for(int i=0;i<=static_cast<int>(Tracker::hold_frames);++i)on->update(upper.data(),map.data());
+    CHECK(on->page==Page::other && on->slide==0);
+}
+
 static void check_touch(){
     auto t=std::make_unique<Tracker>();const auto page=battle_page();for(int i=0;i<3;++i)t->update(page.data());
     const Plan p=plan(1280,800,*t,false,true);
@@ -286,7 +311,7 @@ static void check_targeting(){
 }
 
 int main(){
-    check_classify();check_snapshot();check_plan();check_touch();check_weakness_chips();check_widescreen();check_ui_groups();check_targeting();
+    check_classify();check_snapshot();check_plan();check_clan_menu();check_touch();check_weakness_chips();check_widescreen();check_ui_groups();check_targeting();
     std::puts("dev_window_hud: pages, queue snapshot/freeze, layout, law panel and touch PASS");
     return 0;
 }

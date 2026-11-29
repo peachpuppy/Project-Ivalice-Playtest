@@ -86,7 +86,8 @@ def plan(args):
     if current.is_file():
         if current.stat().st_size != SAVE_BYTES:
             raise ValueError('current save is not a 64 KiB game save: ' + str(current))
-        command += ['--save-source', str(current)]
+        # The runner reads saves only from inside the build folder, so each session gets a copy there.
+        command += ['--save-source', str(package / ('save-in-' + stamp + '.bin'))]
     env = dict(os.environ, **SPEED)
     if args.version == 'widescreen':
         env.update(WIDESCREEN)
@@ -149,7 +150,14 @@ def main(argv=None):
     old_runs = sorted(p['package'].glob('run-*'))
     for old in old_runs[:-KEEP_RUNS] if len(old_runs) > KEEP_RUNS else []:
         shutil.rmtree(old)
-    code = subprocess.run(p['command'], env=p['env'], check=False).returncode
+    staged = p['package'] / ('save-in-' + p['out'].name[len('run-'):] + '.bin')
+    if p['current'].is_file():
+        shutil.copy2(p['current'], staged)
+    try:
+        code = subprocess.run(p['command'], env=p['env'], check=False).returncode
+    finally:
+        if staged.is_file():
+            staged.unlink()
     return finish(p, code)
 
 

@@ -32,6 +32,17 @@ checksum and rejects other dumps. We don’t supply ROMs or game files.
 Controls, saves and how to report problems are in the ZIP's `README.txt`. Building from source
 instead: [PLAYTESTING.md](PLAYTESTING.md).
 
+## Reporting problems
+
+Open a [GitHub issue](https://github.com/peachpuppy/Project-Ivalice-Playtest/issues) and say:
+Widescreen or Standard, what you did, what you expected, what happened, and the exact error
+message (a screenshot of the game helps).
+
+Please **don't attach whole log files**, saves or any game files. Logs such as `setup-log.txt` can
+contain your Windows user name and folder names. If more detail is needed, we'll ask for a short
+excerpt; replace personal folder names with `...` before posting it. Security problems: please
+report them privately, as described in [SECURITY.md](.github/SECURITY.md).
+
 ## Technical summary
 
 Project Ivalice is a static recompilation of *Final Fantasy Tactics A2: Grimoire of the Rift*
@@ -75,10 +86,18 @@ banks or built binaries.
 
 ## Licence
 
-Project Ivalice's original code is Copyright (C) 2026 Chuckdog, licensed under the GNU General
-Public License v3.0 or later ([LICENSE](LICENSE)). Third-party components keep their own licences
-and credits; see [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md). The separate ndsrecomp
-translator is PolyForm Noncommercial (with MIT and GPL parts) and is not part of this repository.
+Project Ivalice's original code is Copyright (C) 2026 Chuckdog and licensed under the GNU General
+Public License v3.0 or later ([LICENSE](LICENSE)).
 
-*Final Fantasy Tactics A2* is a trademark of Square Enix. This is an unofficial fan project and
-is not affiliated with or endorsed by Square Enix or any platform holder.
+The Windows playtest ZIP also includes third-party tools with their own licences. In particular,
+the bundled `ndsrecomp` translator uses the PolyForm Noncommercial License 1.0.0, with separate
+terms for its MIT- and GPL-licensed components, so the playtest may only be used and shared for
+noncommercial purposes. The ZIP also bundles the llvm-mingw compiler (Apache-2.0 with LLVM
+exception, plus MinGW-w64 runtime terms) and the Python embeddable package (PSF License). See the
+[third-party notices](docs/THIRD_PARTY_NOTICES.md) for a table of every component, its licence and
+where its notices and source are.
+
+The original game and its assets remain the property of their respective rights holders.
+*Final Fantasy Tactics A2* is a trademark of Square Enix. This is an unofficial fan project, not
+affiliated with or endorsed by Square Enix or any platform holder. It supplies no ROM: to play,
+provide an unmodified dump of your own legally obtained North American DS cartridge.

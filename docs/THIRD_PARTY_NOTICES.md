@@ -1,5 +1,25 @@
 # Third-party notices
 
+## Quick reference: what ships where
+
+Checked against the contents of the Windows playtest ZIP. "Repo" is this source repository;
+"ZIP" is the playtest download (`Project Ivalice Playtest/...`). The detailed notes further down
+are the development record and stay unchanged.
+
+| Component | Licence | Where it ships | Notices | Source |
+|---|---|---|---|---|
+| Project Ivalice original code | GPL-3.0-or-later | Repo; ZIP `game/` | [LICENSE](../LICENSE) | this repository |
+| ndsrecomp translator program (`nds_recompile.exe`) | PolyForm Noncommercial 1.0.0 (its own code); MIT parts: `recompiler/armv4t`, `recompiler/support`, arm-recomp-core (Matthew Stanley), toml++ (Mark Gillard) | ZIP `tools/ndsrecomp/recompiler/build-ivalice/` (prebuilt, unmodified source) | ZIP `tools/ndsrecomp/LICENSE`, `LICENSE-MIT`, `external/arm-recomp-core/LICENSE`, `recompiler/third_party/LICENSE-tomlplusplus.txt`, `BUILD-PROVENANCE.txt` | [ndsrecomp at 54967a4](https://github.com/RetroPortingToolKit/ndsrecomp/tree/54967a4e26bcd6ad46445d51bab3214decc3fd59) |
+| ndsrecomp source files compiled into the game on the player's PC: `runner/src` (sound, 2D, VRAM, cartridge backup, generated configuration data) and `recompiler/armv4t` | MIT (Matthew Stanley) | ZIP `tools/ndsrecomp/runner/src/`, `tools/ndsrecomp/recompiler/armv4t/` (source only) | ZIP `tools/ndsrecomp/LICENSE-MIT` | ndsrecomp at 54967a4 |
+| melonDS software 3D renderer sources (via ndsrecomp's vendored copy) | GPL-3.0-or-later (melonDS team; ndsrecomp changes by Matthew Stanley) | ZIP `tools/ndsrecomp/runner/vendor/melonds/` (source only) | ZIP `tools/ndsrecomp/LICENSE-GPL`; repo [docs/licenses/GPL-3.0-ndsrecomp.txt](licenses/GPL-3.0-ndsrecomp.txt); per-file headers | ndsrecomp at 54967a4 (`runner/vendor/melonds`), based on melonDS 1.0rc e3fa6f4 |
+| arm-recomp-core shared headers used by the game build | MIT (Matthew Stanley) | ZIP `tools/ndsrecomp/external/arm-recomp-core/common/` (source only) | ZIP `tools/ndsrecomp/external/arm-recomp-core/LICENSE` | ndsrecomp at 54967a4 (submodule) |
+| llvm-mingw 20261117 compiler (x86_64 parts; clang, lld, LLVM tools, MinGW-w64 headers and runtime) | Apache-2.0 WITH LLVM-exception; MinGW-w64 runtime and winpthreads terms | ZIP `tools/llvm-mingw.zip` (unmodified binaries; GNU make, gendef and widl removed from v0.2.0 on) | ZIP `tools/llvm-mingw-licenses/` | [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261117) |
+| Python 3.14.10 embeddable package (Windows x64) | PSF License 2.0 (plus the bundled components it lists) | ZIP `tools/python/` (unmodified except its `._pth` search path) | ZIP `tools/python/LICENSE.txt` | [python.org](https://www.python.org/downloads/release/python-31410/) |
+| Hardware facts (GBATEK, chip datasheets) | references only; no code or data copied | — | — | — |
+
+No game code, graphics, sound, text, BIOS or firmware is included anywhere. The game is
+translated and compiled on the player's own PC from the player's own copy.
+
 ## Project Ivalice's own code - GPL-3.0-or-later
 
 Project Ivalice's original code is Copyright (C) 2026 Chuckdog and is licensed under the

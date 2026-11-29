@@ -1,0 +1,11 @@
+#include "dev_window.h"
+#include <cstdlib>
+int dev_window_requested(){const char* v=std::getenv("IVALICE_DEV_WINDOW");return v && v[0]=='1' && !v[1];}
+DevWindow* dev_window_create(DevWindowReadAudio){return nullptr;}
+int dev_window_poll(DevWindow*,uint32_t*){return 0;}
+DevTouch dev_window_touch(const DevWindow*){return {};}
+int dev_window_present(DevWindow*,const uint32_t*,const uint32_t*,uint64_t){return 0;}
+int dev_window_present_wide(DevWindow*,const uint32_t*,const uint32_t*,const uint32_t*,unsigned,const int*,unsigned,uint64_t){return 0;}
+int dev_window_wide_hud(const DevWindow*){return 0;}
+void dev_window_guest_ram(DevWindow*,const uint8_t*){}
+void dev_window_destroy(DevWindow*){}

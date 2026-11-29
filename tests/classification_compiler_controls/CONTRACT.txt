@@ -1,0 +1,96 @@
+AUTHORED CLASSIFICATION COMPILER METADATA CONTROLS
+Integrated from03 reviewed support only; production helpers are not replaced.
+Lead01 owns integration; PUBLIC02 reviews frozen source/results. Original reviewed
+stage and its immutable attempts remain outside this repository unchanged.
+
+Production decisions exercised directly:
+validate_role_source_groups(expected_by_role,parsed_by_role), dependency_groups,
+existing checked_bus_read_log leaf, real inherited prepared.Reads.read/stable.
+No duplicate role validator, preparer, compiler driver or permissive Reads fake.
+Pure seam expected role keys and source sets have unique normalized Windows
+source ownership. Empty source dependency lists may be legitimate at this seam;
+an empty record for a nonempty role is not. Settings/header/required-include
+provenance are separate existing validators, not claims of the role seam.
+
+Fifteen unittest methods contain a compact corpus including positive cases:
+role baseline/Windows spelling, missing actual-read primary, same-global-union
+role swap, duplicate ownership, duplicate normalized dependency groups/source
+names, exact role keys, extra primary/empty record, existing pinned-header leaf,
+raw CRLF vs LF identity, captured byte/hash/parser consistency, real repeated
+read/stability and resolved source scope escape. One additional pure path-policy
+method checks12 excluded invented paths and5 ordinary authorized positives,
+without opening/probing them. Exact passed observation count
+is recorded after execution, separate from test-method/assertion counts.
+No broad historical suite repeated. Observations identify the particular
+negative/positive behavior, not independent compiler executions.
+
+Integration correction02 additionally validates the lexical/resolved exact owned
+output/attempt namespace and existing ancestor metadata BEFORE the first mkdir
+or receipt write. Symlinks, Windows reparse points (including junctions),
+nondirectory ancestors and resolved-identity changes reject. The access guard is
+installed before bootstrap creation and rechecks intended ancestry on writes.
+Bootstrap mkdir permission is limited to the three explicit ignored ancestors;
+all later fixture/receipt writes remain confined to the fresh attempt. Rejected
+bootstrap produces only a console diagnostic, never a fallback output elsewhere.
+Two additional methods use invented metadata with mocked lstat/resolve/mkdir;
+they prove positive/missing tails and redirect/foreign-path rejection, including
+the real creation helper rejecting before any mkdir. No unrelated path is probed.
+This is observed ancestry validation for trusted tests, not atomic protection
+against a hostile process replacing directories concurrently.
+
+run_controls.py imports public tools through a loader that hashes and compiles
+the same captured bytes; no public pyc read/write. It binds all imported public
+Python module bytes before tests and rehashes after tests; source drift fails.
+It also binds explicitly inspected roots, public source read by the inherited
+import-time source_snapshot, and its three authored source/contract files.
+The inherited EXMEM module takes a public source snapshot at import: allow only
+fixed root gitignore/CMake/presets/gitattributes, immediate tools Python/runtime C+headers/
+tests source+case notes, and the public exmem-source-bindings-v1 fixture tree.
+Record every such source read and bind its bytes; no build/private directory is
+allowed. Directory discovery is additionally limited to public runtime/tests and
+that fixture subtree for this inherited source snapshot. Source may be moving:
+a successful check proves only observed before/after
+agreement, not a filesystem lock or detection of every transient replacement.
+Excluded names are rejected BEFORE suffix acceptance, case-insensitively: every
+.env/.env.* component, ignored private/generated/build/IDE/cache/game-capture
+directory names and local CMake settings/system-clutter names. Policy is informed
+by the public .gitignore, now included in before/after bindings. The public-source
+scope is conservative: .env.example remains excluded despite its Git exception;
+no environment file is needed by these controls. This is a fixed scope policy,
+not a general Git-ignore evaluator or proof of tracked-file membership.
+An audit hook blocks process launch/network and directory discovery outside the
+owned stage/attempt, standard library and those explicit public source directories;
+open permits the enumerated public source classes, standard-library code reads,
+these staged source reads,
+and per-attempt owned fixture/evidence I/O only. Any attempted unexpected access
+fails the run and is recorded. This is a scope guard for trusted Python tests,
+not a hostile-code security sandbox. Python stdlib imports before guard setup
+and interpreter startup are not claimed audited. Run with python -B.
+Only the host Python test command is launched; no compiler/native/executable
+fixture or original artifact is read, written, generated or executed.
+
+Every attempt gets its own directory beneath the explicitly owned ignored
+build/result-classification-package-01/compiler-controls folder; no test artifacts
+are emitted in the tracked source directory. Repository root is derived from the
+integrated source location instead of a machine-specific absolute path. These
+are the integration-only adapter changes; acquisition/process guards and corpus
+remain unchanged. No external temporary
+directories/caches, no overwriting earlier attempt evidence. The role/path/header
+strings and UTF16 records are authored identifiers, not actual compiler logs.
+Raw Reads fixtures are authored text/header/read-record bytes beneath that
+attempt's fixtures, never private/generated game sources. No fixture directories
+are deleted; exact input/output records remain available for review.
+
+Bounded deliverable excludes end-to-end build_checks/compiler_closure acquisition,
+image/cache parsing, compiler-read authenticity, all-required-include discovery,
+linkage proof and original/live-state identity. The production wiring of the
+role seam into both collectors requires separate source/integration review by02.
+Outside-root trusted-system-name policy is unchanged and not exercised by opening
+system/compiler paths. Canonical equality is not raw identity: CRLF itself is not
+an error, but a stale raw hash must reject even when canonical LF bytes agree.
+
+Reproduce using existing Python only:
+  python -B tests/classification_compiler_controls/run_controls.py
+Outputs: per-attempt tests.txt/result.json/accesses.json, public-hashes-before.json,
+public-hashes-after.json and stage-hashes.json. Results remain synthetic controls;
+no compiled original identity, actual compiler-read, native or device proof follows.

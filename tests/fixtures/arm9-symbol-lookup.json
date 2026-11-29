@@ -1,0 +1,29 @@
+[
+  {
+    "schema_version": 1,
+    "module": "main_arm9",
+    "address": 4096,
+    "runtime_address": 32768,
+    "mode": "arm",
+    "name": "fixture_entry",
+    "size": 8,
+    "sha256": "007f34a6c3441b0240da53f253e513b959105da2d8803255e1856aa48f48db47",
+    "confidence": "observed_behavior",
+    "evidence": [
+      "Authored ARM fixture sets r0 to one and returns through lr."
+    ],
+    "responsibility": "unknown",
+    "responsibility_evidence": [],
+    "aliases": [
+      "fixture_return_one"
+    ],
+    "object_layout": "fixture_work_item",
+    "object_layout_definition": {
+      "name": "fixture_work_item",
+      "size_bytes": 12,
+      "fields": [
+        {"name": "dispatch_target", "offset": 4, "width_bytes": 4, "type": "guest_code_address"}
+      ]
+    }
+  }
+]

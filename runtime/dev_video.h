@@ -1,0 +1,38 @@
+#ifndef IVALICE_DEV_VIDEO_H
+#define IVALICE_DEV_VIDEO_H
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+[[noreturn]]
+#else
+_Noreturn
+#endif
+void dev_fail(const char*);
+void dev_video_reset(void);
+/* Reset clears the callback. It runs once on entry to scanline 192. */
+void dev_video_set_hblank_callback(void (*callback)(void)); /* ARM9 visible scanlines */
+void dev_video_set_vblank_callback(void (*callback)(void));
+void dev_video_shutdown(void);
+double dev_elapsed_seconds(void);
+/* Exclude only a measured host command-wait interval from development watchdogs. */
+void dev_video_exclude_host_pause(uint64_t nanoseconds);
+int dev_set_wall_seconds(unsigned);
+double dev_wall_seconds(void);
+void dev_video_time(uint64_t);
+uint64_t dev_video_frames(void);
+const uint32_t* dev_video_presented_screen(unsigned screen);
+/* A display effect may enter the wings only after wide presentation opens. */
+int dev_video_wide_effect_visible(void);
+/* Presentation-only: the screen as the 2D engine's adaptive compositor widens
+ * it (IVALICE_DEV_WIDE); width 256 (the native framebuffer) otherwise. */
+const uint32_t* dev_video_presented_wide(unsigned screen,unsigned* width);
+int dev_video_address(unsigned,uint32_t);
+void dev_video_write(unsigned,uint32_t,uint32_t,unsigned);
+uint32_t dev_video_read(unsigned,uint32_t,unsigned);
+void dev_video_capture(const char*);
+void dev_video_capture_presented(const char*);
+void dev_video_capture_checkpoint_if_requested(void);
+#ifdef __cplusplus
+}
+#endif
+#endif

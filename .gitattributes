@@ -1,0 +1,25 @@
+# Auto detect text files and perform LF normalization
+* text=auto
+# Exact public source identities used by the reviewed EXMEM binding policy.
+runtime/ivalice_native_schedule.c text eol=lf
+runtime/ivalice_native_schedule.h text eol=lf
+runtime/ivalice_native_segment.c text eol=lf
+runtime/ivalice_native_segment.h text eol=lf
+tests/fixtures/exmem-source-bindings-v1/** text eol=lf
+tests/fixtures/status-route-v1/vectors.json text eol=lf
+tests/fixtures/status-return-v1/vectors.json text eol=lf
+tests/fixtures/caller-exchange-v1/vectors.json text eol=lf
+tests/fixtures/result-classification-v1/** text eol=lf
+tests/fixtures/post-classification-v1/** text eol=lf
+tests/fixtures/result-classification-v2/** text eol=lf
+tests/fixtures/post-classification-v2/** text eol=lf
+
+# Preserve the independently reviewed authored source/vector artifact bytes.
+tests/fixtures/return-epilogue-v1/independent/** -text
+tests/fixtures/return-epilogue-v1/emission.json text eol=lf
+
+# Preserve the exact reviewed renderer-source identity on all checkouts.
+tools/rendered_source.py text eol=lf
+
+# Playtester recipes: exact bytes (the manifest records the archive sha256).
+release/** -text

@@ -1,0 +1,118 @@
+"""Author-generated slot directories and scratch EEPROM pages."""
+from pathlib import Path
+from struct import pack_into
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+from ffta2_save_commit import only_uncommitted_changes
+
+
+def directory(sequence, entries):
+    block = bytearray(220)
+    pack_into('<I', block, 4, sequence)
+    seed = 5
+    for i in range(12, 44):
+        seed = (seed * 5 + 1) & 255
+        block[i] = seed
+    for i, (used, spare, kind, annex) in enumerate(entries, 1):
+        pack_into('<IBBBB', block, 44 * i, 0x12345678, used, spare, kind, annex)
+    checksum = sum(len(block) - i + int.from_bytes([b], 'little', signed=True)
+                   for i, b in enumerate(block))
+    pack_into('<I', block, 0, checksum)
+    return block
+
+
+REGULAR = 440
+QUICK = 440 + 4 * 0x3408
+ENTRIES = [(1, 0, 0, 255), (1, 0, 1, 255), (0, 1, 255, 255), (1, 0, 2, 0)]
+
+
+def authored(seq0=10, seq1=11, entries=ENTRIES):
+    data = bytearray([0x37]) * 65536
+    data[:220] = directory(seq0, entries)
+    data[220:440] = directory(seq1, entries)
+    return data
+
+
+class SaveCommitTest(unittest.TestCase):
+    def test_only_unpublished_physical_record_is_rejected(self):
+        before = authored()
+        for i in (REGULAR + 2 * 0x3408, REGULAR + 3 * 0x3408 - 1):
+            with self.subTest(offset=i):
+                after = before.copy()
+                after[i] ^= 1
+                self.assertTrue(only_uncommitted_changes(before, after))
+
+    def test_quick_annex_is_rejected_only_if_available_to_writer(self):
+        for seq0, seq1, owned, scratch in [(10, 11, 0, 1), (11, 10, 1, 0), (10, 10, 0, 1)]:
+            entries = ENTRIES[:3] + [(1, 0, 2, owned)]
+            before = authored(seq0, seq1, entries)
+            for i in (0, 1):
+                with self.subTest(seq0=seq0, seq1=seq1, annex=i):
+                    after = before.copy()
+                    after[QUICK + i * 0x1608] ^= 0x40
+                    self.assertEqual(only_uncommitted_changes(before, after), i == scratch)
+
+    def test_malformed_or_legacy_source_is_preserved(self):
+        before = authored()
+        after = before.copy()
+        after[REGULAR + 2 * 0x3408] ^= 1
+        for offset in (44, 220, 232):
+            with self.subTest(offset=offset):
+                old = before.copy()
+                new = after.copy()
+                old[offset] ^= 1
+                new[offset] ^= 1
+                self.assertFalse(only_uncommitted_changes(old, new))
+        self.assertFalse(only_uncommitted_changes(b'A' * 65536, b'B' * 65536))
+        self.assertFalse(only_uncommitted_changes(before[:-1], after))
+        self.assertFalse(only_uncommitted_changes(before, after[:-1]))
+        self.assertFalse(only_uncommitted_changes(before, before))
+
+    def test_in_place_data_changes_outside_writer_are_preserved(self):
+        before = authored()
+        for offset in (REGULAR, REGULAR + 0x3408, REGULAR + 3 * 0x3408, QUICK, 65535):
+            with self.subTest(offset=offset):
+                after = before.copy()
+                after[REGULAR + 2 * 0x3408] ^= 1
+                after[offset] ^= 1
+                self.assertFalse(only_uncommitted_changes(before, after))
+
+    def test_ambiguous_spare_records_preserve_previous_launcher_behavior(self):
+        before = authored(entries=[(0, 1, 255, 255), *ENTRIES[1:]])
+        after = before.copy()
+        after[REGULAR + 4] ^= 1
+        self.assertFalse(only_uncommitted_changes(before, after))
+
+    def test_torn_directory_rejected_and_committed_directory_accepted(self):
+        before = authored()
+        after = before.copy()
+        after[REGULAR + 2 * 0x3408] ^= 1
+        entries = [ENTRIES[0], (0, 1, 255, 255), (1, 0, 1, 255), ENTRIES[3]]
+        new = directory(12, entries)
+        after[:128] = new[:128]
+        self.assertTrue(only_uncommitted_changes(before, after))
+        after[:220] = new
+        self.assertFalse(only_uncommitted_changes(before, after))
+        # A subsequent incomplete payload must not throw away the first commit.
+        after[REGULAR + 0x3408] ^= 1
+        self.assertFalse(only_uncommitted_changes(before, after))
+
+    def test_quick_continue_with_unchanged_sequence_is_accepted(self):
+        before = authored()
+        after = before.copy()
+        entries = ENTRIES[:3] + [(1, 0, 2, 255)]
+        after[220:440] = directory(11, entries)
+        self.assertFalse(only_uncommitted_changes(before, after))
+
+    def test_unknown_entry_fields_keep_legacy_behavior(self):
+        for entry in [(2, 0, 1, 255), (1, 2, 1, 255), (1, 0, 3, 255), (1, 0, 2, 3)]:
+            before = authored(entries=[entry, *ENTRIES[1:]])
+            after = before.copy()
+            after[REGULAR + 2 * 0x3408] ^= 1
+            self.assertFalse(only_uncommitted_changes(before, after))
+
+
+if __name__ == '__main__':
+    unittest.main()

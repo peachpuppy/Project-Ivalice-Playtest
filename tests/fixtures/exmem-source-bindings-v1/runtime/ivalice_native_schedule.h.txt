@@ -1,0 +1,9 @@
+/* Counted compiled-step scheduling; no CPU instruction or BIOS implementation. */
+#ifndef IVALICE_NATIVE_SCHEDULE_H
+#define IVALICE_NATIVE_SCHEDULE_H
+#include "ivalice_native_context.h"
+/* A successful callback retires exactly one instruction and increments only its
+ * own CPU step counter. Clock/turn updates belong to this scheduler. Failure is
+ * terminal; callbacks are trusted native code, not a transactional sandbox. */
+IvnResult ivn_run_counted(IvnWorld*,const IvnNativeStep[2],void*);
+#endif

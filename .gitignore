@@ -1,0 +1,57 @@
+# Never commit retail/game data or other copyrighted extracted material.
+*.nds
+*.srl
+*.gba
+*.sav
+*.dsv
+*.srm
+*.rom
+firmware.bin
+bios/
+roms/
+ROMs/
+private/
+Private/
+extracted/
+extraction/
+assets_extracted/
+generated/
+recompiled_banks/
+
+# Generated builds, intermediate output, crash dumps.
+build/
+out/
+dist/
+CMakeFiles/
+CMakeCache.txt
+*.exe
+*.dll
+*.obj
+*.o
+*.pdb
+*.dmp
+*.bin
+*.elf
+
+# Local config, IDE, secrets.
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+__pycache__/
+*.pyc
+
+# Screenshots and recordings taken from games.
+screenshots/
+recordings/
+
+# System clutter.
+.DS_Store
+Thumbs.db
+
+# Per-machine CMake settings; generated build directories are already ignored.
+CMakeUserPresets.json
+
+# Local rollback/history snapshots are not publication artifacts.
+docs/preimages/

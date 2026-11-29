@@ -1,0 +1,46 @@
+{
+  "qualification": "fixed authored checked-model arithmetic, not DS hardware timing",
+  "emitted_sections_sha256": {
+    "copy": "2e0b09ba75f2a53d503aca47b52b14b25a766175e1508ee5994badc36a481c45",
+    "branch": "6c9a5146f94228d9fc0cb40f4128ee2b39c2d0ab7338fb3e9d0a107097db1a47"
+  },
+  "code_fetch": {
+    "published_generation": 1,
+    "cp15_generation": 1,
+    "class_shift": 0,
+    "itcm_limit": 0,
+    "packed_copy": "0x08120101",
+    "packed_branch": "0x08120101",
+    "selected_numC": [
+      1,
+      1
+    ]
+  },
+  "no_data_combine": {
+    "numD": 0,
+    "numI": 0,
+    "has_data": 0,
+    "result": 1
+  },
+  "taken_refill_model_constant": 1,
+  "zero_outcome_cycle_delta": 2,
+  "nonzero_outcome_cycle_delta": 2,
+  "seed": {
+    "cycles_cpu0": 17,
+    "cycles_cpu1": 29,
+    "compiled_cpu0": 41,
+    "compiled_cpu1": 47,
+    "path_cpu0": "0x12345678",
+    "path_cpu1": "0x87654321"
+  },
+  "expected": {
+    "after_copy_cycles_cpu0": 18,
+    "final_cycles_cpu0": 19,
+    "after_copy_path_cpu0": "0x204aeee8",
+    "final_path_cpu0": "0xc20f4d84",
+    "final_compiled_cpu0": 43
+  },
+  "checked_runtime_header_canonical_lf_sha256": "1e5f48ad22c287bd5b2aa9ba58ce3061400891caed2e5ef5a6f07d7a91e98032",
+  "source_comparison": "exact rendered instruction body including comments/whitespace; CRLF-to-LF only; strict single-site entry/allowed grammar",
+  "normalizer_sha256": "cf6bbad3055d38448f5c465378eca58f01d3403af4c4ff1bc572193bea958f02"
+}

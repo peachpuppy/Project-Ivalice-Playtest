@@ -1,0 +1,31 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {"major": 3, "minor": 25, "patch": 0},
+  "configurePresets": [
+    {
+      "name": "windows",
+      "displayName": "Windows x64 (Visual Studio 2026)",
+      "generator": "Visual Studio 18 2026",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/portable-windows",
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"},
+      "cacheVariables": {"BUILD_TESTING": "ON"}
+    },
+    {
+      "name": "linux",
+      "displayName": "Linux x64 (including future SteamOS builds)",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build/portable-linux",
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux"},
+      "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "BUILD_TESTING": "ON"}
+    }
+  ],
+  "buildPresets": [
+    {"name": "windows", "configurePreset": "windows", "configuration": "Release", "jobs": 2},
+    {"name": "linux", "configurePreset": "linux", "jobs": 2}
+  ],
+  "testPresets": [
+    {"name": "windows", "configurePreset": "windows", "configuration": "Release", "output": {"outputOnFailure": true}},
+    {"name": "linux", "configurePreset": "linux", "output": {"outputOnFailure": true}}
+  ]
+}

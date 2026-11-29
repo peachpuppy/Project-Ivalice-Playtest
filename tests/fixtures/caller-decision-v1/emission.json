@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "scope": "Complete authored rendered bodies checked by Windows native component/oracle tests; invented data only",
+  "complete_rendered_sections_sha256": {
+    "0": {
+      "4096": "447aa4d533dc0919e2958cb2162331948b524ea4f12ca77f03f7a92e60b576ec",
+      "4100": "d68120a9b4a5bd9895473d2fe4d0eb0f55e779f9c501c993a738db0231041384",
+      "4352": "29550e66d08c63ebb00da68639eabfc99d274f4133ce011f455d0380218cf3f5",
+      "4356": "2b10edf0333631923522fefa1530f8a71d2cd95efff6cae03393905af3781c69",
+      "20480": "064f60a410eacf6346899050404bd29ec7beba106362a7b75e399cd9049919b9",
+      "20484": "626770b1cf516d919df1c799a76ecfd4fc523c4cb82e077b17749a3aec70748d"
+    },
+    "1": {
+      "4096": "447aa4d533dc0919e2958cb2162331948b524ea4f12ca77f03f7a92e60b576ec",
+      "4100": "d68120a9b4a5bd9895473d2fe4d0eb0f55e779f9c501c993a738db0231041384",
+      "4352": "29550e66d08c63ebb00da68639eabfc99d274f4133ce011f455d0380218cf3f5",
+      "4356": "2b10edf0333631923522fefa1530f8a71d2cd95efff6cae03393905af3781c69",
+      "20480": "064f60a410eacf6346899050404bd29ec7beba106362a7b75e399cd9049919b9",
+      "20484": "626770b1cf516d919df1c799a76ecfd4fc523c4cb82e077b17749a3aec70748d"
+    }
+  },
+  "header_canonical_LF_sha256": "1e5f48ad22c287bd5b2aa9ba58ce3061400891caed2e5ef5a6f07d7a91e98032",
+  "ARM_instructions": 6,
+  "Thumb_unused_service_instructions": 2,
+  "strict_parent_mask": 33784,
+  "strict_child_mask": 33264,
+  "semantic_mask": 34132,
+  "raw_translator_outputs_preserved_in_authored_build": true,
+  "original_inputs": false,
+  "private_values": false,
+  "comparison_policy": "instruction_section exact rendered text, CRLF/LF transport only; checked source/PC and fixed five-register substitution separately"
+}

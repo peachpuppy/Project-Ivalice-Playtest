@@ -1,0 +1,87 @@
+#ifndef IVALICE_DEV_GEOMETRY_H
+#define IVALICE_DEV_GEOMETRY_H
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+int dev_geometry_enabled(void);
+int dev_geometry_wide_effect_active(void);
+void dev_geometry_reset(void);
+void dev_geometry_shutdown(void);
+int dev_geometry_address(unsigned,uint32_t);
+uint32_t dev_geometry_read(uint32_t,unsigned);
+void dev_geometry_write(uint32_t,uint32_t,unsigned);
+void dev_geometry_power(uint16_t);
+void dev_geometry_time(uint64_t); /* ARM9 cycles; monotonic/clamped */
+void dev_geometry_raster(unsigned);
+void dev_geometry_frame(void);
+const uint32_t* dev_geometry_line(int);
+const uint32_t* dev_geometry_attributes(int);
+/* Presentation-only widescreen (IVALICE_DEV_WIDE): the 3D engine renders
+ * `width` pixels (256..448, even) with a wider horizontal field of view at the
+ * native pixel scale. dev_geometry_line() and dev_geometry_attributes() keep
+ * returning the middle 256 pixels (what the guest's 2D engine and captures
+ * use); dev_geometry_wide_line() returns the whole line for the host. */
+void dev_geometry_set_width(unsigned width);
+unsigned dev_geometry_width(void);
+const uint32_t* dev_geometry_wide_line(int);
+void dev_geometry_xpos(uint16_t);
+uint16_t dev_geometry_get_xpos(void);
+unsigned dev_geometry_polygons(void);
+/* Widescreen battle HUD (presentation only). The battle interface is drawn as
+ * screen-space 3D cards in front of everything (polygon depth below the
+ * world's). With a shift of `extra` (> 0, the side width in DS px), each
+ * frame's cards are grouped (overlapping or touching cards form one piece) and
+ * pieces anchored to only the left or only the right DS edge are moved `extra`
+ * px outward just before the frame is rasterised; 0 = off. The geometry engine
+ * and everything the game can read are unchanged; only the picture moves.
+ * dev_geometry_ui_groups() lists the last frame's moved pieces (DS middle
+ * coordinates, inclusive box, dx) so the viewer can map clicks back. */
+typedef struct DevUiGroup {int x0,y0,x1,y1,dx;} DevUiGroup;
+void dev_geometry_set_ui_shift(unsigned extra);
+unsigned dev_geometry_ui_groups(const DevUiGroup** groups);
+/* Widescreen battle backdrop (IVALICE_DEV_WIDE_BACKDROP=1 with IVALICE_DEV_WIDE;
+ * presentation only). Far screen-space background quads that end exactly at
+ * the old DS edges are stretched to the widened edges before rasterising
+ * (vertical-gradient bands keep their colours; tiled textures keep their
+ * scale and repeat). dev_geometry_backdrop_ids() gives the opaque and
+ * translucent polygon IDs (bit masks) of the pieces stretched for the frame
+ * about to be drawn, and the clear plane's ID, so the composition gate can
+ * ignore them; dev_geometry_wide_attributes() is the whole attribute line. */
+int dev_geometry_backdrop_enabled(void);
+/* ws6: nonzero when the list being drawn may be shown 16:9: it has battle/town
+ * terrain (polygons at 13.7M .. backdrop depth) or the area map's frame
+ * (dev_ui::frame_border on both sides), which shift_ui then moves outward. */
+unsigned dev_geometry_wide_scene(void);
+void dev_geometry_backdrop_ids(uint64_t* opaque,uint64_t* translucent,uint32_t* clear_id);
+void dev_geometry_backdrop_report(void);
+const uint32_t* dev_geometry_wide_attributes(int);
+int dev_geometry_perspective(void);
+uint32_t dev_geometry_irq(void);
+int dev_geometry_dma_ready(void);
+int dev_geometry_stalled(void);
+/* Nonzero when no command is queued or executing, so time passing alone cannot
+ * change the FIFO level, GXSTAT or the FIFO IRQ. */
+int dev_geometry_idle(void);
+unsigned dev_geometry_stall_ticks(void);
+/* Toon-table byte without side effects (native-mode shadow checks only); 0 if unavailable. */
+int dev_geometry_peek_toon(uint32_t,uint8_t*);
+/* GXSTAT busy-read census (dev_gxwait.h): nonzero turns it on; it changes nothing. */
+void dev_geometry_set_native_wait(unsigned);
+void dev_geometry_native_wait_report(void);
+void dev_geometry_native_wait_repeat(unsigned long long reads);
+/* Nonzero when the GXFIFO IRQ level cannot change before the next VBlank
+ * without a CPU write: a swap is pending, or nothing is queued. */
+int dev_geometry_fifo_static(void);
+/* IVALICE_DEV_3D_ROWS (worker|check; default submit): the 2D line renderer fetches its 3D row.
+ * defer: at submit, 0 = copy now through dev_geometry_line, else a token of the latched state;
+ * fetch: on the rendering thread, waits for the finished row and writes 256 pixels to out. */
+int dev_geometry_rows_deferred(void);
+uint32_t dev_geometry_line_defer(int);
+void dev_geometry_line_fetch(int,uint32_t,uint32_t*);
+/* Diagnostics (speed-965): fetches that waited for their row, and the nanoseconds waited. */
+void dev_geometry_rows_wait(unsigned long long* waits,unsigned long long* nanoseconds);
+#ifdef __cplusplus
+}
+#endif
+#endif

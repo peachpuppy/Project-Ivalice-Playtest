@@ -1,0 +1,4 @@
+# Keep the independently authored caller oracle exactly as imported/frozen.
+.gitattributes -text
+caller-decision-v1/independent/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+caller-decision-v1/emission.json text eol=lf

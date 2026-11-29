@@ -1,0 +1,18 @@
+# Template only: tokens are filled by translate_arm9_slice.ps1.
+# The binary is a bounded slice, so its load address is the slice's DS address.
+[program]
+name = "Project Ivalice bounded ARM9 translation pilot"
+id = "ivalice_slice"
+load_address = @ADDRESS@
+size = @SIZE@
+entry_pc = @ADDRESS@
+authoritative_entry_points = true
+
+[identity]
+sha1 = "@SHA1@"
+
+[[entry_point]]
+addr = @ADDRESS@
+size = @SIZE@
+mode = "@MODE@"
+name = "pilot"

@@ -1,0 +1,130 @@
+"""Playtester recipe rules (tools/tester_recipe.py): authored data only, no ROM."""
+import json
+from pathlib import Path
+import struct
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools'))
+import tester_recipe as R  # noqa: E402
+
+
+class RecipeRules(unittest.TestCase):
+    def test_render_styles(self):
+        data = bytes(range(40))
+        rows = R.render_inc('image0', data, 'rows32').decode()
+        self.assertTrue(rows.startswith('static const unsigned char image0[]={\n0,1,'))
+        self.assertEqual(rows.count('\n'), 4)
+        self.assertEqual(R.render_inc('h', b'\x01\x02', 'spaced'), b'static const unsigned char h[] = {1,2};\n')
+        self.assertEqual(R.render_inc('c', b'\x01\x02', 'compact'), b'static const unsigned char c[]={1,2};\n')
+        with self.assertRaises(ValueError):
+            R.render_inc('x', b'', 'other')
+
+    def test_newlines(self):
+        self.assertEqual(R.apply_newlines(b'a\nb\n', 'crlf'), b'a\r\nb\r\n')
+        self.assertEqual(R.apply_newlines(b'a\r\nb\r\n', 'lf'), b'a\nb\n')
+        self.assertEqual(R.newline_style(b'a\r\nb\r\n'), 'crlf')
+        self.assertEqual(R.newline_style(b'a\nb'), 'lf')
+        with self.assertRaises(ValueError):
+            R.newline_style(b'a\r\nb\n')
+
+    def test_card_boot_matches_header_rule(self):
+        header = bytearray(0x200)
+        header[0x14] = 10                     # 128 MiB capacity
+        header[0x15e:0x160] = b'\x34\x12'
+        header[0x6c:0x6e] = b'\x78\x56'
+        boot = R.card_boot(bytes(header), 128 << 20)
+        chip = 0xc2 | (127 << 8)
+        self.assertEqual(boot, struct.pack('<IIHH', chip, chip, 0x1234, 0x5678) + b'\x01\x00')
+        with self.assertRaises(ValueError):
+            R.card_boot(bytes(header), (128 << 20) + 1)
+
+    def test_scrub_round_trip_all_spellings(self):
+        values = {'@IVALICE_PRIVATE@': 'D:\\Owner\\Private', '@IVALICE_HOME@': 'D:\\Owner'}
+        text = (b'{"a": "D:\\\\Owner\\\\Private\\\\ROMs\\\\x.nds", "b": "D:/Owner/Private/DevBoot",'
+                b' "c": "D:\\\\Owner\\\\notes"}')
+        scrubbed = R.scrub(text, values)
+        self.assertNotIn(b'Owner', scrubbed)
+        self.assertIn(b'@IVALICE_PRIVATE_JSON@', scrubbed)
+        self.assertIn(b'@IVALICE_PRIVATE_POSIX@', scrubbed)
+        self.assertEqual(R.unscrub(scrubbed, values), text)
+        other = {'@IVALICE_PRIVATE@': '/srv/t', '@IVALICE_HOME@': '/srv/t/home'}
+        self.assertIn(b'/srv/t/DevBoot', R.unscrub(scrubbed, other))
+
+    def test_publishable_rejects_bytes_and_paths(self):
+        R.check_publishable('ok.toml', b'[[entry_point]]\naddr=33670580\nmode="thumb"\n')
+        with self.assertRaises(ValueError):
+            R.check_publishable('x.c', b'static const uint8_t v[] = {\n 0x01u,0xC3u,0xA0u,0xE3u,0x08u,0xC2u,0x8Cu,0xE5u,\n};')
+        with self.assertRaises(ValueError):
+            R.check_publishable('x.inc', b'static const unsigned char i[]={' + b','.join(b'%d' % n for n in range(30)) + b'};')
+        with self.assertRaises(ValueError):
+            R.check_publishable('row.c', b'static const uint8_t v[] = {\n    0x06u,0x00u,\n};')
+        with self.assertRaises(ValueError):
+            R.check_publishable('p.json', b'{"source": "C:\\\\Users\\\\someone\\\\rom.nds"}')
+        with self.assertRaises(ValueError):
+            R.check_publishable('p.json', b'{"source": "/home/someone/rom.nds"}')
+
+    def test_toml_entries(self):
+        config = '[program]\r\nid="b"\r\n[[entry_point]]\r\naddr=16\r\nmode="arm"\r\nsize=4\r\n[[entry_point]]\naddr=21\nmode="thumb"\n'
+        self.assertEqual(R.toml_entries(config), {(16, 'arm'), (21, 'thumb')})
+        with self.assertRaises(ValueError):
+            R.toml_entries('[[entry_point]]\naddr=1\n')
+
+    def test_line_patch_stores_only_added_lines(self):
+        raw = b'one\ntwo\nthree\nfour'
+        want = b'one\nthree\nstub a\nstub b\nfour'
+        edits = R.make_line_patch(raw, want)
+        stored = json.dumps(edits)
+        self.assertNotIn('two', stored)
+        self.assertNotIn('three', stored)
+        self.assertEqual(R.apply_line_patch(raw, edits), want)
+
+    def test_line_references_copy_no_text(self):
+        raw = b'0x06u,0x00u,\nkeep\n0x83u,0xE9u,'
+        want = b'0x83u,0xE9u,\nkeep\n0x06u,0x00u,\nnew stub'
+        edits = R.reference_lines(raw, R.make_line_patch(raw, want))
+        self.assertNotIn(b'0x', R.patch_text(edits))
+        self.assertIn(b'new stub', R.patch_text(edits))
+        self.assertEqual(R.apply_line_patch(raw, edits), want)
+
+    def test_deterministic_archive(self):
+        files = {'b.toml': b'x', 'a.txt': b'y' * 100}
+        first, second = R.deterministic_tar(files), R.deterministic_tar(dict(reversed(list(files.items()))))
+        self.assertEqual(first, second)
+        self.assertEqual(R.read_tar(first), files)
+
+    def test_exclusions(self):
+        for name in ('rowcounts-s2a-walk.txt', 'gx18-trace-nat.bin', 'cmp-offline-summary.json',
+                     'player-save-native-build-81.json', 'observed-overlay-root.json', 'blocks_cpu0_rows.c'):
+            self.assertTrue(R.EXCLUDED.match(name), name)
+        for name in ('rowcounts-c952-walk.txt', 'copy_cpu0_1.toml', 'regions_cpu0_rows.c', 'preparation.json'):
+            self.assertFalse(R.EXCLUDED.match(name), name)
+
+
+class PublishedRecipe(unittest.TestCase):
+    """If a recipe is checked in, it must pass the same rules (no ROM needed)."""
+
+    def test_checked_in_recipes(self):
+        root = Path(__file__).resolve().parent.parent / 'release'
+        recipes = sorted(root.glob('recipe-*/manifest.json')) if root.is_dir() else []
+        for manifest_path in recipes:
+            manifest = R.load_manifest(manifest_path.parent)
+            archive = (manifest_path.parent / manifest['archive']).read_bytes()
+            self.assertEqual(R.sha256(archive), manifest['archive_sha256'])
+            R.check_publishable(str(manifest_path), manifest_path.read_bytes())
+            stored = R.read_tar(archive)
+            patches = {rule['patch'] for bank in manifest['banks'] for rule in bank['files'].values() if rule.get('patch')}
+            for name, data in stored.items():
+                if name in patches:
+                    R.check_publishable(name, R.patch_text(json.loads(data)))
+                    continue
+                R.check_publishable(name, data)
+                self.assertEqual(manifest['files'][name]['kind'], 'text')
+            for name, entry in manifest['files'].items():
+                self.assertIn(entry['kind'], ('rom', 'card_boot', 'render', 'translate', 'text'))
+                if entry['kind'] == 'text':
+                    self.assertIn(name, stored)
+
+
+if __name__ == '__main__':
+    unittest.main()

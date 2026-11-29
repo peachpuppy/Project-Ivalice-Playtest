@@ -10,6 +10,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 include(CTest)
 
 option(IVALICE_BUILD_UPSTREAM_TOOLS "Build the external decoder and authored finder demo" OFF)
+option(IVALICE_DEVELOPMENT_HISTORY_TESTS "Run checks that need the full development tree (frozen older runtime snapshots, excluded fixtures)" OFF)
 option(IVALICE_BUILD_TRANSLATED_CPU_TESTS "Use an existing pinned translator for authored dual-CPU integration tests" OFF)
 option(IVALICE_BUILD_RESULT_CLASSIFICATION_TESTS "Build only the synthetic two-site startup classification fixture with existing tools" OFF)
 option(IVALICE_BUILD_POST_CLASSIFICATION_TESTS "Build the authored fixed record update and restoration fixture" OFF)
@@ -249,11 +250,13 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_result_classification.py" -v)
   add_test(NAME authored_post_classification_sources COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_post_classification.py" -v)
-  add_test(NAME authored_return_epilogue_sources COMMAND "${Python3_EXECUTABLE}" -B
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_return_epilogue.py" -v)
-  add_test(NAME authored_return_epilogue_preparation_sources COMMAND "${Python3_EXECUTABLE}" -B
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_return_epilogue_preparation.py" -v)
-  set_tests_properties(authored_return_epilogue_preparation_sources PROPERTIES TIMEOUT 30)
+  if(IVALICE_DEVELOPMENT_HISTORY_TESTS)
+    add_test(NAME authored_return_epilogue_sources COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_return_epilogue.py" -v)
+    add_test(NAME authored_return_epilogue_preparation_sources COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_return_epilogue_preparation.py" -v)
+    set_tests_properties(authored_return_epilogue_preparation_sources PROPERTIES TIMEOUT 30)
+  endif()
   add_test(NAME authored_rendered_emission_sources COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rendered_emission.py" -v)
   set_tests_properties(authored_rendered_emission_sources PROPERTIES TIMEOUT 20)
@@ -373,9 +376,11 @@ if(BUILD_TESTING)
   set_tests_properties(authored_python_tests PROPERTIES TIMEOUT 180)
   # Same 19 methods, two complete disjoint groups. Preserve each 60-second cap;
   # enlarging the captured public inventory must not silently time out the tail.
-  add_test(NAME authored_exmem_proposal COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_exmem_proposal_tests.py" 1)
-  add_test(NAME authored_exmem_proposal_part2 COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_exmem_proposal_tests.py" 2)
-  set_tests_properties(authored_exmem_proposal authored_exmem_proposal_part2 PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION EXMEM_PROPOSAL_PART_PASS)
+  if(IVALICE_DEVELOPMENT_HISTORY_TESTS)
+    add_test(NAME authored_exmem_proposal COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_exmem_proposal_tests.py" 1)
+    add_test(NAME authored_exmem_proposal_part2 COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_exmem_proposal_tests.py" 2)
+    set_tests_properties(authored_exmem_proposal authored_exmem_proposal_part2 PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION EXMEM_PROPOSAL_PART_PASS)
+  endif()
   add_test(NAME authored_exmem_stage_sources COMMAND "${Python3_EXECUTABLE}" -B -m unittest
     discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_exmem_stage.py" -v)
   set_tests_properties(authored_exmem_stage_sources PROPERTIES TIMEOUT 20)
@@ -384,9 +389,11 @@ if(BUILD_TESTING)
       discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_${suite}.py" -v)
     set_tests_properties(authored_${suite}_sources PROPERTIES TIMEOUT 20)
   endforeach()
-  add_test(NAME authored_exmem_source_bindings COMMAND "${Python3_EXECUTABLE}" -B -m unittest
-    discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_exmem_source_bindings.py" -v)
-  set_tests_properties(authored_exmem_source_bindings PROPERTIES TIMEOUT 60)
+  if(IVALICE_DEVELOPMENT_HISTORY_TESTS)
+    add_test(NAME authored_exmem_source_bindings COMMAND "${Python3_EXECUTABLE}" -B -m unittest
+      discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_exmem_source_bindings.py" -v)
+    set_tests_properties(authored_exmem_source_bindings PROPERTIES TIMEOUT 60)
+  endif()
   # The full 12-method suite measured 57.3s. Keep each 60s process cap and
   # register two complete disjoint groups instead of relying on timing margin.
   set(exmem_admission_methods

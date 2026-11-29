@@ -60,6 +60,10 @@ static const char* failure;
 static TEST_NORETURN void dev_fail(const char* reason){failure=reason;longjmp(escape,1);}
 static void require(int ok,const char* reason){if(!ok)dev_fail(reason);}
 
+/* The runtime's diagnostic access watches (IVALICE_DEV_READ_WATCH / _WRITE_WATCH) stay off here. */
+typedef struct AccessWatch {uint32_t lo,hi;} AccessWatch;
+static AccessWatch read_watch,write_watch;
+static void access_watch_hit(AccessWatch* w){(void)w;}
 #include "dev_bus_fast_extract.inc"
 
 static uint32_t random_state=0x2545f491u;

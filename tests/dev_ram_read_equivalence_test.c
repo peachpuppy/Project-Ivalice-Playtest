@@ -30,6 +30,11 @@ static void require(int ok,const char* reason){
     longjmp(escape,1);
 }
 
+/* Stand-in for the runtime's lean-region flag (runtime/dev_region_lean.h); a device read clears it. */
+static struct {int ok;} ivalice_region_lean_v1;
+/* The device-page shortcut (runtime/dev_bus_fast.inc) is off here; tests/dev_bus_fast_test.c covers it. */
+static int bus_fast_device(unsigned writing,uint32_t a,unsigned n){(void)writing;(void)a;(void)n;return 0;}
+static void bus_device_checked(unsigned writing,uint32_t a,unsigned n,unsigned mapped){(void)writing;(void)a;(void)n;(void)mapped;}
 #include "dev_ram_read_equivalence.inc"
 
 static uint32_t random_state=0x815f3c71u;

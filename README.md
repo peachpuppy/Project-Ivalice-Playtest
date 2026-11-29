@@ -4,6 +4,8 @@ This is a hobby project to bring *Final Fantasy Tactics A2* to PC properly. Not 
 game's own code gets translated and compiled into a real Windows program, on your own PC, from
 your own cartridge copy.
 
+I’m an FFTA2 fan, not a developer. I’m making this port with AI coding tools (Claude Code and OpenAI Codex).
+
 The big extra is an optional **widescreen mode**: one 16:9 screen with the battle, town and menu
 layouts redrawn to fit, instead of two little DS screens side by side. You can still play the
 original two-screen layout if you prefer.

@@ -87,12 +87,15 @@ banks or built binaries.
 ## Licence
 
 Project Ivalice's original code is Copyright (C) 2026 Chuckdog and licensed under the GNU General
-Public License v3.0 or later ([LICENSE](LICENSE)).
+Public License v3.0 or later ([LICENSE](LICENSE)). It is fully open source:
+you may read, change and share it, and changes you share must stay under the same licence.
+Contributions are welcome.
 
 The Windows playtest ZIP also includes third-party tools with their own licences. In particular,
 the bundled `ndsrecomp` translator uses the PolyForm Noncommercial License 1.0.0, with separate
 terms for its MIT- and GPL-licensed components, so the playtest may only be used and shared for
-noncommercial purposes. The ZIP also bundles the llvm-mingw compiler (Apache-2.0 with LLVM
+noncommercial purposes. That translator is source-available rather than open source; it is
+not part of this repository. The ZIP also bundles the llvm-mingw compiler (Apache-2.0 with LLVM
 exception, plus MinGW-w64 runtime terms) and the Python embeddable package (PSF License). See the
 [third-party notices](docs/THIRD_PARTY_NOTICES.md) for a table of every component, its licence and
 where its notices and source are.

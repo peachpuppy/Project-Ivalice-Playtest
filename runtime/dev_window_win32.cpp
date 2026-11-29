@@ -785,10 +785,15 @@ int dev_window_requested(){
 // or a DPI rounding, would otherwise take height from the picture).
 static void fit_client(HWND handle,int width,int height){
     RECT client{},outer{};
-    if(!GetClientRect(handle,&client) || !GetWindowRect(handle,&outer))return;
-    const int dw=width-client.right,dh=height-client.bottom;
-    if(dw || dh)SetWindowPos(handle,nullptr,0,0,(outer.right-outer.left)+dw,(outer.bottom-outer.top)+dh,
-                             SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+    // A resize can make the menu bar wrap onto another line (or unwrap), which changes the
+    // client height again, so correct until it settles (two passes are enough in practice).
+    for(int pass=0;pass<4;++pass){
+        if(!GetClientRect(handle,&client) || !GetWindowRect(handle,&outer))return;
+        const int dw=width-client.right,dh=height-client.bottom;
+        if(!dw && !dh)break;
+        SetWindowPos(handle,nullptr,0,0,(outer.right-outer.left)+dw,(outer.bottom-outer.top)+dh,
+                     SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+    }
     GetClientRect(handle,&client);
     std::fprintf(stderr,"DEV_WINDOW_MENU client=%ldx%ld wanted=%dx%d\n",client.right,client.bottom,width,height);
 }

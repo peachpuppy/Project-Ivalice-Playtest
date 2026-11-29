@@ -8,6 +8,12 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 include(CTest)
+# The runtime and its tests use a dense one-statement-per-guard style (`if(a)x=1;if(b)y=2;`).
+# GCC's -Wmisleading-indentation (part of -Wall) flags that layout even though it is correct,
+# and the targets built with -Werror would then fail on Linux. Clang and MSVC do not flag it.
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+  add_compile_options(-Wno-misleading-indentation)
+endif()
 
 option(IVALICE_BUILD_UPSTREAM_TOOLS "Build the external decoder and authored finder demo" OFF)
 option(IVALICE_DEVELOPMENT_HISTORY_TESTS "Run checks that need the full development tree (frozen older runtime snapshots, excluded fixtures)" OFF)

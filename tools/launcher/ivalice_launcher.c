@@ -8,7 +8,7 @@
  * play.py's messages go to last-session.txt next to this program. If the session ends
  * with an error, a message box points there. Saves are handled by play.py as before.
  *
- * Copyright (C) 2026 Chuckdog. SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 Project Ivalice contributors. SPDX-License-Identifier: GPL-3.0-or-later
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>

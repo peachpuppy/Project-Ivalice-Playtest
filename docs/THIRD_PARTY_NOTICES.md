@@ -22,7 +22,7 @@ translated and compiled on the player's own PC from the player's own copy.
 
 ## Project Ivalice's own code - GPL-3.0-or-later
 
-Project Ivalice's original code is Copyright (C) 2026 Chuckdog and is licensed under the
+Project Ivalice's original code is Copyright (C) 2026 Project Ivalice contributors and is licensed under the
 GNU General Public License, version 3 or (at your option) any later version. The full text
 is in [LICENSE](../LICENSE). Third-party components below keep their own licences and
 credits; nothing here relabels them.

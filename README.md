@@ -86,7 +86,7 @@ banks or built binaries.
 
 ## Licence
 
-Project Ivalice's original code is Copyright (C) 2026 Chuckdog and licensed under the GNU General
+Project Ivalice's original code is Copyright (C) 2026 Project Ivalice contributors and licensed under the GNU General
 Public License v3.0 or later ([LICENSE](LICENSE)). It is fully open source:
 you may read, change and share it, and changes you share must stay under the same licence.
 Contributions are welcome.

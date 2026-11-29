@@ -9,9 +9,15 @@ layouts redrawn to fit, instead of two little DS screens side by side. You can s
 original two-screen layout if you prefer.
 
 It's playable from New Game well into the story, and I'm looking for playtesters to find what
-breaks. No game files are included and none will ever be shared: you need your own copy.
+breaks.
 
 ## Download and play (Windows 10/11, 64-bit)
+
+**Required game version:** You need your own legally obtained North American (USA) Nintendo DS
+cartridge of *Final Fantasy Tactics A2: Grimoire of the Rift*. Make an unmodified `.nds` dump
+from that cartridge. This is the only version we’ve tested. Setup checks the file’s SHA-256
+checksum and rejects other dumps. We don’t supply ROMs or game files.
+[Check your dump’s checksum](PLAYTESTING.md#1-check-your-copy-of-the-game).
 
 1. Download **Project-Ivalice-Playtest.zip** from the
    [latest release](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/latest)

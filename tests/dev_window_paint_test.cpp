@@ -187,16 +187,16 @@ static void check_menu_and_controls(){
     type.lpszClassName=L"IvaliceAuthoredMenu";CHECK(RegisterClassW(&type));
     DevWindow window;window.layout=viewer_layout::parse("single");
     window.menu=build_menu();CHECK(window.menu);
-    RECT frame{0,0,1280,720};AdjustWindowRect(&frame,WS_OVERLAPPEDWINDOW,TRUE);
+    RECT frame{0,0,960,540};AdjustWindowRect(&frame,WS_OVERLAPPEDWINDOW,TRUE);
     HWND handle=CreateWindowExW(0,type.lpszClassName,L"",WS_OVERLAPPEDWINDOW,0,0,frame.right-frame.left,frame.bottom-frame.top,
                                 nullptr,window.menu,instance,&window);
     CHECK(handle);window.handle=handle;
-    fit_client(handle,1280,720);
+    fit_client(handle,960,540);
     RECT client{};GetClientRect(handle,&client);
-    CHECK(client.right==1280 && client.bottom==720 && GetMenu(handle)==window.menu); // 16:9 picture kept exactly
+    CHECK(client.right==960 && client.bottom==540 && GetMenu(handle)==window.menu); // 16:9 picture kept exactly
     // A narrow window whose menu might wrap is corrected too.
     fit_client(handle,320,180);GetClientRect(handle,&client);CHECK(client.right==320 && client.bottom==180);
-    fit_client(handle,1280,720);
+    fit_client(handle,960,540);
     // Greyed / ticked items follow the layout.
     update_menu(&window);
     CHECK(!(GetMenuState(window.menu,MENU_INFO,MF_BYCOMMAND)&MF_GRAYED));
@@ -207,7 +207,7 @@ static void check_menu_and_controls(){
     // Full screen hides the menu bar; leaving it brings the bar and the same picture size back.
     SendMessageW(handle,WM_COMMAND,MENU_FULLSCREEN,0);CHECK(window.fullscreen && GetMenu(handle)==nullptr);
     SendMessageW(handle,WM_COMMAND,MENU_FULLSCREEN,0);CHECK(!window.fullscreen && GetMenu(handle)==window.menu);
-    GetClientRect(handle,&client);CHECK(client.right==1280 && client.bottom==720);
+    GetClientRect(handle,&client);CHECK(client.right==960 && client.bottom==540);
     // Opening the menu (Alt, F10 or mouse) lets go of held game keys and the Esc hold.
     SendMessageW(handle,WM_KEYDOWN,'Z',0);uint32_t buttons=0;CHECK(dev_window_poll(&window,&buttons) && (buttons&DEV_BUTTON_A));
     SendMessageW(handle,WM_KEYDOWN,VK_ESCAPE,0);CHECK(window.quit_hold.held);

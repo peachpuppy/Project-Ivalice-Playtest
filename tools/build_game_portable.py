@@ -99,14 +99,21 @@ def main(argv=None):
 
     say('compiling %d files with %d jobs (this is the long part)' % (len(jobs), a.jobs))
     done = 0
+    # Progress is reported as files finish, with a share weighted by source size (the work is
+    # roughly proportional to it), so a progress bar moves steadily instead of in jumps.
+    sizes = {id(job): Path(fill(job['src'])).stat().st_size for job in jobs}
+    total_bytes, done_bytes = max(1, sum(sizes.values())), 0
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
-        for error in pool.map(compile_one, jobs):
+        futures = {pool.submit(compile_one, job): job for job in jobs}
+        for future in concurrent.futures.as_completed(futures):
+            error = future.result()
             done += 1
+            done_bytes += sizes[id(futures[future])]
             if error:
                 pool.shutdown(cancel_futures=True)
                 raise SystemExit('compile failed: ' + error)
-            if done % 100 == 0 or done == len(jobs):
-                say('compiled %d/%d' % (done, len(jobs)))
+            if done % 10 == 0 or done == len(jobs):
+                say('compiled %d/%d (%d%%)' % (done, len(jobs), 100 * done_bytes // total_bytes))
 
     ar = fill('{toolchain}/bin/llvm-ar.exe' if os.name == 'nt' else '{toolchain}/bin/llvm-ar')
     ranlib = fill('{toolchain}/bin/llvm-ranlib.exe' if os.name == 'nt' else '{toolchain}/bin/llvm-ranlib')

@@ -41,7 +41,7 @@ static void item(int id,int cat,int element,std::initializer_list<std::pair<int,
     const uint32_t a=item_table_addr+static_cast<uint32_t>(id*item_size);
     w16(a,static_cast<uint16_t>(cat));w8(a+4,static_cast<uint8_t>(element));
     for(auto s:stats)w8(a+stat_offset[s.first],static_cast<uint8_t>(s.second));
-    int k=0;for(auto t:teaches){w8(a+0x1B+k,static_cast<uint8_t>(t.first));w16(a+0x1E+2u*k,static_cast<uint16_t>(t.second));++k;}
+    int k=0;for(auto t:teaches){w8(a+0x1B+k,static_cast<uint8_t>(t.first));w16(a+0x1E + 2u*k,static_cast<uint16_t>(t.second));++k;}
 }
 static void build_ram(){
     for(int i=1;i<=equipment_last;++i)item(i,1+i%0x23,0,{});

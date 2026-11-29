@@ -34,7 +34,7 @@ static void item(int id,int cat,std::initializer_list<std::pair<int,int>> stats,
     for(int k=0;k<item_size;++k)w8(a+static_cast<uint32_t>(k),0);
     w16(a,static_cast<uint16_t>(cat));
     for(auto s:stats)w8(a+stat_offset[s.first],static_cast<uint8_t>(s.second));
-    int k=0;for(auto t:teaches){w8(a+0x1B+k,static_cast<uint8_t>(t.first));w16(a+0x1E+2u*k,static_cast<uint16_t>(t.second));++k;}
+    int k=0;for(auto t:teaches){w8(a+0x1B+k,static_cast<uint8_t>(t.first));w16(a+0x1E + 2u*k,static_cast<uint16_t>(t.second));++k;}
 }
 // A made-up unit in roster slot 2 (job 3 "Knight", name 12 "Pell").
 constexpr uint32_t rec=viewer_fitting::roster_addr+2*viewer_fitting::record_size;

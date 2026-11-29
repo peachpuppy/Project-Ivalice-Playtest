@@ -26,7 +26,8 @@ checksum and rejects other dumps. We don’t supply ROMs or game files.
    (about 145 MB) and unzip it.
 2. Double-click `Setup.cmd`, pick your own game file and wait for the progress bar (about
    10-30 minutes, once). It needs about 6 GB of free space while building and about 1 GB
-   afterwards. Nothing is downloaded.
+   afterwards. Nothing is downloaded. Setup uses all CPU cores at low priority, so your PC stays usable
+   but fans may get loud.
 3. Double-click **`Project Ivalice (Widescreen).exe`** (recommended) or
    `Project Ivalice (Standard).exe`. Setup creates both on your PC.
 
@@ -45,6 +46,11 @@ Please **don't attach whole log files**, saves or any game files. Logs such as `
 contain your Windows user name and folder names. If more detail is needed, we'll ask for a short
 excerpt; replace personal folder names with `...` before posting it. Security problems: please
 report them privately, as described in [SECURITY.md](.github/SECURITY.md).
+
+**Spotted something in Widescreen mode that still looks 4:3** (bars, a flash of the old screen, something
+not centred or drawn on top of something else)? Please report it with the
+["Widescreen spot still in 4:3"](https://github.com/peachpuppy/Project-Ivalice-Playtest/issues/new?template=widescreen_4x3.md)
+form and a screenshot: it helps us find every screen that still needs converting.
 
 ## Technical summary
 

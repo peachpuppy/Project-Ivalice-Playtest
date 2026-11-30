@@ -8,9 +8,12 @@
  *
  * A plain window drawn with GDI plus three standard buttons: user32/gdi32
  * only, no resource script, no common-controls library. The viewer runs it
- * modally on the viewer thread, so the game waits while it is open. */
+ * modally on the viewer thread, so the game waits while it is open.
+ * Sizes follow the DPI of the monitor it is on (WM_DPICHANGED included). */
 #include <windows.h>
+#include <algorithm>
 #include <string>
+#include "dev_window_dpi_win32.hpp"
 #include "dev_window_controls.hpp"
 #include "dev_window_gamepad_win32.hpp"
 
@@ -57,11 +60,10 @@ public:
         type.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_BTNFACE+1);
         if(!RegisterClassW(&type) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return nullptr;
         auto* s=new State;s->host=host;s->saved=*host.map;s->owner=owner;
-        HDC screen=GetDC(nullptr);s->scale=screen?GetDeviceCaps(screen,LOGPIXELSY):96;if(screen)ReleaseDC(nullptr,screen);
-        if(s->scale<96)s->scale=96;
+        s->scale=(std::max)(96,owner?viewer_dpi::for_window(owner):viewer_dpi::system_dpi()); // the game window's monitor
         RECT frame{0,0,s->px(width),s->px(height)};
         const DWORD style=WS_POPUP|WS_CAPTION|WS_SYSMENU;
-        AdjustWindowRect(&frame,style,FALSE);
+        frame=viewer_dpi::frame_for(frame,style,false,s->scale);
         RECT over{};if(!owner || !GetWindowRect(owner,&over))SystemParametersInfoW(SPI_GETWORKAREA,0,&over,0);
         const int w=frame.right-frame.left,h=frame.bottom-frame.top;
         HWND dialog=CreateWindowExW(WS_EX_DLGMODALFRAME,type.lpszClassName,L"Controls",style,
@@ -217,6 +219,24 @@ private:
         }
         return true;
     }
+    // Fonts and button places for the current scale (created, or after a DPI change).
+    static void scale_children(HWND,State* s){
+        if(s->font)DeleteObject(s->font);
+        if(s->bold)DeleteObject(s->bold);
+        s->font=CreateFontW(-s->px(14),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,
+                            CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_SWISS,L"Segoe UI");
+        s->bold=CreateFontW(-s->px(14),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,
+                            CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_SWISS,L"Segoe UI");
+        const int y=s->px(height-44),h=s->px(30);
+        auto place=[&](HWND b,int x,int bw){
+            if(!b)return;
+            SetWindowPos(b,nullptr,s->px(x),y,s->px(bw),h,SWP_NOZORDER|SWP_NOACTIVATE);
+            if(s->font)SendMessageW(b,WM_SETFONT,reinterpret_cast<WPARAM>(s->font),TRUE);
+        };
+        place(s->reset,16,150);
+        place(s->save,width-16-100-8-100,100);
+        place(s->close,width-16-100,100);
+    }
     static LRESULT CALLBACK proc(HWND dialog,UINT message,WPARAM w,LPARAM l){
         if(message==WM_NCCREATE){
             SetWindowLongPtrW(dialog,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams));
@@ -225,26 +245,33 @@ private:
         if(!s)return DefWindowProcW(dialog,message,w,l);
         switch(message){
         case WM_CREATE:{
-            s->font=CreateFontW(-s->px(14),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,
-                                CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_SWISS,L"Segoe UI");
-            s->bold=CreateFontW(-s->px(14),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,
-                                CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_SWISS,L"Segoe UI");
-            const int y=s->px(height-44),h=s->px(30);
-            auto button=[&](const wchar_t* text,int x,int bw,int id){
-                HWND b=CreateWindowW(L"BUTTON",text,WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,s->px(x),y,s->px(bw),h,
+            auto button=[&](const wchar_t* text,int id){
+                return CreateWindowW(L"BUTTON",text,WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,0,0,1,1,
                                      dialog,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),GetModuleHandleW(nullptr),nullptr);
-                if(b && s->font)SendMessageW(b,WM_SETFONT,reinterpret_cast<WPARAM>(s->font),FALSE);
-                return b;
             };
-            s->reset=button(L"Reset to defaults",16,150,ID_RESET);
-            s->save=button(L"Save",width-16-100-8-100,100,ID_SAVE);
-            s->close=button(L"Close",width-16-100,100,ID_CLOSE);
+            s->reset=button(L"Reset to defaults",ID_RESET);
+            s->save=button(L"Save",ID_SAVE);
+            s->close=button(L"Close",ID_CLOSE);
+            const int actual=viewer_dpi::for_window(dialog);
+            if(actual>=96 && actual!=s->scale){ // opened on a monitor with other scaling
+                s->scale=actual;RECT frame=viewer_dpi::frame_for(RECT{0,0,s->px(width),s->px(height)},WS_POPUP|WS_CAPTION|WS_SYSMENU,false,actual);
+                SetWindowPos(dialog,nullptr,0,0,frame.right-frame.left,frame.bottom-frame.top,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+            }
+            scale_children(dialog,s);
             if(s->host.path.empty() && s->save)EnableWindow(s->save,FALSE);
             SetTimer(dialog,TIMER,16,nullptr);
             return 0;
         }
         case WM_PAINT:{
             PAINTSTRUCT ps{};HDC dc=BeginPaint(dialog,&ps);paint(dialog,dc);EndPaint(dialog,&ps);return 0;
+        }
+        case WM_DPICHANGED:{ // moved to a monitor with other scaling: same layout, new size
+            const int dpi=static_cast<int>(HIWORD(w));
+            if(dpi>=96)s->scale=dpi;
+            const RECT* to=reinterpret_cast<const RECT*>(l);
+            if(to)SetWindowPos(dialog,nullptr,to->left,to->top,to->right-to->left,to->bottom-to->top,SWP_NOZORDER|SWP_NOACTIVATE);
+            scale_children(dialog,s);InvalidateRect(dialog,nullptr,TRUE);
+            return 0;
         }
         case WM_PRINTCLIENT:{ // PrintWindow / offscreen pictures
             RECT client{};GetClientRect(dialog,&client);

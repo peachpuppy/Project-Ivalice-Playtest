@@ -9,6 +9,8 @@ Steps, each checked before the next:
 3. every package input is regenerated from the ROM, the translator and the recipe,
    and each file's sha256 is compared with the recipe manifest;
 4. the region blocks are stitched with tools/prepare_region_blocks.py and checked;
+   the 172 MB ARM9 body is then cut into equal parts (tools/split_cpu0_body.py) so it
+   compiles in parallel, and each part is checked;
 5. the executable is compiled with tools/build_private_dev_boot.py (Release,
    software 3D, runtime IPO), from this checkout as it is.
 
@@ -232,7 +234,26 @@ def regenerate(recipe, rom, ndsrecomp, translator, out, jobs):
             raise SystemExit('MISMATCH %s after stitching: %s, recipe expects %s' % (name, got, want))
     say('all %d compiled package files match the recipe; %d metadata note(s)'
         % (len(files) + len(manifest['stitched']) - notes, notes))
+    split = manifest.get('split')
+    if split:
+        split_body(final, split)
     return devboot, final
+
+
+def split_body(final, split):
+    """Cut the 172 MB ARM9 body into equal parts so they compile in parallel (tools/split_cpu0_body.py).
+
+    The parts are the same functions, byte for byte; each part's sha256 is checked against the recipe."""
+    import split_cpu0_body as S
+    if split.get('bank') != S.BANK:
+        raise SystemExit('recipe split section names an unknown bank: %s' % split.get('bank'))
+    hashes = S.write_parts(final, split['parts'])
+    for name, want in split['files'].items():
+        if hashes.get(name) != want['sha256']:
+            raise SystemExit('MISMATCH %s after splitting: %s, recipe expects %s' % (name, hashes.get(name), want['sha256']))
+    if set(hashes) != set(split['files']):
+        raise SystemExit('split parts differ from the recipe list')
+    say('split %s into %d parts; all match the recipe' % (S.BODY, len(hashes)))
 
 
 def compile_package(devboot, final, ndsrecomp):

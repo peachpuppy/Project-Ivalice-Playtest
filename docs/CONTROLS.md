@@ -1,4 +1,4 @@
-# Controls: quitting, the menu bar and changing buttons
+# Controls: quitting, the menu bar, changing buttons and the window
 
 These apply to the game window (Windows viewer and the Linux/SDL viewer).
 Headless runs have no window and are not affected.
@@ -54,6 +54,31 @@ waits while it is open.
   last until the game closes.
 - Without `IVALICE_DEV_CONTROLS`, Save is greyed out and changes last for this
   session only.
+
+## Window size and place (Windows)
+
+- **First start:** the window opens on the monitor the mouse pointer is on,
+  centred, as large as fits about 85% of that monitor's free area (the screen
+  minus the taskbar). The picture keeps its exact shape: 16:9 in widescreen,
+  16:10 in the plain single-screen view, two 4:3 screens in Standard.
+- **Windows scaling (125%, 150%, ...):** the window works in real screen
+  pixels, so the picture is sharp and fits the screen. Windows scales the
+  title bar and menu bar itself; the Controls window and Standard's help line
+  scale with it. Dragging the window to a monitor with other scaling keeps the
+  picture the same size relative to the screen.
+- **Remembered:** when the game closes, it writes the window's last size,
+  place and maximized state to `window.ini` next to `controls.ini` (the
+  launcher's user folder, e.g. `%LOCALAPPDATA%\ProjectIvalice\window.ini`), and
+  uses it next time. Widescreen, single-screen and Standard each remember
+  their own. Full screen itself is not remembered (F11 again). A place that is
+  no longer on any screen (a monitor that was unplugged, or less than about
+  100 pixels of title bar left to grab) is ignored and the first-start rule is
+  used; a size that no longer fits is made smaller. Delete `window.ini` to get
+  the first-start size and place back.
+- `IVALICE_DEV_WINDOW_STATE` overrides where `window.ini` is kept; `off`
+  disables remembering. Without it and without `IVALICE_DEV_CONTROLS`, nothing
+  is remembered. Headless runs have no window and never read or write it.
+- The Linux/SDL window keeps its own sizing in v0.3.0 (unchanged).
 
 ## Changing buttons in the file
 
@@ -145,6 +170,12 @@ controls. One summary line follows, such as
   `runtime/dev_window_controls_win32.hpp` (user32/gdi32 only, no resource
   script). File rewrite that keeps comments: `viewer_controls::rewrite`.
   `IVALICE_VERSION_TEXT` (default "0.2.0") sets the About version.
+- Window size, DPI and `window.ini`: rules in `runtime/dev_window_placement.hpp`
+  (portable, test `tests/dev_window_placement_test.cpp`, CTest
+  `authored_dev_window_placement`); Windows DPI calls in
+  `runtime/dev_window_dpi_win32.hpp`. The log shows `DEV_WINDOW_DPI` (awareness,
+  DPI, where the place came from), `DEV_WINDOW_LAYOUT ... client=WxH dpi=N`,
+  `DEV_WINDOW_LAYOUT dpi_changed=...` and `DEV_WINDOW_PLACE saved ...`.
 - Test: `tests/dev_window_controls_test.cpp` (CTest
   `authored_dev_window_controls`). It checks that the built-in map equals the
   v0.1 hard-coded mapping for every Win32 key code, SDL scancode and pad

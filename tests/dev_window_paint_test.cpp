@@ -256,7 +256,102 @@ static void check_menu_and_controls(){
     SendMessageW(handle,WM_COMMAND,MENU_QUIT,0);CHECK(window.closing && !IsWindowVisible(handle));
     CHECK(DestroyWindow(handle));CHECK(UnregisterClassW(type.lpszClassName,instance));
 }
+// DPI awareness, WM_DPICHANGED and the remembered place (window.ini) on a
+// hidden window (never shown, no game). Monitor sizes are this machine's.
+static void check_dpi_and_place(){
+    const char* mode=viewer_dpi::make_aware();
+    CHECK(mode && viewer_dpi::make_aware()==mode); // once per process
+    std::fprintf(stderr,"paint test: dpi awareness=%s system_dpi=%d\n",mode,viewer_dpi::system_dpi());
+    HINSTANCE instance=GetModuleHandleW(nullptr);
+    WNDCLASSW type{};type.hInstance=instance;type.lpfnWndProc=window_proc;
+    type.lpszClassName=L"IvaliceAuthoredDpi";CHECK(RegisterClassW(&type));
+    DevWindow window;window.layout=viewer_layout::parse("single");
+    window.menu=build_menu();CHECK(window.menu);
+    RECT frame{0,0,320,180};AdjustWindowRect(&frame,WS_OVERLAPPEDWINDOW,TRUE);
+    HWND handle=CreateWindowExW(0,type.lpszClassName,L"",WS_OVERLAPPEDWINDOW,0,0,frame.right-frame.left,frame.bottom-frame.top,
+                                nullptr,window.menu,instance,&window);
+    CHECK(handle);window.handle=handle;
+    CHECK(viewer_dpi::for_window(handle)>=96);
+    window.dpi=96;fit_client(handle,320,180);
+    // 100% -> 150%: the picture grows by the same factor (Windows suggests the outer rectangle).
+    auto change=[&](int dpi){
+        RECT outer{};GetWindowRect(handle,&outer);RECT client{};GetClientRect(handle,&client);
+        RECT to=viewer_dpi::frame_for(RECT{0,0,client.right*dpi/window.dpi,client.bottom*dpi/window.dpi},WS_OVERLAPPEDWINDOW,true,dpi);
+        OffsetRect(&to,outer.left-to.left,outer.top-to.top);
+        SendMessageW(handle,WM_DPICHANGED,MAKEWPARAM(dpi,dpi),reinterpret_cast<LPARAM>(&to));
+        GetClientRect(handle,&client);return client;
+    };
+    RECT client=change(144);CHECK(window.dpi==144 && client.right==480 && client.bottom==270);
+    client=change(96);CHECK(window.dpi==96 && client.right==320 && client.bottom==180);
+    // Full screen keeps covering its monitor; only the DPI is noted.
+    window.fullscreen=true;
+    RECT to{0,0,100,100};SendMessageW(handle,WM_DPICHANGED,MAKEWPARAM(120,120),reinterpret_cast<LPARAM>(&to));
+    GetClientRect(handle,&client);CHECK(window.dpi==120 && client.right==320 && client.bottom==180);
+    window.fullscreen=false;window.dpi=96;
+
+    // window.ini: where it comes from.
+    const std::filesystem::path folder=std::filesystem::temp_directory_path()/"ivalice-place-test";
+    std::error_code ignore;std::filesystem::remove_all(folder,ignore);std::filesystem::create_directories(folder);
+    const std::wstring controls=(folder/L"controls.ini").native(),place=(folder/L"window.ini").native();
+    _wputenv_s(L"IVALICE_DEV_WINDOW_STATE",L"");
+    CHECK(placement_path(controls)==place);
+    CHECK(placement_path(L"").empty()); // no user folder: nothing remembered
+    _wputenv_s(L"IVALICE_DEV_WINDOW_STATE",L"off");CHECK(placement_path(controls).empty());
+    const std::wstring other=(folder/L"other.ini").native();
+    _wputenv_s(L"IVALICE_DEV_WINDOW_STATE",other.c_str());CHECK(placement_path(controls)==other);
+    _wputenv_s(L"IVALICE_DEV_WINDOW_STATE",L"");
+
+    // Saved on close, used next time.
+    window.place_path=place;
+    SetWindowPos(handle,nullptr,40,60,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+    CHECK(!window.have_normal);       // hidden: nothing recorded by itself
+    record_normal(&window,true);CHECK(window.have_normal && window.normal_w==320 && window.normal_h==180 &&
+                                      window.normal_outer.left==40 && window.normal_outer.top==60);
+    save_placement(&window);
+    std::string text;CHECK(viewer_controls::read_file(place,text));
+    viewer_place::Saved saved=viewer_place::read(text,"single");
+    CHECK(saved.ok && saved.x==40 && saved.y==60 && saved.w==320 && saved.h==180 && saved.dpi==96 && !saved.maximized);
+    Placement chosen=choose_placement(&window);
+    if(std::strcmp(chosen.source,"saved")==0){ // the primary monitor's work area starts near 0,0 (usual)
+        CHECK(chosen.outer.x>=40 || chosen.outer.y>=60);
+        if(chosen.dpi==96)CHECK(chosen.w==320 && chosen.h==180);
+    }else std::fprintf(stderr,"paint test: saved place not used here (%s)\n",chosen.source);
+    // A place on a monitor that is gone is ignored: the default size, on a monitor.
+    std::filesystem::remove(place,ignore);
+    {std::ofstream out(place,std::ios::binary);out<<"[single]\nx = -100000\ny = 50\nwidth = 320\nheight = 180\n";}
+    chosen=choose_placement(&window);
+    CHECK(std::strcmp(chosen.source,"default-saved-offscreen")==0 && chosen.w%16==0 && chosen.h*16==chosen.w*10);
+    std::vector<MonitorArea> monitors;EnumDisplayMonitors(nullptr,nullptr,add_monitor,reinterpret_cast<LPARAM>(&monitors));
+    std::vector<viewer_place::Box> works;for(const MonitorArea& m:monitors)works.push_back(m.work);
+    CHECK(!monitors.empty() && viewer_place::pick_work(chosen.outer,works)>=0);
+    std::fprintf(stderr,"paint test: default single client=%dx%d dpi=%d at=%d,%d\n",chosen.w,chosen.h,chosen.dpi,chosen.outer.x,chosen.outer.y);
+    // Other presentations keep their own sections.
+    window.layout=viewer_layout::Options{};CHECK(std::strcmp(place_section(&window),"standard")==0);
+    window.layout=viewer_layout::parse("single-hud");window.wide_mode=true;CHECK(std::strcmp(place_section(&window),"widescreen")==0);
+    chosen=choose_placement(&window);CHECK(chosen.w*9==chosen.h*16); // exact 16:9 by default
+    window.layout=viewer_layout::parse("single");window.wide_mode=false;
+    window.place_path.clear();
+    CHECK(DestroyWindow(handle));CHECK(UnregisterClassW(type.lpszClassName,instance));
+    std::filesystem::remove_all(folder,ignore);
+
+    // Stacked window at 150%: a taller help band (66 pixels); no drawing objects left behind.
+    HDC target=CreateCompatibleDC(nullptr);CHECK(target);
+    BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth=256;info.bmiHeader.biHeight=-428;info.bmiHeader.biPlanes=1;
+    info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
+    void* data=nullptr;HBITMAP bitmap=CreateDIBSection(target,&info,DIB_RGB_COLORS,&data,nullptr,0);CHECK(bitmap && data);
+    HGDIOBJ original=SelectObject(target,bitmap);
+    DevWindow stacked;stacked.dpi=144;
+    std::fill(stacked.pixels.begin(),stacked.pixels.end(),0x0000ff00);
+    RECT area{0,0,256,428};CHECK(compose_frame(&stacked,target,area));
+    const DWORD objects=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
+    CHECK(compose_frame(&stacked,target,area));CHECK(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)==objects);
+    CHECK(GetPixel(target,128,60)==RGB(0,0,0) && GetPixel(target,128,70)==RGB(0,255,0));
+    CHECK(display_point(area,viewer_place::stacked_band(144),128,66).y==0 && display_point(area,viewer_place::stacked_band(144),128,65).y==-1);
+    release_backing(&stacked);SelectObject(target,original);DeleteObject(bitmap);DeleteDC(target);
+}
 int main(){
+    check_dpi_and_place();
     check_menu_and_controls();
     check_single();
     check_stylus();

@@ -179,6 +179,30 @@ static void check_clan_menu(){
     CHECK(on->page==Page::other && on->slide==0);
 }
 
+static void check_bazaar(){
+    auto upper=blank(0x203040);
+    const int pts[][3]={{17,0,0x08718a},{251,0,0x08828a},{0,13,0x08828a},{150,19,0x08718a},{255,26,0x08828a},
+                        {19,110,0x089a8a},{173,110,0x08828a},{60,185,0x281828},{120,190,0xb24941},{250,185,0xb24941}};
+    for(const auto& q:pts)put(upper,q[0],q[1],static_cast<uint32_t>(q[2]));
+    CHECK(bazaar_page(upper.data()));
+    auto most=upper;put(most,60,185,0x08828a);CHECK(!bazaar_page(most.data()));   // teal alone is not enough
+    CHECK(classify(upper.data())==Page::other);
+    const auto shop=blank(0x302018);
+    auto off=std::make_unique<Tracker>();                      // standard layout: unchanged
+    for(int i=0;i<10;++i)off->update(upper.data(),shop.data());
+    CHECK(off->page==Page::other && off->slide==0);
+    auto on=std::make_unique<Tracker>();on->clan_side=true;
+    for(int i=0;i<10;++i)on->update(upper.data(),shop.data());
+    CHECK(on->page==Page::bazaar && on->slide==Tracker::slide_frames);
+    Plan p=plan(1280,720,*on,false,false,342);
+    CHECK(p.side.w==384 && p.side.h==288 && p.wide.w==0 && p.base.main.x+p.base.main.w<=p.side.x && p.side.x+p.side.w<=1280);
+    CHECK(!shows_wide(*on,false,342));
+    CHECK(context_hint(*on)!=nullptr);
+    const auto room=blank(0x203040);                            // back to the shop counter
+    for(int i=0;i<=static_cast<int>(Tracker::hold_frames);++i)on->update(room.data(),shop.data());
+    CHECK(on->page==Page::other && on->slide==0);
+}
+
 static void check_touch(){
     auto t=std::make_unique<Tracker>();const auto page=battle_page();for(int i=0;i<3;++i)t->update(page.data());
     const Plan p=plan(1280,800,*t,false,true);
@@ -311,7 +335,7 @@ static void check_targeting(){
 }
 
 int main(){
-    check_classify();check_snapshot();check_plan();check_clan_menu();check_touch();check_weakness_chips();check_widescreen();check_ui_groups();check_targeting();
+    check_classify();check_snapshot();check_plan();check_clan_menu();check_bazaar();check_touch();check_weakness_chips();check_widescreen();check_ui_groups();check_targeting();
     std::puts("dev_window_hud: pages, queue snapshot/freeze, layout, law panel and touch PASS");
     return 0;
 }

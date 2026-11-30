@@ -328,6 +328,12 @@ static void wide_gate_update(){
     else if(verdict && !wide_gate){if(++wide_gate_streak>=wide_gate_hold){wide_gate=1;wide_gate_streak=0;++wide_gate_switches;}}
     else wide_gate_streak=0;
     if(!wide_gate)++wide_gate_narrow_frames;
+    // Diagnostic (IVALICE_DEV_WIDE_HUD_HEADLESS=1, headless review captures only): move
+    // edge cards and the area-map frame whenever the gate shows 16:9, as the window
+    // does on its wide pages (the window's own page rules, e.g. the merchant layout,
+    // are not applied). Presentation only; unset = no change.
+    static const bool hud_headless=frame_directory("IVALICE_DEV_WIDE_HUD_HEADLESS")=="1";
+    if(hud_headless)dev_geometry_set_ui_shift(wide_gate==1?(wide3d_width-256u)/2u:0u);
     static const bool reg_trace=frame_directory("IVALICE_DEV_WIDE_REG_TRACE")=="1";
     if(reg_trace)std::fprintf(stderr,"DEV_WIDE_REGS frame=%llu dispcnt=%08x bld=%08x bldy=%04x master=%04x dark=%u\n",static_cast<unsigned long long>(completed_frames),
         frame_regs[slot][0],frame_regs[slot][1],frame_regs[slot][2],frame_master[slot],dark*100u/samples);

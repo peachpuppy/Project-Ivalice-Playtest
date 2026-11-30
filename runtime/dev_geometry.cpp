@@ -472,6 +472,29 @@ static void widen_menu_backdrop(int extra){
         p->XTop=p->Vertices[p->VTop]->FinalPosition[0];p->XBottom=p->Vertices[p->VBottom]->FinalPosition[0];
     }
 }
+// Area map at the world map's edge: extend the flat parchment fill quad(s) to the
+// 16:9 edges (dev_ui::menu_fill). Runs every frame the map frame is present, like
+// the menu backdrop, so the width gate sees the strips covered. Presentation only.
+static unsigned menu_fill_frames;
+static void widen_menu_fill(int extra){
+    auto& gpu=device();const int width=static_cast<int>(gpu.GetRenderWidth());bool any=false;
+    for(unsigned i=0;i<gpu.RenderNumPolygons;++i){
+        melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+        if(p->Degenerate || p->NumVertices!=4 || p->PerspectiveProjection || !((p->TexParam>>26)&7u))continue;
+        int32_t z=INT32_MAX;for(unsigned v=0;v<4;++v)z=std::min(z,p->FinalZ[v]);
+        if(z<8000000 || z>=13700000)continue; // behind the map frame (~8.3M), nearer than battle terrain
+        int umin=INT32_MAX,umax=INT32_MIN,xmin=INT32_MAX,xmax=INT32_MIN;
+        for(unsigned v=0;v<4;++v){const melonDS::Vertex* q=p->Vertices[v];
+            umin=std::min<int>(umin,q->TexCoords[0]);umax=std::max<int>(umax,q->TexCoords[0]);
+            xmin=std::min(xmin,q->FinalPosition[0]);xmax=std::max(xmax,q->FinalPosition[0]);}
+        if(!dev_ui::menu_fill(middle_box(p,extra),(umax-umin+15)/16,extra))continue;
+        for(unsigned v=0;v<4;++v){melonDS::Vertex* q=p->Vertices[v];const int x=q->FinalPosition[0];
+            const int nx=x==xmin?0:x==xmax?width:x;q->FinalPosition[0]=nx;q->HiresPosition[0]+=(nx-x)*16;}
+        p->XTop=p->Vertices[p->VTop]->FinalPosition[0];p->XBottom=p->Vertices[p->VBottom]->FinalPosition[0];
+        any=true;
+    }
+    menu_fill_frames+=any;
+}
 extern "C" unsigned dev_geometry_wide_scene(){
     constexpr int32_t world_depth=13700000; // battle terrain >= ~13.7M; screen cards and the area map are nearer
     auto& gpu=device();unsigned n=0;
@@ -524,6 +547,7 @@ extern "C" void dev_geometry_backdrop_ids(uint64_t* opaque,uint64_t* translucent
 extern "C" void dev_geometry_backdrop_report(){
     if(spell_wings.enabled())std::fprintf(stderr,"DEV_WIDE_EFFECTS paired_frames=%llu\n",spell_wings.widened_frames());
     if(backdrop_mode>0)std::fprintf(stderr,"DEV_WIDE_BACKDROP widened=%llu refused=%llu\n",backdrop_widened,backdrop_refused);
+    if(menu_fill_frames)std::fprintf(stderr,"DEV_WIDE_MENU_FILL frames=%u\n",menu_fill_frames);
 }
 extern "C" const uint32_t* dev_geometry_wide_attributes(int y){return device().GetAttrLine(y);}
 // ---- widescreen battle HUD shift (see dev_geometry.h) ----
@@ -619,7 +643,8 @@ extern "C" void dev_geometry_raster(unsigned y){
         if(backdrop_on() && device().GetRenderWidth()>256u){
             const int extra=static_cast<int>(device().GetRenderWidth()-256u)/2;
             widen_menu_backdrop(extra);
-            uint32_t tex=0,pal=0;menu_seen=menu_seen || menu_frame(tex,pal);
+            uint32_t tex=0,pal=0;
+            if(menu_frame(tex,pal)){menu_seen=true;widen_menu_fill(extra);}
         }
         shift_ui();
         if(spell_wings.enabled())spell_wings.install(gpu, dev_video_wide_effect_visible() != 0);

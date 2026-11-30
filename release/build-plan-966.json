@@ -16021,8 +16021,8 @@
    ]
   },
   {
-   "src": "{package}/authored_cpu0.c",
-   "out": "{build}/obj/dev_cpu0/authored_cpu0.c.obj",
+   "src": "{package}/authored_cpu0_part_00.c",
+   "out": "{build}/obj/dev_cpu0/authored_cpu0_part_00.c.obj",
    "argv": [
     "{toolchain}/bin/clang.exe",
     "-DNDS_PROFILE_MEM_TIMING=1",
@@ -16035,9 +16035,309 @@
     "-UNDEBUG",
     "-std=c11",
     "-o",
-    "{build}/obj/dev_cpu0/authored_cpu0.c.obj",
+    "{build}/obj/dev_cpu0/authored_cpu0_part_00.c.obj",
     "-c",
-    "{package}/authored_cpu0.c"
+    "{package}/authored_cpu0_part_00.c"
+   ]
+  },
+  {
+   "src": "{package}/authored_cpu0_part_01.c",
+   "out": "{build}/obj/dev_cpu0/authored_cpu0_part_01.c.obj",
+   "argv": [
+    "{toolchain}/bin/clang.exe",
+    "-DNDS_PROFILE_MEM_TIMING=1",
+    "-DNDS_STATIC_CPU=0",
+    "-DWINVER=0x0A00",
+    "-D_WIN32_WINNT=0x0A00",
+    "-I{upstream}/recompiler/armv4t",
+    "-I{upstream}/external/arm-recomp-core/common",
+    "-O2",
+    "-UNDEBUG",
+    "-std=c11",
+    "-o",
+    "{build}/obj/dev_cpu0/authored_cpu0_part_01.c.obj",
+    "-c",
+    "{package}/authored_cpu0_part_01.c"
+   ]
+  },
+  {
+   "src": "{package}/authored_cpu0_part_02.c",
+   "out": "{build}/obj/dev_cpu0/authored_cpu0_part_02.c.obj",
+   "argv": [
+    "{toolchain}/bin/clang.exe",
+    "-DNDS_PROFILE_MEM_TIMING=1",
+    "-DNDS_STATIC_CPU=0",
+    "-DWINVER=0x0A00",
+    "-D_WIN32_WINNT=0x0A00",
+    "-I{upstream}/recompiler/armv4t",
+    "-I{upstream}/external/arm-recomp-core/common",
+    "-O2",
+    "-UNDEBUG",
+    "-std=c11",
+    "-o",
+    "{build}/obj/dev_cpu0/authored_cpu0_part_02.c.obj",
+    "-c",
+    "{package}/authored_cpu0_part_02.c"
+   ]
+  },
+  {
+   "src": "{package}/authored_cpu0_part_03.c",
+   "out": "{build}/obj/dev_cpu0/authored_cpu0_part_03.c.obj",
+   "argv": [
+    "{toolchain}/bin/clang.exe",
+    "-DNDS_PROFILE_MEM_TIMING=1",
+    "-DNDS_STATIC_CPU=0",
+    "-DWINVER=0x0A00",
+    "-D_WIN32_WINNT=0x0A00",
+    "-I{upstream}/recompiler/armv4t",
+    "-I{upstream}/external/arm-recomp-core/common",
+    "-O2",
+    "-UNDEBUG",
+    "-std=c11",
+    "-o",
+    "{build}/obj/dev_cpu0/authored_cpu0_part_03.c.obj",
+    "-c",
+    "{package}/authored_cpu0_part_03.c"
+   ]
+  },
+  {
+   "src": "{package}/authored_cpu0_part_04.c",
+   "out": "{build}/obj/dev_cpu0/authored_cpu0_part_04.c.obj",
+   "argv": [
+    "{toolchain}/bin/clang.exe",
+    "-DNDS_PROFILE_MEM_TIMING=1",
+    "-DNDS_STATIC_CPU=0",
+    "-DWINVER=0x0A00",
+    "-D_WIN32_WINNT=0x0A00",
+    "-I{upstream}/recompiler/armv4t",
+    "-I{upstream}/external/arm-recomp-core/common",
+    "-O2",
+    "-UNDEBUG",
+    "-std=c11",
+    "-o",
+    "{build}/obj/dev_cpu0/authored_cpu0_part_04.c.obj",
+    "-c",
+    "{package}/authored_cpu0_part_04.c"
+   ]
+  },
+  {
+   "src": "{package}/authored_cpu0_part_05.c",
+   "out": "{build}/obj/dev_cpu0/authored_cpu0_part_05.c.obj",
+   "argv": [
+    "{toolchain}/bin/clang.exe",
+    "-DNDS_PROFILE_MEM_TIMING=1",
+    "-DNDS_STATIC_CPU=0",
+    "-DWINVER=0x0A00",
+    "-D_WIN32_WINNT=0x0A00",
+    "-I{upstream}/recompiler/armv4t",
+    "-I{upstream}/external/arm-recomp-core/common",
+    "-O2",
+    "-UNDEBUG",
+    "-std=c11",
+    "-o",
+    "{build}/obj/dev_cpu0/authored_cpu0_part_05.c.obj",
+    "-c",
+    "{package}/authored_cpu0_part_05.c"
+   ]
+  },
+  {
+   "src": "{package}/authored_cpu0_part_06.c",
+   "out": "{build}/obj/dev_cpu0/authored_cpu0_part_06.c.obj",
+   "argv": [
+    "{toolchain}/bin/clang.exe",
+    "-DNDS_PROFILE_MEM_TIMING=1",
+    "-DNDS_STATIC_CPU=0",
+    "-DWINVER=0x0A00",
+    "-D_WIN32_WINNT=0x0A00",
+    "-I{upstream}/recompiler/armv4t",
+    "-I{upstream}/external/arm-recomp-core/common",
+    "-O2",
+    "-UNDEBUG",
+    "-std=c11",
+    "-o",
+    "{build}/obj/dev_cpu0/authored_cpu0_part_06.c.obj",
+    "-c",
+    "{package}/authored_cpu0_part_06.c"
+   ]
+  },
+  {
+   "src": "{package}/authored_cpu0_part_07.c",
+   "out": "{build}/obj/dev_cpu0/authored_cpu0_part_07.c.obj",
+   "argv": [
+    "{toolchain}/bin/clang.exe",
+    "-DNDS_PROFILE_MEM_TIMING=1",
+    "-DNDS_STATIC_CPU=0",
+    "-DWINVER=0x0A00",
+    "-D_WIN32_WINNT=0x0A00",
+    "-I{upstream}/recompiler/armv4t",
+    "-I{upstream}/external/arm-recomp-core/common",
+    "-O2",
+    "-UNDEBUG",
+    "-std=c11",
+    "-o",
+    "{build}/obj/dev_cpu0/authored_cpu0_part_07.c.obj",
+    "-c",
+    "{package}/authored_cpu0_part_07.c"
+   ]
+  },
+  {
+   "src": "{package}/authored_cpu0_part_08.c",
+   "out": "{build}/obj/dev_cpu0/authored_cpu0_part_08.c.obj",
+   "argv": [
+    "{toolchain}/bin/clang.exe",
+    "-DNDS_PROFILE_MEM_TIMING=1",
+    "-DNDS_STATIC_CPU=0",
+    "-DWINVER=0x0A00",
+    "-D_WIN32_WINNT=0x0A00",
+    "-I{upstream}/recompiler/armv4t",
+    "-I{upstream}/external/arm-recomp-core/common",
+    "-O2",
+    "-UNDEBUG",
+    "-std=c11",
+    "-o",
+    "{build}/obj/dev_cpu0/authored_cpu0_part_08.c.obj",
+    "-c",
+    "{package}/authored_cpu0_part_08.c"
+   ]
+  },
+  {
+   "src": "{package}/authored_cpu0_part_09.c",
+   "out": "{build}/obj/dev_cpu0/authored_cpu0_part_09.c.obj",
+   "argv": [
+    "{toolchain}/bin/clang.exe",
+    "-DNDS_PROFILE_MEM_TIMING=1",
+    "-DNDS_STATIC_CPU=0",
+    "-DWINVER=0x0A00",
+    "-D_WIN32_WINNT=0x0A00",
+    "-I{upstream}/recompiler/armv4t",
+    "-I{upstream}/external/arm-recomp-core/common",
+    "-O2",
+    "-UNDEBUG",
+    "-std=c11",
+    "-o",
+    "{build}/obj/dev_cpu0/authored_cpu0_part_09.c.obj",
+    "-c",
+    "{package}/authored_cpu0_part_09.c"
+   ]
+  },
+  {
+   "src": "{package}/authored_cpu0_part_10.c",
+   "out": "{build}/obj/dev_cpu0/authored_cpu0_part_10.c.obj",
+   "argv": [
+    "{toolchain}/bin/clang.exe",
+    "-DNDS_PROFILE_MEM_TIMING=1",
+    "-DNDS_STATIC_CPU=0",
+    "-DWINVER=0x0A00",
+    "-D_WIN32_WINNT=0x0A00",
+    "-I{upstream}/recompiler/armv4t",
+    "-I{upstream}/external/arm-recomp-core/common",
+    "-O2",
+    "-UNDEBUG",
+    "-std=c11",
+    "-o",
+    "{build}/obj/dev_cpu0/authored_cpu0_part_10.c.obj",
+    "-c",
+    "{package}/authored_cpu0_part_10.c"
+   ]
+  },
+  {
+   "src": "{package}/authored_cpu0_part_11.c",
+   "out": "{build}/obj/dev_cpu0/authored_cpu0_part_11.c.obj",
+   "argv": [
+    "{toolchain}/bin/clang.exe",
+    "-DNDS_PROFILE_MEM_TIMING=1",
+    "-DNDS_STATIC_CPU=0",
+    "-DWINVER=0x0A00",
+    "-D_WIN32_WINNT=0x0A00",
+    "-I{upstream}/recompiler/armv4t",
+    "-I{upstream}/external/arm-recomp-core/common",
+    "-O2",
+    "-UNDEBUG",
+    "-std=c11",
+    "-o",
+    "{build}/obj/dev_cpu0/authored_cpu0_part_11.c.obj",
+    "-c",
+    "{package}/authored_cpu0_part_11.c"
+   ]
+  },
+  {
+   "src": "{package}/authored_cpu0_part_12.c",
+   "out": "{build}/obj/dev_cpu0/authored_cpu0_part_12.c.obj",
+   "argv": [
+    "{toolchain}/bin/clang.exe",
+    "-DNDS_PROFILE_MEM_TIMING=1",
+    "-DNDS_STATIC_CPU=0",
+    "-DWINVER=0x0A00",
+    "-D_WIN32_WINNT=0x0A00",
+    "-I{upstream}/recompiler/armv4t",
+    "-I{upstream}/external/arm-recomp-core/common",
+    "-O2",
+    "-UNDEBUG",
+    "-std=c11",
+    "-o",
+    "{build}/obj/dev_cpu0/authored_cpu0_part_12.c.obj",
+    "-c",
+    "{package}/authored_cpu0_part_12.c"
+   ]
+  },
+  {
+   "src": "{package}/authored_cpu0_part_13.c",
+   "out": "{build}/obj/dev_cpu0/authored_cpu0_part_13.c.obj",
+   "argv": [
+    "{toolchain}/bin/clang.exe",
+    "-DNDS_PROFILE_MEM_TIMING=1",
+    "-DNDS_STATIC_CPU=0",
+    "-DWINVER=0x0A00",
+    "-D_WIN32_WINNT=0x0A00",
+    "-I{upstream}/recompiler/armv4t",
+    "-I{upstream}/external/arm-recomp-core/common",
+    "-O2",
+    "-UNDEBUG",
+    "-std=c11",
+    "-o",
+    "{build}/obj/dev_cpu0/authored_cpu0_part_13.c.obj",
+    "-c",
+    "{package}/authored_cpu0_part_13.c"
+   ]
+  },
+  {
+   "src": "{package}/authored_cpu0_part_14.c",
+   "out": "{build}/obj/dev_cpu0/authored_cpu0_part_14.c.obj",
+   "argv": [
+    "{toolchain}/bin/clang.exe",
+    "-DNDS_PROFILE_MEM_TIMING=1",
+    "-DNDS_STATIC_CPU=0",
+    "-DWINVER=0x0A00",
+    "-D_WIN32_WINNT=0x0A00",
+    "-I{upstream}/recompiler/armv4t",
+    "-I{upstream}/external/arm-recomp-core/common",
+    "-O2",
+    "-UNDEBUG",
+    "-std=c11",
+    "-o",
+    "{build}/obj/dev_cpu0/authored_cpu0_part_14.c.obj",
+    "-c",
+    "{package}/authored_cpu0_part_14.c"
+   ]
+  },
+  {
+   "src": "{package}/authored_cpu0_part_15.c",
+   "out": "{build}/obj/dev_cpu0/authored_cpu0_part_15.c.obj",
+   "argv": [
+    "{toolchain}/bin/clang.exe",
+    "-DNDS_PROFILE_MEM_TIMING=1",
+    "-DNDS_STATIC_CPU=0",
+    "-DWINVER=0x0A00",
+    "-D_WIN32_WINNT=0x0A00",
+    "-I{upstream}/recompiler/armv4t",
+    "-I{upstream}/external/arm-recomp-core/common",
+    "-O2",
+    "-UNDEBUG",
+    "-std=c11",
+    "-o",
+    "{build}/obj/dev_cpu0/authored_cpu0_part_15.c.obj",
+    "-c",
+    "{package}/authored_cpu0_part_15.c"
    ]
   },
   {
@@ -23953,7 +24253,22 @@
    "{build}/obj/dev_cpu0/regions_cpu0_11.c.obj",
    "{build}/obj/dev_cpu0/regions_cpu0_12.c.obj",
    "{build}/obj/dev_cpu0/regions_cpu0_rows.c.obj",
-   "{build}/obj/dev_cpu0/authored_cpu0.c.obj",
+   "{build}/obj/dev_cpu0/authored_cpu0_part_00.c.obj",
+   "{build}/obj/dev_cpu0/authored_cpu0_part_01.c.obj",
+   "{build}/obj/dev_cpu0/authored_cpu0_part_02.c.obj",
+   "{build}/obj/dev_cpu0/authored_cpu0_part_03.c.obj",
+   "{build}/obj/dev_cpu0/authored_cpu0_part_04.c.obj",
+   "{build}/obj/dev_cpu0/authored_cpu0_part_05.c.obj",
+   "{build}/obj/dev_cpu0/authored_cpu0_part_06.c.obj",
+   "{build}/obj/dev_cpu0/authored_cpu0_part_07.c.obj",
+   "{build}/obj/dev_cpu0/authored_cpu0_part_08.c.obj",
+   "{build}/obj/dev_cpu0/authored_cpu0_part_09.c.obj",
+   "{build}/obj/dev_cpu0/authored_cpu0_part_10.c.obj",
+   "{build}/obj/dev_cpu0/authored_cpu0_part_11.c.obj",
+   "{build}/obj/dev_cpu0/authored_cpu0_part_12.c.obj",
+   "{build}/obj/dev_cpu0/authored_cpu0_part_13.c.obj",
+   "{build}/obj/dev_cpu0/authored_cpu0_part_14.c.obj",
+   "{build}/obj/dev_cpu0/authored_cpu0_part_15.c.obj",
    "{build}/obj/dev_cpu0/authored_cpu0_dispatch.c.obj",
    "{build}/obj/dev_cpu0/cpu0_identity.c.obj",
    "{build}/obj/dev_cpu1/wram_cpu1_0.c.obj",

@@ -17,6 +17,8 @@
 #include "dev_window_fitting.hpp"
 #include "dev_window_controls.hpp"
 #include "dev_window_controls_win32.hpp"
+#include "dev_window_dpi_win32.hpp"
+#include "dev_window_placement.hpp"
 #include "dev_input.h"
 #include "dev_perf.h"
 #include <algorithm>
@@ -24,6 +26,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -91,6 +95,12 @@ struct DevWindow {
     viewer_controls::Map controls;             // what `keys` and the pad map were built from
     viewer_controls::PathString controls_path; // IVALICE_DEV_CONTROLS (empty: none)
     HMENU menu=nullptr;                        // File / Settings / View / Help (hidden in full screen)
+    // DPI and remembered placement (dev_window_placement.hpp). Physical pixels.
+    int dpi=96;                                // the window's monitor (96 = 100% scaling)
+    bool placing=false;                        // the viewer itself is moving/resizing the window
+    bool maximized=false;                      // last windowed state (kept through full screen)
+    bool have_normal=false;RECT normal_outer{};int normal_w=0,normal_h=0,normal_dpi=96; // last normal window
+    viewer_controls::PathString place_path;    // window.ini (empty: not remembered)
 };
 static bool single_screen(const DevWindow* window){return window->layout.mode==viewer_layout::Mode::single;}
 static bool hud_mode(const DevWindow* window){return single_screen(window) && window->layout.hud;}
@@ -116,6 +126,15 @@ static viewer_layout::Plan single_plan(const DevWindow* window,RECT area){
 }
 // Pointer -> stacked lower-screen coordinates for the current single-screen plan.
 static viewer_layout::Point single_touch(const DevWindow* window,RECT area,int x,int y){
+    if(window->wide_mode && !window->layout.info && window->title_crest.shown && window->title_crest.wide.valid()){
+        // Widescreen title (v3): the game's menu sits at its own place in the 16:9 picture.
+        const TitleWide& t=window->title_crest.wide;
+        const viewer_layout::Rect r=viewer_layout::fit_aspect(0,0,area.right,area.bottom,16,9);
+        if(r.w<=0 || !r.contains(x,y))return {};
+        int dx=0,dy=0;
+        if(!t.to_ds(static_cast<int>(static_cast<int64_t>(x-r.x)*t.w/r.w),static_cast<int>(static_cast<int64_t>(y-r.y)*t.h/r.h),dx,dy))return {};
+        return {dx,viewer_layout::screen_h+dy};
+    }
     if(hud_mode(window))return viewer_hud::to_stacked(hud_plan(window,area),x,y,&window->ui);
     return viewer_layout::to_stacked(single_plan(window,area),x,y);
 }
@@ -159,15 +178,17 @@ static bool size_backing(DevWindow* window,HDC visible,int width,int height){
     window->backing_bitmap=bitmap;window->backing_width=width;window->backing_height=height;
     return true;
 }
-static RECT display_rect(RECT area){
-    int available=std::max(0,static_cast<int>(area.bottom)-44);
+// Stacked window: the two screens under a help band (44 pixels at 100%
+// scaling, larger at higher scaling so its text stays readable).
+static RECT display_rect(RECT area,int band){
+    int available=std::max(0,static_cast<int>(area.bottom)-band);
     int width=std::min(static_cast<int>(area.right),available*256/384);
     int height=width*384/256;
-    LONG left=(area.right-width)/2,top=44+(available-height)/2;
+    LONG left=(area.right-width)/2,top=band+(available-height)/2;
     return {left,top,left+width,top+height};
 }
-static POINT display_point(RECT area,LONG x,LONG y){
-    const RECT display=display_rect(area);
+static POINT display_point(RECT area,int band,LONG x,LONG y){
+    const RECT display=display_rect(area,band);
     if(!PtInRect(&display,{x,y}))return {-1,-1};
     return {(x-display.left)*256/(display.right-display.left),
             (y-display.top)*384/(display.bottom-display.top)};
@@ -264,8 +285,18 @@ static void compose_single(DevWindow* window,HDC dc,RECT area){
     const uint32_t* upper=window->pixels.data();
     const uint32_t* lower=window->pixels.data()+256u*192u;
     SetStretchBltMode(dc,COLORONCOLOR);
-    if(window->wide_mode && !window->layout.info && window->title_crest.matches(lower)){
+    if(window->wide_mode && !window->layout.info && window->title_crest.shown){
         auto& crest=window->title_crest;
+        if(crest.wide.valid()){
+            // v3: background + crest art, the game's shimmer and lettering, composed once per game frame.
+            const viewer_layout::Rect r=viewer_layout::fit_aspect(0,0,area.right,area.bottom,16,9);
+            BITMAPINFO image{};
+            image.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+            image.bmiHeader.biWidth=crest.wide.w;image.bmiHeader.biHeight=-crest.wide.h;
+            image.bmiHeader.biPlanes=1;image.bmiHeader.biBitCount=32;image.bmiHeader.biCompression=BI_RGB;
+            StretchDIBits(dc,r.x,r.y,r.w,r.h,0,0,crest.wide.w,crest.wide.h,crest.wide.frame.data(),&image,DIB_RGB_COLORS,SRCCOPY);
+            return;
+        }
         crest.update(lower);
         const int width=plan.main.w*4/3;
         BITMAPINFO image{};
@@ -442,10 +473,15 @@ static bool compose_frame(DevWindow* window,HDC visible,RECT area){
         return true;
     }
     FillRect(dc,&area,reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-    RECT help=area;help.bottom=42;SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(210,210,210));
-    SelectObject(dc,GetStockObject(DEFAULT_GUI_FONT));
+    const int band=viewer_place::stacked_band(window->dpi);
+    RECT help=area;help.bottom=band-2;SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(210,210,210));
+    // 100% scaling keeps the original font; higher scaling gets a matching larger one.
+    HFONT help_font=window->dpi>96?CreateFontW(-MulDiv(12,window->dpi,96),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_SWISS,L"Segoe UI"):nullptr;
+    SelectObject(dc,help_font?static_cast<HGDIOBJ>(help_font):GetStockObject(DEFAULT_GUI_FONT));
     DrawTextW(dc,L"Arrows: Move   Z/A: Confirm   X/B: Back   Enter: Start   Shift: Select\nQ/W: L/R   Hold Esc: Quit   Pad: Cross Confirm, Circle Back, Options Start",-1,&help,DT_CENTER|DT_WORDBREAK);
-    const RECT display=display_rect(area);
+    SelectObject(dc,GetStockObject(DEFAULT_GUI_FONT));if(help_font)DeleteObject(help_font);
+    const RECT display=display_rect(area,band);
     BITMAPINFO bitmap{};bitmap.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
     bitmap.bmiHeader.biWidth=256;bitmap.bmiHeader.biHeight=-384;
     bitmap.bmiHeader.biPlanes=1;bitmap.bmiHeader.biBitCount=32;bitmap.bmiHeader.biCompression=BI_RGB;
@@ -469,8 +505,11 @@ static void toggle_info(DevWindow* window){
     InvalidateRect(window->handle,nullptr,FALSE);
 }
 // Borderless full screen on the window's monitor, and back (single mode, F11).
+static void record_normal(DevWindow* window,bool force=false);
 static void toggle_fullscreen(DevWindow* window){
     HWND handle=window->handle;const LONG style=GetWindowLongW(handle,GWL_STYLE);
+    // Entering and leaving full screen is not the player resizing the window.
+    struct Placing{DevWindow* w;explicit Placing(DevWindow* x):w(x){w->placing=true;}~Placing(){w->placing=false;}} placing(window);
     if(!window->fullscreen){
         MONITORINFO monitor{sizeof(MONITORINFO)};
         window->placement.length=sizeof(WINDOWPLACEMENT);
@@ -488,6 +527,7 @@ static void toggle_fullscreen(DevWindow* window){
         SetWindowPlacement(handle,&window->placement);
         SetWindowPos(handle,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_FRAMECHANGED);
         window->fullscreen=false;
+        window->placing=false;record_normal(window);
     }
 }
 static void update_buttons(DevWindow* window){
@@ -629,6 +669,30 @@ static void menu_command(DevWindow* window,UINT id){
     default:break;
     }
 }
+// ---------------------------------------------------------------- placement
+// The picture's shape in this presentation at `dpi` (dev_window_placement.hpp).
+static viewer_place::Shape client_shape(const DevWindow* window,int dpi){
+    if(!single_screen(window))return viewer_place::stacked_shape(viewer_place::stacked_band(dpi));
+    return window->wide_mode?viewer_place::wide_shape():viewer_place::single_shape();
+}
+// window.ini section: each presentation remembers its own size.
+static const char* place_section(const DevWindow* window){
+    if(!single_screen(window))return "standard";
+    return window->wide_mode?"widescreen":"single";
+}
+// Remembers the window's last normal (not minimized, maximized or full
+// screen) place and picture size, for window.ini. `force` also records a
+// window that is not shown yet (just created).
+static void record_normal(DevWindow* window,bool force){
+    HWND handle=window->handle;
+    if(!handle || window->placing || window->fullscreen || IsIconic(handle) || IsZoomed(handle) ||
+       (!force && !IsWindowVisible(handle)))return;
+    RECT outer{},client{};
+    if(!GetWindowRect(handle,&outer) || !GetClientRect(handle,&client) || client.right<=0 || client.bottom<=0)return;
+    window->normal_outer=outer;window->normal_w=client.right;window->normal_h=client.bottom;
+    window->normal_dpi=window->dpi;window->have_normal=true;
+}
+static void fit_client(HWND handle,int width,int height);
 static LRESULT CALLBACK window_proc(HWND handle,UINT message,WPARAM key,LPARAM value){
     auto* window=reinterpret_cast<DevWindow*>(GetWindowLongPtrW(handle,GWLP_USERDATA));
     if(message==WM_NCCREATE){
@@ -662,7 +726,7 @@ static LRESULT CALLBACK window_proc(HWND handle,UINT message,WPARAM key,LPARAM v
         case WM_LBUTTONDOWN:case WM_MOUSEMOVE:case WM_LBUTTONUP:{
             RECT area{};GetClientRect(handle,&area);
             const int mouse_x=static_cast<short>(LOWORD(value)),mouse_y=static_cast<short>(HIWORD(value));
-            POINT point=display_point(area,mouse_x,mouse_y);
+            POINT point=display_point(area,viewer_place::stacked_band(window->dpi),mouse_x,mouse_y);
             if(message==WM_LBUTTONDOWN && hud_mode(window) && hud_plan(window,area).helm.contains(mouse_x,mouse_y)){
                 toggle_law(window);return 0; // the helm plate is a HUD button, not a stylus tap
             }
@@ -743,7 +807,35 @@ static LRESULT CALLBACK window_proc(HWND handle,UINT message,WPARAM key,LPARAM v
             if(key==VK_ESCAPE)window->quit_hold.release();
             if(key_button(window,key))record_key(window,key,false);
             break;
+        case WM_DPICHANGED:{
+            // Moved to a monitor with another scaling (or the scaling changed):
+            // the picture keeps the same size relative to the screen, and an
+            // exact 16:9 (or stacked) picture stays exact.
+            const int old_dpi=window->dpi,new_dpi=static_cast<int>(HIWORD(key));
+            if(new_dpi>0)window->dpi=new_dpi;
+            if(window->fullscreen){InvalidateRect(handle,nullptr,FALSE);return 0;} // keeps covering its monitor
+            const RECT* suggested=reinterpret_cast<const RECT*>(value);
+            RECT client{};GetClientRect(handle,&client);
+            int w=client.right,h=client.bottom;
+            viewer_place::scale_client(client.right,client.bottom,old_dpi,window->dpi,client_shape(window,old_dpi),
+                                       client_shape(window,window->dpi),w,h);
+            window->placing=true;
+            if(suggested)SetWindowPos(handle,nullptr,suggested->left,suggested->top,suggested->right-suggested->left,
+                                      suggested->bottom-suggested->top,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+            if(!IsZoomed(handle) && !IsIconic(handle))fit_client(handle,w,h);
+            window->placing=false;record_normal(window,false);
+            GetClientRect(handle,&client);
+            std::fprintf(stderr,"DEV_WINDOW_LAYOUT dpi_changed=%d from=%d client=%ldx%ld\n",window->dpi,old_dpi,client.right,client.bottom);
+            InvalidateRect(handle,nullptr,FALSE);return 0;
+        }
+        case WM_WINDOWPOSCHANGED:
+            record_normal(window,false);
+            break; // DefWindowProc still sends WM_SIZE / WM_MOVE
         case WM_SIZE:
+            if(!window->fullscreen && !window->placing){
+                if(key==SIZE_MAXIMIZED)window->maximized=true;
+                else if(key==SIZE_RESTORED)window->maximized=false;
+            }
             if(key==SIZE_MINIMIZED){
                 window->touch.cancel();
                 if(GetCapture()==handle)ReleaseCapture();
@@ -797,6 +889,102 @@ static void fit_client(HWND handle,int width,int height){
     GetClientRect(handle,&client);
     std::fprintf(stderr,"DEV_WINDOW_MENU client=%ldx%ld wanted=%dx%d\n",client.right,client.bottom,width,height);
 }
+// window.ini: IVALICE_DEV_WINDOW_STATE if set ("off" = do not remember),
+// else beside the controls file (the launcher's user folder), else none.
+static viewer_controls::PathString placement_path(const viewer_controls::PathString& controls){
+    wchar_t* value=nullptr;size_t length=0;
+    if(_wdupenv_s(&value,&length,L"IVALICE_DEV_WINDOW_STATE")==0 && value && value[0]){
+        const std::wstring chosen=value;std::free(value);
+        if(_wcsicmp(chosen.c_str(),L"off")==0 || _wcsicmp(chosen.c_str(),L"none")==0 || chosen==L"0")return {};
+        return chosen;
+    }
+    std::free(value);
+    if(controls.empty())return {};
+    return (std::filesystem::path(controls).parent_path()/L"window.ini").native();
+}
+struct Placement {
+    viewer_place::Box outer;      // whole window, desktop coordinates
+    int w=0,h=0,dpi=96;           // picture (client) size at that monitor's DPI
+    bool maximized=false;
+    const char* source="default";
+};
+struct MonitorArea {viewer_place::Box work;int dpi=96;};
+static viewer_place::Box box_of(const RECT& r){return {r.left,r.top,r.right-r.left,r.bottom-r.top};}
+static BOOL CALLBACK add_monitor(HMONITOR monitor,HDC,LPRECT,LPARAM list){
+    MONITORINFO info{};info.cbSize=sizeof(MONITORINFO);
+    if(GetMonitorInfoW(monitor,&info))
+        reinterpret_cast<std::vector<MonitorArea>*>(list)->push_back({box_of(info.rcWork),viewer_dpi::for_monitor(monitor)});
+    return TRUE;
+}
+// Frame, caption and menu bar around a w x h picture at `dpi`.
+static viewer_place::Box frame_box(int w,int h,int dpi){
+    const RECT f=viewer_dpi::frame_for(RECT{0,0,w,h},WS_OVERLAPPEDWINDOW,true,dpi);
+    return {f.left,f.top,f.right-f.left,f.bottom-f.top};
+}
+// The remembered place if it is still on a connected monitor, else the
+// largest picture of the layout's shape whose window fits about 85% of the
+// work area of the monitor under the mouse, centred there.
+static Placement choose_placement(const DevWindow* window){
+    Placement p;
+    std::string text;
+    if(!window->place_path.empty() && viewer_controls::read_file(window->place_path,text)){
+        const viewer_place::Saved saved=viewer_place::read(text,place_section(window));
+        if(saved.ok){
+            std::vector<MonitorArea> monitors;
+            EnumDisplayMonitors(nullptr,nullptr,add_monitor,reinterpret_cast<LPARAM>(&monitors));
+            std::vector<viewer_place::Box> works;for(const MonitorArea& m:monitors)works.push_back(m.work);
+            const viewer_place::Box was=frame_box(saved.w,saved.h,saved.dpi);
+            const int index=viewer_place::pick_work({saved.x,saved.y,was.w,was.h},works);
+            if(index>=0){
+                const MonitorArea& m=monitors[static_cast<size_t>(index)];
+                int w=saved.w,h=saved.h;
+                viewer_place::scale_client(saved.w,saved.h,saved.dpi,m.dpi,client_shape(window,saved.dpi),client_shape(window,m.dpi),w,h);
+                viewer_place::Box outer=frame_box(w,h,m.dpi);
+                if(outer.w>m.work.w || outer.h>m.work.h){ // scaling changed and it no longer fits
+                    const viewer_place::Box nc=frame_box(0,0,m.dpi);
+                    viewer_place::largest_client(m.work.w,m.work.h,nc.w,nc.h,client_shape(window,m.dpi),100,w,h);
+                    outer=frame_box(w,h,m.dpi);
+                }
+                p.outer=viewer_place::keep_inside({saved.x,saved.y,outer.w,outer.h},m.work);
+                p.w=w;p.h=h;p.dpi=m.dpi;p.maximized=saved.maximized;p.source="saved";
+                return p;
+            }
+            p.source="default-saved-offscreen";
+        }
+    }
+    POINT cursor{};GetCursorPos(&cursor);
+    HMONITOR monitor=MonitorFromPoint(cursor,MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO info{};info.cbSize=sizeof(MONITORINFO);
+    viewer_place::Box work{0,0,1280,720};
+    if(GetMonitorInfoW(monitor,&info))work=box_of(info.rcWork);
+    else{RECT area{};if(SystemParametersInfoW(SPI_GETWORKAREA,0,&area,0))work=box_of(area);}
+    p.dpi=viewer_dpi::for_monitor(monitor);
+    const viewer_place::Box nc=frame_box(0,0,p.dpi);
+    viewer_place::largest_client(work.w,work.h,nc.w,nc.h,client_shape(window,p.dpi),85,p.w,p.h);
+    p.outer=viewer_place::centred(work,p.w+nc.w,p.h+nc.h);
+    return p;
+}
+// Writes the last normal place to window.ini (temporary file + rename).
+static void save_placement(const DevWindow* window){
+    if(window->place_path.empty() || !window->have_normal)return;
+    viewer_place::Saved saved;saved.ok=true;
+    saved.x=window->normal_outer.left;saved.y=window->normal_outer.top;
+    saved.w=window->normal_w;saved.h=window->normal_h;saved.dpi=window->normal_dpi;saved.maximized=window->maximized;
+    std::string text;viewer_controls::read_file(window->place_path,text);
+    text=viewer_place::write(text,place_section(window),saved);
+    std::error_code code;
+    const std::filesystem::path target(window->place_path);
+    std::filesystem::path temp(window->place_path);temp+=".tmp";
+    bool ok=false;
+    {
+        std::ofstream out(temp,std::ios::binary|std::ios::trunc);
+        ok=out.good() && out.write(text.data(),static_cast<std::streamsize>(text.size())).good() && out.flush().good();
+    }
+    if(ok){std::filesystem::rename(temp,target,code);ok=!code;}
+    if(!ok){std::error_code ignore;std::filesystem::remove(temp,ignore);}
+    std::fprintf(stderr,"DEV_WINDOW_PLACE %s section=%s at=%d,%d client=%dx%d dpi=%d maximized=%d\n",ok?"saved":"not-saved",
+                 place_section(window),saved.x,saved.y,saved.w,saved.h,saved.dpi,saved.maximized?1:0);
+}
 DevWindow* dev_window_create(DevWindowReadAudio read_audio){
     HINSTANCE instance=GetModuleHandleW(nullptr);
     WNDCLASSW type{};type.lpfnWndProc=window_proc;type.hInstance=instance;
@@ -815,34 +1003,47 @@ DevWindow* dev_window_create(DevWindowReadAudio read_audio){
     }
     {size_t length=0;char value[2]{};
      window->shop_panel=!getenv_s(&length,value,sizeof(value),"IVALICE_DEV_SHOP_PANEL") && length==2 && value[0]=='1';}
-    RECT work{};SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
-    int height=std::max(440,std::min(812,static_cast<int>(work.bottom-work.top)-100));
-    int width=(height-44)*256/384;
+    // Real screen pixels from here on: no bitmap stretching at 125%/150%
+    // Windows scaling (dev_window_dpi_win32.hpp). Must precede the window.
+    const char* awareness=viewer_dpi::make_aware();
     if(single_screen(window)){
         size_t wide_size=0;const bool wide=!getenv_s(&wide_size,nullptr,0,"IVALICE_DEV_WIDE") && wide_size>1;
         window->wide_mode=wide && window->layout.hud;
         window->hud.clan_side=window->wide_mode; // widescreen menus: the Clan Menu's clan page beside the play view
-        if(wide && window->layout.hud)viewer_layout::initial_size_wide(work.right-work.left,work.bottom-work.top,width,height);
-        else viewer_layout::initial_size(work.right-work.left,work.bottom-work.top,width,height);
         window->hint_until=std::chrono::steady_clock::now()+std::chrono::seconds(8);
-        std::fprintf(stderr,"DEV_WINDOW_LAYOUT mode=single arrange=%s info=%d client=%dx%d\n",
-                     viewer_layout::name(window->layout.arrange),window->layout.info?1:0,width,height);
     }
-    RECT frame{0,0,width,height};
+    window->place_path=placement_path(window->controls_path);
+    const Placement place=choose_placement(window);
+    window->dpi=place.dpi;
     // The menu bar adds to the window, never takes from the picture: the client
-    // (game) area keeps exactly the size chosen above (16:9 stays exact).
+    // (game) area keeps exactly the size chosen (16:9 stays exact).
     window->menu=build_menu();
-    AdjustWindowRect(&frame,WS_OVERLAPPEDWINDOW,window->menu?TRUE:FALSE);
     window->handle=CreateWindowExW(0,type.lpszClassName,L"Project Ivalice - Native development",
-        WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,frame.right-frame.left,frame.bottom-frame.top,
+        WS_OVERLAPPEDWINDOW,place.outer.x,place.outer.y,place.outer.w,place.outer.h,
         nullptr,window->menu,instance,window);
     if(!window->handle){if(window->menu)DestroyMenu(window->menu);delete window;return nullptr;}
+    int width=place.w,height=place.h;
+    const int landed=viewer_dpi::for_window(window->handle);
+    if(landed!=window->dpi){ // a monitor other than planned (unusual): keep the proportions
+        viewer_place::scale_client(width,height,window->dpi,landed,client_shape(window,window->dpi),client_shape(window,landed),width,height);
+        window->dpi=landed;
+    }
     fit_client(window->handle,width,height);
+    record_normal(window,true);
+    {
+        RECT client{};GetClientRect(window->handle,&client);
+        std::fprintf(stderr,"DEV_WINDOW_DPI awareness=%s dpi=%d place=%s at=%d,%d maximized=%d file=%s\n",awareness,window->dpi,place.source,
+                     place.outer.x,place.outer.y,place.maximized?1:0,window->place_path.empty()?"none":"window.ini");
+        if(single_screen(window))
+            std::fprintf(stderr,"DEV_WINDOW_LAYOUT mode=single arrange=%s info=%d client=%ldx%ld dpi=%d\n",
+                         viewer_layout::name(window->layout.arrange),window->layout.info?1:0,client.right,client.bottom,window->dpi);
+        else std::fprintf(stderr,"DEV_WINDOW_LAYOUT mode=stacked client=%ldx%ld dpi=%d\n",client.right,client.bottom,window->dpi);
+    }
     char sound[2]{};size_t length=0;
     if(!getenv_s(&length,nullptr,0,"IVALICE_DEV_WINDOW_AUDIO") && length==2 &&
        !getenv_s(&length,sound,sizeof(sound),"IVALICE_DEV_WINDOW_AUDIO") && sound[0]=='1')window->audio.enable(read_audio);
     window->pads.open();
-    ShowWindow(window->handle,SW_SHOW);UpdateWindow(window->handle);SetForegroundWindow(window->handle);
+    ShowWindow(window->handle,place.maximized?SW_MAXIMIZE:SW_SHOW);UpdateWindow(window->handle);SetForegroundWindow(window->handle);
     return window;
 }
 DevTouch dev_window_touch(const DevWindow* window){return window?window->touch.sample(window->frames):DevTouch{};}
@@ -881,8 +1082,8 @@ int dev_window_present_wide(DevWindow* window,const uint32_t* upper,const uint32
     if(!window || !upper || !lower)return 0;uint64_t measured=dev_perf_clock();pump(window);check_quit_hold(window);if(window->closing){dev_perf_add(DEV_PERF_WINDOW,measured);return 0;}
     std::memcpy(window->pixels.data(),upper,256u*192u*sizeof(uint32_t));
     std::memcpy(window->pixels.data()+256u*192u,lower,256u*192u*sizeof(uint32_t));
-    if(window->wide_mode && !window->title_crest.frame.empty()){ // title crest on/off, one line per change (diagnostic)
-        const int shown=window->title_crest.matches(lower)?window->title_crest.fade:0;
+    if(window->wide_mode && window->title_crest.loaded()){ // title crest on/off, one line per change (diagnostic)
+        const int shown=window->title_crest.present(upper,lower)?window->title_crest.fade:0;
         if((shown>0)!=(window->crest_logged>0))std::fprintf(stderr,"DEV_TITLE_CREST shown=%d fade=%d frame=%llu\n",shown>0?1:0,shown,static_cast<unsigned long long>(frame));
         window->crest_logged=shown;
     }
@@ -927,5 +1128,6 @@ void dev_window_destroy(DevWindow* window){
     if(!window)return;
     std::fprintf(stderr,"DEV_WINDOW_PACING close frames=%llu dropped_debt=%llu wait=%s\n",
                  static_cast<unsigned long long>(window->frames),static_cast<unsigned long long>(window->pacing.rebases),window->wait.name());
+    save_placement(window);
     if(IsWindow(window->handle))DestroyWindow(window->handle);release_backing(window);delete window;
 }

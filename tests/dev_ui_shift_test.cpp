@@ -84,6 +84,16 @@ int main(){
         for(size_t i=0;i<all.size();++i)CHECK(r.dx[i]==43 && !r.bar[i]);
         CHECK(!dev_ui::bar_core({36,18,254,81}) && dev_ui::bar_core({6,12,248,17}) && dev_ui::bar_core({44,64,282,127}) && dev_ui::bar_core({-43,88,298,95}));
     }
+    // Pub quest notice (966-73 dump, frame 16900): the "Available" tab at the top-left
+    // edge with the full-width header bar running through it, the quest title below.
+    // The tab stays with the bar, so the title (not at an edge) stays too: one page.
+    {
+        const std::vector<Card> notice={{7,7,247,12},{0,0,87,14},{136,3,175,18},{18,15,33,30},{23,15,38,30},{57,15,72,30},
+                                        {12,35,27,50},{87,74,167,117}};
+        run({notice},all,r);
+        for(size_t i=0;i<all.size();++i)CHECK(r.dx[i]==0);
+        CHECK(r.bar[1]);
+    }
     // Area map frame (961-82 dump, frame 6299; middle coordinates).
     {
         using dev_ui::FramePiece;using dev_ui::frame_piece;
@@ -94,6 +104,13 @@ int main(){
         CHECK(frame_piece({249,6,254,185})==FramePiece::right); // right border
         CHECK(frame_piece({249,0,254,5})==FramePiece::right);   // top-right corner
         CHECK(frame_piece({52,18,201,117})==FramePiece::none);  // map parchment
+        // Parchment fill (Nazan Mines 966-71 frame 4400, extra 43): poly 0..308 x 0..192, 2 texels wide.
+        CHECK(dev_ui::menu_fill({-43,0,264,191},2,43));
+        CHECK(dev_ui::menu_fill({-20,0,298,191},2,43));          // mirrored: short on the left
+        CHECK(!dev_ui::menu_fill({-43,0,298,191},2,43));         // already reaches both edges
+        CHECK(!dev_ui::menu_fill({-43,0,224,191},134,43));       // the map drawing (134 texels over 268 px)
+        CHECK(!dev_ui::menu_fill({-43,0,264,111},2,43));         // not full height
+        CHECK(!dev_ui::menu_fill({10,0,264,191},2,43));          // does not cover the old left edge
         CHECK(dev_ui::frame_border({0,47,5,185},false) && dev_ui::frame_border({249,6,254,185},true));
         CHECK(!dev_ui::frame_border({0,0,43,46},false));
         // Shared corner vertex x=87 (wide): the corner block's right edge and the bar's left end agree.

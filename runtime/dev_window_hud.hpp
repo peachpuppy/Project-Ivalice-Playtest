@@ -43,7 +43,7 @@ using viewer_layout::Rect;
 using viewer_layout::screen_w;
 using viewer_layout::screen_h;
 
-enum class Page : uint8_t {other,battle,info,clan};
+enum class Page : uint8_t {other,battle,info,clan,bazaar};
 
 // Host pixels are 0x00RRGGBB. A small tolerance absorbs colour expansion
 // differences between capture paths; fades fall outside it (page "other").
@@ -82,6 +82,23 @@ inline bool clan_menu(const uint32_t* upper,const uint32_t* lower){
            close_to(at(lower,124,0),0xe7ae5d) && close_to(at(lower,208,0),0x9e6d34) &&
            close_to(at(lower,145,20),0xd7964d) && close_to(at(lower,187,21),0xc7863c) &&
            close_to(at(lower,254,36),0x6d3c14);
+}
+// Widescreen shops (v0.3, 2026-11-29): the Bazaar's recipe page. While trading
+// loot, the lower screen is the trade list over the shop room and the upper
+// screen shows the materials each recipe needs (three material rows with grades
+// A-E over a teal background, a wheel at the lower left, a red band). The teal
+// background, the wheel's dark rim and the red band hold the same colour on
+// the five recipe frames of the Bazaar route (413/run-36, both list and
+// item-selection states) and differ on 850 other upper screens (battle, item
+// and unit pages, clan page, book, area/world maps, shop). The rows' own
+// materials and grades are never probed.
+inline bool bazaar_page(const uint32_t* upper){
+    return upper &&
+           close_to(at(upper,17,0),0x08718a) && close_to(at(upper,251,0),0x08828a) &&
+           close_to(at(upper,0,13),0x08828a) && close_to(at(upper,150,19),0x08718a) &&
+           close_to(at(upper,255,26),0x08828a) && close_to(at(upper,19,110),0x089a8a) &&
+           close_to(at(upper,173,110),0x08828a) && close_to(at(upper,60,185),0x281828) &&
+           close_to(at(upper,120,190),0xb24941) && close_to(at(upper,250,185),0xb24941);
 }
 // Formation: the lower screen's wide "2/6 Unit(s)" badge (left edge; `stride`
 // = row width, so the widened frame can be searched where the badge moved).
@@ -268,13 +285,16 @@ struct Tracker {
     std::array<Rect,4> chips{}; // weakness fields with icons (source rects), w==0 if none
     uint64_t version=0;   // increments when the queue snapshot changes
     Queue queue;
-    bool clan_side=false; // widescreen: the Clan Menu brings the clan page beside the play view
+    bool clan_side=false; // widescreen: the Clan Menu (and the Bazaar) bring their upper page beside the play view
     static constexpr unsigned hold_frames=12,slide_frames=6,law_frames=240;
     // `left`: the widened lower screen when the runtime moved HUD pieces (the
     // formation badge is then at its left edge), `left_stride` its width.
     void update(const uint32_t* upper,const uint32_t* lower=nullptr,const uint32_t* left=nullptr,int left_stride=screen_w){
         Page seen=classify(upper);
-        if(seen==Page::other && clan_side && clan_menu(upper,lower))seen=Page::clan;
+        if(seen==Page::other && clan_side){
+            if(clan_menu(upper,lower))seen=Page::clan;
+            else if(bazaar_page(upper))seen=Page::bazaar;
+        }
         if(seen!=Page::other){
             if(seen==Page::battle && page!=Page::battle)law_auto=law_frames; // battle (or formation) begins
             page=seen;hold=hold_frames;
@@ -293,7 +313,7 @@ struct Tracker {
         else if(hold>0)--hold;
         else {page=Page::other;deploy=false;inspect=false;preview=false;chips={};queue=Queue{};++version;}
         if(law_auto>0)--law_auto;
-        if(page==Page::info || page==Page::clan){if(slide<slide_frames)++slide;}
+        if(page==Page::info || page==Page::clan || page==Page::bazaar){if(slide<slide_frames)++slide;}
         else slide=0;
     }
 };
@@ -513,6 +533,7 @@ inline const wchar_t* context_hint(const Tracker& t){
                                      :L"Turn order:\nunder the height.\n\nJ / L3 / helm:\nobjective and law\nI / R3: top screen";
     case Page::info:return L"Details on the right.\nBack closes them.";
     case Page::clan:return L"Clan details on the right.\nBack closes the menu.";
+    case Page::bazaar:return L"Materials needed on the right.";
     default:return L"I / R3:\nshow the top screen";
     }
 }

@@ -25,6 +25,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tester_recipe as R  # noqa: E402
 from build_from_rom import restrict_dispatch, low_priority  # noqa: E402
+import split_cpu0_body as S  # noqa: E402
 
 BANK_CONFIG = re.compile(r'^(?:cpu([01])|((?:copy|wram)_cpu[01]_\d+))\.toml$')
 
@@ -132,6 +133,13 @@ def record_translation(translator, data, bank, work):
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def split_section(body, count):
+    """Recipe entry for tools/split_cpu0_body.py: part count and each part's sha256 (no game bytes)."""
+    parts = S.split(body.read_bytes(), count)
+    return {'bank': S.BANK, 'parts': count,
+            'files': {name: {'sha256': R.sha256(part)} for name, part in zip(S.part_names(count), parts)}}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ('--pre', '--package', '--rom', '--ndsrecomp', '--private-root', '--home', '--out'):
@@ -139,6 +147,8 @@ def main(argv=None):
     ap.add_argument('--stitch-counts', action='append', required=True)
     ap.add_argument('--stitch-option', action='append', default=[])
     ap.add_argument('--jobs', type=int, default=4)
+    ap.add_argument('--cpu0-parts', type=int, default=0,
+                    help='record that build_from_rom.py splits authored_cpu0.c into this many parts (0 = no split)')
     a = ap.parse_args(argv)
     pre, final = a.pre.resolve(), a.package.resolve()
     header = R.verify_rom(a.rom)
@@ -160,8 +170,8 @@ def main(argv=None):
             files[name] = {'kind': 'translate', 'bank': bank['bank'], 'sha256': R.sha256(data[name])}
     stitched = {}
     for p in sorted(final.iterdir()):
-        if not p.is_file() or R.EXCLUDED.match(p.name):
-            continue
+        if not p.is_file() or R.EXCLUDED.match(p.name) or S.PART.fullmatch(p.name):
+            continue  # split parts are made after stitching and recorded under 'split'
         blob = p.read_bytes()
         if p.name in data and data[p.name] == blob:
             continue
@@ -186,6 +196,8 @@ def main(argv=None):
                 'stitch': {'counts': a.stitch_counts, 'options': a.stitch_option},
                 'files': dict(sorted(files.items())), 'banks': sorted(banks, key=lambda b: b['bank']),
                 'stitched': stitched}
+    if a.cpu0_parts:
+        manifest['split'] = split_section(final / S.BODY, a.cpu0_parts)
     text = json.dumps(manifest, indent=1, sort_keys=False).encode('utf-8') + b'\n'
     R.check_publishable('manifest.json', text)
     (out / 'manifest.json').write_bytes(text)

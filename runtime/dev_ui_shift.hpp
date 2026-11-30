@@ -79,6 +79,12 @@ inline void plan(const Card* cards,int n,int extra,Result& r){
                 const bool inside=c.x0>=o.x0 && c.x1<=o.x1,cap=c.x0<=3 || c.x1>=252;
                 if(inside || cap){r.bar[static_cast<size_t>(k)]=true;break;}
             }
+            // v0.3: a tab the bar runs through (Pub quest notice, 966-73 dump frame 16900:
+            // "Available" tab 0..87 x 0..14 over the header 7..247 x 7..12) belongs to the
+            // bar's page; moved alone it split the notice. Overlap >= 40 px across and
+            // shared rows; Back over the Attack header's end overlaps 26 px and still moves.
+            const int ox=std::min(c.x1,o.x1)-std::max(c.x0,o.x0)+1;
+            if(c.y0<=o.y1 && o.y0<=c.y1 && ox>=40){r.bar[static_cast<size_t>(k)]=true;break;}
         }
     }
     // 2. Everything else: groups of touching cards.
@@ -145,6 +151,18 @@ inline FramePiece frame_piece(const Card& c){
 // The frame is present when both 6 px side borders (>= 100 rows) are there.
 inline bool frame_border(const Card& c,bool right){
     return c.x1-c.x0+1==6 && c.y1-c.y0+1>=100 && (right?c.x1==254:c.x0==0);
+}
+// Area-map parchment fill (v0.3 widescreen, Nazan Mines dump 966-71 frame 4400):
+// behind the map drawing the game lays one full-height quad of a flat parchment
+// colour (a 2-3 texel sliver of its texture spread over ~300 px). On maps at the
+// world map's east or west edge the drawing stops at the old edge and that fill
+// ends a few pixels into one strip, so the 16:9 view showed black past it and
+// the width gate kept the map 4:3. Such a fill may be extended to the 16:9 edges:
+// it is one colour, nothing is stretched or cropped. `texels` = horizontal
+// texture span in texels. A drawing (about one texel per 2 px) never matches.
+inline bool menu_fill(const Card& c,int texels,int extra){
+    const int w=c.x1-c.x0+1;
+    return c.y0<=0 && c.y1>=191 && c.x0<=0 && c.x1>=255 && (c.x0>-extra || c.x1<255+extra) && texels*16<=w;
 }
 // New x for a frame vertex at old x (vertex units: exclusive right edge).
 inline int frame_vertex_x(FramePiece k,int x,int left_end,int right_end,int extra){

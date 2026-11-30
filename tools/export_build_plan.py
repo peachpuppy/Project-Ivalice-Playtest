@@ -1,6 +1,7 @@
 """Developer tool: turn a working clang/MinGW CMake+Ninja build of the game into a portable build plan.
 
-usage: export_build_plan.py --build B --repo R --package P --upstream U --toolchain T --out PLAN.json
+usage: export_build_plan.py --build B --repo R --package P --upstream U --toolchain T --out PLAN.json [--cpu0-parts N]
+       export_build_plan.py --from-plan OLD.json --cpu0-parts N --out PLAN.json   (rewrite an existing plan)
 
 The plan is what tools/build_game_portable.py replays on a player's PC without CMake, Ninja or
 Visual Studio. It holds only file names, compiler flags and placeholders ({repo}, {package},
@@ -15,6 +16,8 @@ import re
 import shlex
 import subprocess
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 TARGET = 'ivalice_dev_boot.exe'
 STAGE = [  # configure-time staging done by cmake/DevBoot.cmake (execute_process)
@@ -63,12 +66,65 @@ def split_win(cmd):
     return shlex.split(cmd.replace('\\', '/'), posix=True)
 
 
+BODY_SRC = '{package}/authored_cpu0.c'
+
+
+def split_cpu0_jobs(plan, count):
+    """Compile the ARM9 body as `count` parts (tools/split_cpu0_body.py) instead of one 172 MB file.
+
+    Each part gets the body's exact compiler flags; only the source and object names change.
+    The link takes the part objects, in part order, where the body object was."""
+    import split_cpu0_body as S
+    hits = [i for i, job in enumerate(plan['compile']) if job['src'] == BODY_SRC]
+    if len(hits) != 1:
+        raise SystemExit('expected exactly one compile step for ' + BODY_SRC)
+    job = plan['compile'][hits[0]]
+    old_out = job['out']
+    if (not old_out.endswith('/authored_cpu0.c.obj') or job['argv'].count(old_out) != 1
+            or job['argv'].count(BODY_SRC) != 1):
+        raise SystemExit('unexpected compile step for ' + BODY_SRC)
+    parts = []
+    for name in S.part_names(count):
+        src, out = '{package}/' + name, old_out[:-len('authored_cpu0.c.obj')] + name + '.obj'
+        parts.append({'src': src, 'out': out,
+                      'argv': [out if x == old_out else src if x == BODY_SRC else x for x in job['argv']]})
+    plan['compile'][hits[0]:hits[0] + 1] = parts
+    outs = [x['out'] for x in parts]
+
+    def swap(items):
+        n = items.count(old_out)
+        if n:
+            i = items.index(old_out)
+            items[i:i + 1] = outs
+        return n
+    used = swap(plan['link']['rsp']) + sum(swap(lib['members']) for lib in plan['archive'])
+    if used != 1:
+        raise SystemExit('body object must be linked exactly once (found %d)' % used)
+    return plan
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    for k in ('build', 'repo', 'package', 'upstream', 'toolchain', 'out'):
-        ap.add_argument('--' + k, type=Path, required=True)
+    for k in ('build', 'repo', 'package', 'upstream', 'toolchain'):
+        ap.add_argument('--' + k, type=Path)
+    ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--ninja', default='ninja')
+    ap.add_argument('--cpu0-parts', type=int, default=0,
+                    help='compile authored_cpu0.c as this many parts (tools/split_cpu0_body.py); 0 = one file')
+    ap.add_argument('--from-plan', type=Path,
+                    help='rewrite this existing plan (only --cpu0-parts applies) instead of reading a ninja build')
     a = ap.parse_args()
+    if a.from_plan:
+        plan = json.loads(a.from_plan.read_text(encoding='utf-8'))
+        if plan.get('format') != 1:
+            raise SystemExit('unsupported build plan format')
+        if a.cpu0_parts:
+            split_cpu0_jobs(plan, a.cpu0_parts)
+        write_plan(plan, a.out)
+        return
+    missing = [k for k in ('build', 'repo', 'package', 'upstream', 'toolchain') if getattr(a, k) is None]
+    if missing:
+        raise SystemExit('reading a ninja build needs --' + ', --'.join(missing))
     build = a.build.resolve()
     mp = Mapper({'build': build, 'repo': a.repo, 'package': a.package, 'upstream': a.upstream,
                  'toolchain': a.toolchain})
@@ -137,14 +193,20 @@ def main():
         'archive': archives,
         'link': {'argv': link, 'rsp': rsp},
     }
+    if a.cpu0_parts:
+        split_cpu0_jobs(plan, a.cpu0_parts)
+    write_plan(plan, a.out)
+
+
+def write_plan(plan, out):
     blob = json.dumps(plan, indent=1, sort_keys=False)
     # any absolute path (drive letter, user or home folder) means a root was not mapped
     hit = re.search(r'[A-Za-z]:/|/Users/|/home/', blob)
     if hit:
         raise SystemExit('plan still contains a local path near: ' + blob[max(0, hit.start() - 80):hit.start() + 80])
-    with open(a.out, 'w', encoding='utf-8', newline='\n') as f:
+    with open(out, 'w', encoding='utf-8', newline='\n') as f:
         f.write(blob + '\n')
-    print('compile steps', len(compiles), 'archives', len(archives), 'link inputs', len(rsp))
+    print('compile steps', len(plan['compile']), 'archives', len(plan['archive']), 'link inputs', len(plan['link']['rsp']))
 
 
 if __name__ == '__main__':

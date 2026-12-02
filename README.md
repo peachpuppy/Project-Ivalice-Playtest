@@ -13,6 +13,12 @@ progress: for a polished playthrough from start to finish, play the original two
 It's playable from New Game well into the story, and I'm looking for playtesters to find what
 breaks.
 
+**New in v0.4.0:** quick save states (F5/F8), no session time limit, saves that survive a crash,
+saves you can move to and from melonDS/DeSmuME, and a much more complete widescreen mode
+(Judge card, Unit Info for your party and enemies, shops with item icons, System menu, Auction
+House, Change Jobs, Fitting Room, Clan Info, Item List, and a battle view that stays put while
+menus open). Full list: [v0.4.0 release notes](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.0).
+
 ## Download and play (Windows 10/11, 64-bit)
 
 **Required game version:** You need your own legally obtained North American (USA) DS
@@ -31,9 +37,11 @@ checksum and rejects other dumps. We don’t supply ROMs or game files.
 3. Double-click **`Project Ivalice (Standard).exe`** (the original two screens, most polished) or
    `Project Ivalice (Widescreen).exe` (16:9, work in progress). Setup creates both on your PC.
 
-In the game window: hold **Esc** for about 1.5 seconds to quit, **F11** for full screen, and
-**Settings > Controls** to change keyboard or gamepad buttons. Your saves are kept in
-`%LOCALAPPDATA%\ProjectIvalice`. More details are in the ZIP's `README.txt`. Building from
+In the game window: hold **Esc** for about 1.5 seconds to quit, **F11** for full screen,
+**F5 / F8** to save / load a quick state (also in the State menu), and **Settings > Controls** to
+change keyboard or gamepad buttons. Your saves are kept in `%LOCALAPPDATA%\ProjectIvalice`, with
+automatic backups; sessions have no time limit. Quick states are a convenience: always save in the
+game too, because states don't carry over to a new version. More details are in the ZIP's `README.txt`. Building from
 source instead: [PLAYTESTING.md](PLAYTESTING.md).
 
 **Antivirus warnings:** Setup creates new, unsigned programs on your PC. Some antivirus tools
@@ -41,6 +49,19 @@ flag brand-new unsigned programs by mistake, often under a generic name like "Ma
 If yours does, please open an issue with the antivirus name and the file name. Only restore
 the file if you downloaded the ZIP from this page's Releases. The source of everything Setup
 builds is in this repository.
+
+## Known issues (v0.4.0)
+
+- **Widescreen is a work in progress.** Some screens and effects still show their 4:3 origins;
+  please report them (see below).
+- **Widescreen: switching between a window and full screen (F11) changes the size of our
+  redrawn panels** (Judge card, Unit Info, shop and item panels, side columns) relative to the
+  game picture. They should keep the same proportions at every size; this is being fixed.
+- **Widescreen: at the start of a battle (unit deployment), the Judge card covers the first line
+  of the game's "Select units for the battle party." box.** Fixed in the next update.
+- Brief slowdowns are possible during busy enemy turns on slower PCs.
+- Emulator saves were tested with melonDS 1.1 and DeSmuME 0.9.13 only; flashcarts are untested.
+- Windows only for now (see Status).
 
 ## Reporting problems
 
@@ -65,6 +86,10 @@ Project Ivalice is a static recompilation of *Final Fantasy Tactics A2: Grimoire
 compiled into a native x86-64 program. There is no emulator CPU in the play loop. DS hardware
 (2D/3D graphics, sound, timers, cartridge) is modelled by a small runtime, and every speed-up is
 checked against a reference interpreter: same instruction counts, same screens, same save bytes.
+For example, the battle test runs 1,769,923,743 game instructions and must match to the last one.
+That proves the game logic is unchanged; it can't catch an awkward menu, a hitch or a sound
+problem, which is what playtesters and real-window checks are for. Widescreen changes one thing the
+game calculates (how much of the battlefield it draws), so it is checked against its own reference.
 
 **No game data is included and no ROMs will ever be provided.** You build it from your own cartridge.
 **Want to play? See [PLAYTESTING.md](PLAYTESTING.md).**
@@ -73,11 +98,11 @@ checked against a reference interpreter: same instruction counts, same screens, 
 
 | | |
 |---|---|
-| Story | Played from New Game well into the campaign (23 quests, job changes, ability mastery). Credits reached only from imported late-game saves. |
+| Story | Played from New Game well into the campaign in one continuous developer run (23 quests, job changes, ability mastery). The ending and credits were checked only with imported late-game saves. |
 | Windows x86-64 | Main platform; fully playable. |
-| Linux / SteamOS | Builds and runs on one handheld PC by hand; the build script is not yet tested on Linux. |
-| Widescreen 16:9 | Opt-in, work in progress: one screen with redrawn layouts. Some screens still rough. |
-| Speed | Full speed in most scenes; brief slowdowns during busy enemy turns. |
+| Linux / SteamOS | Builds natively by hand on one handheld PC and matches Windows exactly in our tests; no Linux package or player setup yet. |
+| Widescreen 16:9 | Opt-in, work in progress: one screen with redrawn layouts for battles, towns, shops and most menus. Some screens still rough. |
+| Speed | Full speed on a typical laptop (about 60 fps in our busiest battle test); brief slowdowns possible in busy enemy turns on slower PCs. |
 
 ## How it works (short version)
 

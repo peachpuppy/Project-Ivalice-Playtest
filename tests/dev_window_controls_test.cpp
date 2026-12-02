@@ -223,6 +223,26 @@ static void check_rewrite(){
     std::filesystem::remove(path,ignore);
 }
 
+// Save-state keys (F5 / F8 by default, keyboard only): separate from the DS buttons,
+// rebindable, and absent from files that do not change them.
+static void check_states(){
+    const Map m;
+    const auto w=m.win32_actions();
+    unsigned count=0;for(uint8_t v:w)count+=v!=0;
+    CHECK(w[0x74]==1 && w[0x77]==2 && count==2); // VK_F5, VK_F8
+    const auto s=m.sdl_actions();CHECK(s[62]==1 && s[65]==2); // SDL F5, F8
+    CHECK(is_default(m)); // the DS buttons are exactly v0.1
+    const Parsed p=parse("SaveState = F6\nLoadState = none\npad.SaveState = South\n");
+    CHECK(p.errors.size()==1 && p.applied==2 && is_default(p.map));
+    CHECK(p.map.win32_actions()[0x75]==1 && p.map.win32_actions()[0x74]==0 && p.map.keys[ROW_LOAD_STATE].empty());
+    Map c;c.set_key(ROW_SAVE_STATE,find_key("F6"),false);
+    const std::string out=rewrite("A = Z, A\n",c);
+    CHECK(out.find("SaveState = F6\n")!=std::string::npos && out.find("LoadState")==std::string::npos && parse(out).map==c);
+    CHECK(rewrite("A = Z, A\n",Map{}).find("State")==std::string::npos); // defaults add no lines
+    Map d;const uint32_t moved=d.set_key(ROW_LOAD_STATE,find_key("Q"),false);
+    CHECK(moved==(1u<<9) && d.win32_table()['Q']==0 && d.win32_actions()['Q']==2); // Q leaves DS L
+}
+
 int main(int argc,char** argv){
     check_defaults();
     check_remap();
@@ -230,6 +250,7 @@ int main(int argc,char** argv){
     check_quit_hold();
     check_assign();
     check_rewrite();
+    check_states();
     if(argc>1){
         std::ifstream in(argv[1],std::ios::binary);
         CHECK(in.good());

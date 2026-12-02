@@ -28,10 +28,12 @@
  * element (one byte) and 3 abilities (3 slots), so the panel always reserves
  * room for that many and compacts its spacing on small windows. */
 #include <algorithm>
+#include "dev_ui_fade.hpp"
 #include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 #include "dev_window_layout.hpp"
 
 namespace viewer_shop {
@@ -70,6 +72,19 @@ inline Visit merchant_visit(const Ram& r,uint32_t previous_list){
     return {list,mode?Mode::sell:Mode::buy};
 }
 constexpr uint32_t item_table_addr=0x022F8C40u;
+// v0.4 fix: an item's three "job" bytes (0x1B..0x1D) are rows of sysdata member
+// 36 (58 rows x 4 bytes, the learnable-job list), not job IDs: Khukuri's 42 and
+// 47 are Juggler (job 49) and Ranger (job 55), the only jobs whose ability sets
+// hold Molotov Cocktail and Camouflage, as the DS item page shows; read directly
+// they named Assassin and Moogle Knight. The member sits at 0x02307C80 in towns
+// and battles (five dumps). Row r's job ID is its first byte. Checked by the
+// rows that never change (1 Soldier, 6 Paladin, 7 Fighter); otherwise -1 (no name).
+constexpr uint32_t learnable_jobs_addr=0x02307C80u;constexpr int learnable_jobs_count=58;
+inline int learnable_job(const Ram& r,int row){
+    if(!r.ok(learnable_jobs_addr,learnable_jobs_count*4) || r.u8(learnable_jobs_addr+4)!=1 || r.u8(learnable_jobs_addr+24)!=6 ||
+       r.u8(learnable_jobs_addr+28)!=7 || row<=0 || row>=learnable_jobs_count)return -1;
+    return r.u8(learnable_jobs_addr+4u*static_cast<uint32_t>(row));
+}
 constexpr int item_rows=412,item_size=40,equipment_last=411;
 // The game's message groups: u16 count, count x {u32 length,u32 offset,u16 flags}, strings.
 constexpr int item_name_count=635,ability_name_count=891,job_name_count=249;
@@ -164,13 +179,22 @@ constexpr int max_abilities=3,name_cap=32;
 struct Item {
     bool ok=false;
     int id=0,category=0,element=0;
+    int effect=0;                    // equipment effect line (record +0x12, 1..83; 0 = none)
     std::array<int,stat_count> stat{};
     int ability_count=0;
     std::array<int,max_abilities> job{},ability{};
     char name[name_cap]{};
     std::array<std::array<char,name_cap>,max_abilities> ability_name{},job_name{};
+    bool plain=false;                // not equipment (Items tab): name and icon only
 };
+// Weapons are item categories below the shields' 0x1A (Knife 1 ... ; Shield 0x1A, then helms,
+// hats, armour, clothes and accessories; item table dumps 2026-11-30).
+constexpr int category_shield=0x1A;
+inline bool is_weapon(const Item& it){return it.ok && it.category>=1 && it.category<category_shield;}
+constexpr int equipment_effect_count=83; // the game's effect lines (message group 18, entries 117..199)
 // Record fields only (no names).
+// A list entry that is not equipment (Items tab): name and icon only, no stats or abilities.
+inline Item plain_item(int id){Item it;it.ok=id>0;it.id=id;it.plain=true;return it;}
 inline Item read_item(const Ram& r,int id){
     Item it;
     if(id<1 || id>equipment_last)return it;
@@ -179,9 +203,10 @@ inline Item read_item(const Ram& r,int id){
     it.id=id;it.category=r.u16(a);
     if(it.category<1 || it.category>0x23)return it;
     const int e=r.u8(a+4);it.element=e<=8?e:0;
+    {const int fx=r.u8(a+0x12);it.effect=fx>=1 && fx<=equipment_effect_count?fx:0;}
     for(int s=0;s<stat_count;++s)it.stat[s]=r.u8(a+stat_offset[s]);
     for(int k=0;k<max_abilities;++k){
-        const int ab=r.u16(a + 0x1E + 2u*k),jb=r.u8(a+0x1B+k);
+        const int ab=r.u16(a + 0x1E + 2u*k),jb=learnable_job(r,r.u8(a+0x1B+k));
         if(ab>0 && ab<ability_name_count){it.ability[it.ability_count]=ab;it.job[it.ability_count]=jb;++it.ability_count;}
     }
     it.ok=true;
@@ -209,10 +234,36 @@ inline bool item_info(const uint32_t* lower){
     return lower && close_to(px(lower,128,24),0x34beff) && close_to(px(lower,240,24),0x34beff) &&
            close_to(px(lower,150,36),0x3c6dd7) && close_to(px(lower,200,36),0x3c6dd7);
 }
+// v0.4 (owner): the Unit Info menu's Item List ((X) Item List on the roster): the game's blue item list
+// on the lower screen. Its header row (ITEM / EQUIPPED / HELD) and list body are blue here, orange in
+// the shop and the fitting room; the frame's corner tabs are shared with them (Wood Village, 966-59,
+// three hovered items; differ on the roster, the fitting room and the shop lists). Every tab
+// (Edged Weapons ... Items; 966-80): the black outlines of the two tab arrows, not the tab title
+// (the Items tab's short title moved the old (44,12) probe off its letter).
+inline bool item_list(const uint32_t* lower){
+    return lower && close_to(px(lower,70,39),0x3865ba) && close_to(px(lower,200,39),0x3865ba) &&
+           close_to(px(lower,64,110),0x203886) && close_to(px(lower,250,12),0xe7a634) &&
+           close_to(px(lower,8,12),0x000000) && close_to(px(lower,246,12),0x000000);
+}
+// The same Item List dimmed under the game's own box: the first-visit hint ("Press (Y) to sort
+// items by type.") and the sort question ("Sorting will change the order ... Proceed?"). Dimmed
+// list body and corner tab, the box's teal, the dimmed description box (966-80, every frame of
+// both boxes; none of 3432 other captured lower screens).
+inline bool item_list_dimmed(const uint32_t* lower){
+    return lower && close_to(px(lower,64,110),0x0c183c) && close_to(px(lower,250,12),0x694d18) &&
+           close_to(px(lower,200,36),0x247d86) && close_to(px(lower,196,150),0x142830) && close_to(px(lower,250,150),0x142830);
+}
 // Upper screen: the blue item page (ITEM label and stat list).
 inline bool item_top(const uint32_t* upper){
     return upper && close_to(px(upper,60,4),0x0082a2) && close_to(px(upper,200,4),0x00598a) &&
            close_to(px(upper,20,68),0x00ebdb) && close_to(px(upper,44,70),0x3028aa);
+}
+
+// Upper screen: the Item List's L page, "HIGHLIGHTED JOBS CAN EQUIP THIS ITEM." (966-80; none of
+// 3494 other captured upper screens).
+inline bool item_jobs(const uint32_t* upper){
+    return upper && close_to(px(upper,60,4),0x185161) && close_to(px(upper,250,4),0x185161) && close_to(px(upper,4,100),0x185161) &&
+           close_to(px(upper,20,184),0x001841) && close_to(px(upper,240,184),0x001841) && close_to(px(upper,128,180),0x001841);
 }
 
 // ---- tracker ------------------------------------------------------------------
@@ -227,6 +278,8 @@ struct Tracker {
     Item item;
     uint64_t version=0;     // increments when the panel content changes
     unsigned unseen=0;      // frames since the list or Item Info was last seen
+    bool unit_list=false;   // v0.4: the Unit Info menu's Item List (blue panel, no A/B bar)
+    bool jobs_page=false;   // v0.4: that list with the game's L job page on the upper screen (shown in the panel's place)
     static constexpr unsigned hold_frames=12,scan_frames=120,bridge_frames=60;
     bool reserve_layout() const{return visit.list!=0 || (active && item.ok);}
     void clear_detail(){
@@ -249,7 +302,7 @@ struct Tracker {
         const Ram r{ram};
         const bool list=buy_list(lower);
         const bool top=item_top(upper);
-        const bool start=list && top;
+        const bool start=(list || item_list(lower) || item_list_dimmed(lower)) && top;
         const Visit current=merchant_visit(r,visit.list);
         if(current.list!=visit.list || current.mode!=visit.mode){
             clear_detail();hold=unseen=0;active=false;
@@ -264,20 +317,37 @@ struct Tracker {
         }else{
             // Keep the older pixel fallback for layouts where the guest
             // object wasn't recognized. Its footer offers a neutral action.
-            const bool page=list || item_info(lower);
+            // v0.4 (owner: every Item List screen): opened by the list or its hint box with the
+            // game's ITEM page above; kept through its sort box, its R "Item Info" card (the same
+            // card as the shop's Item Info page, so that page no longer ends it) and the game's
+            // L job page (which the window then shows in the panel's place).
+            const bool listed=item_list(lower) || item_list_dimmed(lower);
+            const bool unit=listed && top;
+            const bool jobs=unit_list && item_jobs(upper);
+            // The game's own list (or card) below is enough to keep it: the upper screen spends a few
+            // frames between the ITEM page and the job page (966-83 laptop window: the 12-frame hold
+            // ran out there and the job page alone cannot reopen it).
+            const bool unit_keep=unit_list && (listed || item_info(lower));
+            if(unit && !unit_list){unit_list=true;++version;}
+            else if(list && unit_list){unit_list=false;++version;}
+            if(jobs_page!=(unit_list && jobs)){jobs_page=unit_list && jobs;++version;}
+            const bool page=list || unit || unit_keep || item_info(lower);
             if(page)unseen=0;else if(unseen<bridge_frames)++unseen;
             const bool keep=active && (page || (top && unseen<bridge_frames));
             if(start || keep){active=true;hold=hold_frames;}
             else if(hold>0)--hold;
-            else if(active){active=false;clear_detail();}
+            else if(active){active=false;unit_list=false;jobs_page=false;clear_detail();}
         }
         if(!active || !r.p)return;
         if(!item_table_ok(r)){if(item.ok){item=Item{};++version;}shown_id=-1;return;}
         find_text(r);
         const uint32_t id=r.u32(selected_item_addr);
-        const int want=id>=1 && id<=static_cast<uint32_t>(equipment_last)?static_cast<int>(id):0;
+        // v0.4 (owner: every Item List screen): the Items tab (Potion 412 ...) lists things that are
+        // not equipment; like the game's own ITEM page, the panel then shows their name and icon only.
+        const bool plain=unit_list && id>static_cast<uint32_t>(equipment_last) && id<static_cast<uint32_t>(item_name_count);
+        const int want=id>=1 && (id<=static_cast<uint32_t>(equipment_last) || plain)?static_cast<int>(id):0;
         if(want==shown_id && (!item.ok || item.name[0]))return;
-        Item it=read_item(r,want);
+        Item it=plain?plain_item(want):read_item(r,want);
         if(it.ok){
             decode(r,charset,item_names,it.id,it.name,name_cap);
             for(int k=0;k<it.ability_count;++k){
@@ -296,21 +366,34 @@ struct Layout {
     int k=0,pw=0,ph=0;
     bool ok() const{return panel.w>0;}
 };
-constexpr int panel_min_w=96,panel_min_h=150;
-// The panel takes about 28% of the width; the lower screen fills the rest
-// (4:3, never stretched) from the left margin. The panel is drawn on its own
-// whole-pixel grid, about 3/4 of the play view's DS scale.
+constexpr int panel_min_w=110,panel_min_h=150; // v0.4: room for the DS words ("Resistance")
+// v0.4 (owner, 2026-11-30): the play screen keeps its size (it fills the window's height: no black
+// bands). The panel beside it is as tall and always panel_page_h DS pixels high, scaled to that
+// height like the play screen (owner: "why did we not use this version" - the 1280x720 look at
+// every window size, not a bigger grid with empty space). Its width is what fits at that scale,
+// at least panel_two_column_w so the Unit Info page fits in two columns. 1280x720: 192 x 320 at
+// exactly 2x; 1616x909: 191 x 320 at about 2.5x. Narrower windows keep the earlier grid.
+constexpr int panel_two_column_w=184,panel_page_h=320,panel_page_max_w=200;
 inline Layout layout(int w,int h){
     Layout L;
     w=std::max(0,w);h=std::max(0,h);
     const int margin=std::max(0,h/50);
-    const int want=w*28/100;
+    const int want=w*30/100; // the panel takes about 30% of the width beside a 4:3 play screen
     L.main=viewer_layout::fit(0,0,std::max(0,w-want-3*margin),h);
     L.main.x=margin;
     if(L.main.h<=0)return L;
-    L.k=std::max(1,(L.main.h*3+384)/(4*screen_h));
-    const int x=L.main.x+L.main.w+margin;
-    L.pw=std::max(0,(w-x-margin)/L.k);
+    const int x=L.main.x+L.main.w+margin,room=std::max(0,w-x-margin);
+    // The page's own size, scaled to the play screen's height (room * panel_page_h / main.h DS pixels wide).
+    const int fit_w=static_cast<int>(static_cast<int64_t>(room)*panel_page_h/L.main.h);
+    if(fit_w>=panel_two_column_w && L.main.h>=panel_page_h){ // never below 1:1 (tiny windows keep the earlier grid)
+        L.pw=std::min(fit_w,panel_page_max_w);L.ph=panel_page_h;
+        L.k=std::max(1,(L.main.h+panel_page_h/2)/panel_page_h); // nearest whole scale (for reference only)
+        L.panel={x,L.main.y,static_cast<int>(static_cast<int64_t>(L.pw)*L.main.h/panel_page_h),L.main.h};
+        return L;
+    }
+    const int coarse=std::max(1,(L.main.h*3+384)/(4*screen_h));
+    L.k=coarse;
+    L.pw=std::max(0,room/L.k);
     L.ph=std::max(0,L.main.h/L.k);
     if(L.pw<panel_min_w || L.ph<panel_min_h){ // too small: no panel, the play view stays as it is
         L.main=viewer_layout::fit(0,0,w,h);L.k=L.pw=L.ph=0;return L;
@@ -415,6 +498,12 @@ inline int text_w(const char* s){
     return w>0?w:0;
 }
 
+// v0.4 (owner): the game's soft edge fade inside a Canvas::frame() panel (outline, rim, then the fill at
+// inset 2), with the panel's own fill and rim colours (dev_ui_fade.hpp).
+inline void frame_fade(uint32_t* out,int pw,int ph,uint32_t fill,uint32_t rim){
+    dev_ui_fade::apply(out,pw,ph,fill,rim,2,[&](int x,int y,int k){return dev_ui_fade::rounded_inside(x,y,pw,ph,0,k);});
+}
+
 // ---- the shop's colours (sampled from the Buy list) --------------------------
 constexpr uint32_t c_outer=0x101028,c_rim=0xb66141,c_rim_shade=0x552424,c_fill=0x7d3420,
                    c_bar=0x4d1c1c,c_bar_text=0xc78665,c_text=0xdfd7cf,c_bright=0xffffef,
@@ -435,22 +524,191 @@ constexpr Icon element_icon[9]={
     {{"..aaa..",".abbba.","abbcbba","abccbba","abbbbba",".abbba.","..aaa.."},0x241030,0x6d3c8e,0xae7dcf}, // dark
 };
 
+// v0.4 (owner: keep the original screens' icons): the ability-type tag the DS
+// shows before each ability. Ability IDs below 822 are action abilities (the
+// 822-row ability table); 822-850 are reactions (Reflex 826, Counter 829) and
+// 851+ passives (Turbo MP 855, Shieldbearer 867), per the game's ability-name
+// list (message group 3) and sysdata member 4's size.
+enum AbilityKind {a_ability=1,r_ability=2,p_ability=3};
+inline int ability_kind(int id){return id<822?a_ability:id<=850?r_ability:p_ability;}
+// Newly drawn tags (9 x 9): an arrow-tag in the type's colour with its letter.
+struct Tag {char letter;uint32_t fill,dark,light,ink;};
+constexpr Tag ability_tag[4]={{' ',0,0,0,0},{'A',0x41a228,0x086120,0x92cb10,0xdbfb82},
+                              {'R',0xc73c1c,0x6d1408,0xef7d45,0xffdf9e},{'P',0x2c6dcf,0x0c2c6d,0x5d9eef,0xd7efff}};
+constexpr const char* tag_shape[9]={"#######..","########.","#########","#########","#########","#########","#########","########.","#######.."};
+
+// ---- the game's item icons (v0.4, owner: "extract them from our game") ------------
+// Not in the repository or the download: tools/make_widescreen_assets.py copies the
+// two icon sheets (menu/icon_rom/itemicon00/01.pak: 256 icons each, 16x16, 4 bits per
+// pixel, low half first) and their three palettes (itemicon.plt, BGR555, colour 0
+// transparent) from the player's own cartridge dump into the private asset file.
+// Item n < 256 uses icon n of the first sheet, n >= 256 icon n-256 of the second.
+constexpr int icon_size=16,icon_bytes=128,icon_count=512,icon_palettes=3;
+struct ItemIcons {
+    std::vector<uint8_t> sheet;             // icon_count * icon_bytes
+    std::array<uint32_t,icon_palettes*16> rgb{}; // 0x00RRGGBB
+    bool ok() const{return sheet.size()==static_cast<size_t>(icon_count*icon_bytes);}
+    bool set(const uint8_t* icons,size_t n,const uint8_t* pal,size_t pn){
+        sheet.clear();
+        if(!icons || !pal || n!=static_cast<size_t>(icon_count*icon_bytes) || pn!=icon_palettes*32u)return false;
+        for(size_t k=0;k<rgb.size();++k){
+            const unsigned c=static_cast<unsigned>(pal[2*k]|pal[2*k+1]<<8);
+            auto ch=[&](int s){const unsigned v=(c>>s)&31u;return (v<<3)|(v>>2);};
+            rgb[k]=ch(0)<<16|ch(5)<<8|ch(10);
+        }
+        sheet.assign(icons,icons+n);
+        return true;
+    }
+    // Colour index (0 = transparent) of item `id`'s icon at (x, y).
+    int at(int id,int x,int y) const{
+        if(!ok() || id<1 || id>=icon_count || x<0 || y<0 || x>=icon_size || y>=icon_size)return 0;
+        const uint8_t b=sheet[static_cast<size_t>(id*icon_bytes+y*8+x/2)];
+        return x&1?b>>4:b&15;
+    }
+};
+// Which of the three palettes an item's icon uses is the game's choice per item
+// (steel, bronze, wood/leather: Bronze Helm and X-Potion bronze, Rod and Hi-Potion
+// wood) and is not in any data table found so far. The game draws the selected
+// item's icon in its Buy/Sell list (x 13, rows 17 apart from y 37), so the viewer
+// learns each item's palette there by matching the icon in the three palettes; an
+// item not yet seen in a shop list uses the steel palette, the most common.
+constexpr int list_icon_x=13,list_icon_y=37,list_row_h=17,list_rows=6;
+// `tolerance` (per channel): 0 = the 5-bit colours equal; the Unit Info Item List blends its highlighted
+// row a little into its icons (Shortsword on the cursor row: ~5 per channel; other palettes differ by 70+).
+inline bool icon_at(const uint32_t* lower,const ItemIcons& icons,int id,int pal,int sx,int sy,int tolerance=0){
+    int opaque=0;
+    for(int y=0;y<icon_size;++y)for(int x=0;x<icon_size;++x){
+        const int v=icons.at(id,x,y);
+        if(!v)continue;
+        const uint32_t want=icons.rgb[static_cast<size_t>(pal*16+v)],got=lower[(sy+y)*screen_w+sx+x];
+        if(!tolerance){if(((want^got)&0xf8f8f8u)!=0)return false;}
+        else for(int sh=0;sh<24;sh+=8)if(std::abs(static_cast<int>((want>>sh)&255u)-static_cast<int>((got>>sh)&255u))>tolerance)return false;
+        ++opaque;
+    }
+    return opaque>=8;
+}
+// v0.4: the Unit Info menu's Item List draws its row icons at x 30, rows 18 apart from y 39 (966-81).
+constexpr int unit_list_icon_x=30,unit_list_icon_y=39,unit_list_row_h=18,unit_list_rows=5,unit_list_tolerance=16;
+// The Unit Info page (upper screen) draws each equipped item's icon at x 138, rows
+// 16 apart from y 15, in the menu's own shades of the same palettes: the icon's
+// shape must match exactly (each colour index one screen colour) and the nearest of
+// the three palettes must be clearly nearer than the next. -1 = not this icon / unsure.
+constexpr int menu_icon_x=138,menu_icon_y=15,menu_row_h=16;
+inline int nearest_palette(const uint32_t* screen,const ItemIcons& icons,int id,int sx,int sy){
+    if(!screen || !icons.ok() || sx<0 || sy<0 || sx+icon_size>screen_w || sy+icon_size>192)return -1;
+    std::array<int64_t,16> seen{};seen.fill(-1);
+    int opaque=0,kinds=0;
+    for(int y=0;y<icon_size;++y)for(int x=0;x<icon_size;++x){
+        const int v=icons.at(id,x,y);
+        if(!v)continue;
+        const uint32_t c=screen[(sy+y)*screen_w+sx+x]&0xf8f8f8u;
+        if(seen[static_cast<size_t>(v)]<0){seen[static_cast<size_t>(v)]=c;++kinds;}
+        else if(seen[static_cast<size_t>(v)]!=static_cast<int64_t>(c))return -1;
+        ++opaque;
+    }
+    if(opaque<8 || kinds<2)return -1;
+    std::array<int64_t,icon_palettes> d{};
+    for(int p=0;p<icon_palettes;++p)for(int v=1;v<16;++v){
+        if(seen[static_cast<size_t>(v)]<0)continue;
+        const uint32_t a=static_cast<uint32_t>(seen[static_cast<size_t>(v)]),b=icons.rgb[static_cast<size_t>(p*16+v)]&0xf8f8f8u;
+        for(int s=0;s<24;s+=8){const int64_t e=static_cast<int64_t>((a>>s)&255u)-static_cast<int64_t>((b>>s)&255u);d[static_cast<size_t>(p)]+=e*e;}
+    }
+    int best=0;for(int p=1;p<icon_palettes;++p)if(d[static_cast<size_t>(p)]<d[static_cast<size_t>(best)])best=p;
+    for(int p=0;p<icon_palettes;++p)
+        if(p!=best && d[static_cast<size_t>(p)]!=d[static_cast<size_t>(best)] && d[static_cast<size_t>(best)]*2>d[static_cast<size_t>(p)])return -1;
+    return best;
+}
+// ---- the Unit Info page's own sprites (v0.4, owner: "use the real icons", portrait) ----------
+// tools/make_widescreen_assets.py copies, from the player's own cartridge dump, the sprite tiles the
+// game loads for its Unit Info page (menu/nc_rom/us/nc.pak, 512 tiles of 8x8, 4 bits per pixel) and
+// their 16 palettes, exactly as the game puts them in video memory (checked tile by tile against the
+// page's video memory, Moorabella, Luso and Adelle). Never in the repository or the download.
+constexpr int page_art_tiles=512,page_art_tile_bytes=32,page_art_palettes=16;
+struct PageArt {
+    std::vector<uint8_t> tiles;                          // page_art_tiles * 32
+    std::array<uint32_t,page_art_palettes*16> rgb{};     // 0x00RRGGBB
+    bool ok() const{return tiles.size()==static_cast<size_t>(page_art_tiles*page_art_tile_bytes);}
+    bool set(const uint8_t* t,size_t tn,const uint8_t* pal,size_t pn){
+        tiles.clear();
+        if(!t || !pal || tn!=static_cast<size_t>(page_art_tiles*page_art_tile_bytes) || pn!=page_art_palettes*32u)return false;
+        for(size_t k=0;k<rgb.size();++k){
+            const unsigned c=static_cast<unsigned>(pal[2*k]|pal[2*k+1]<<8);
+            auto ch=[&](int sh){const unsigned v=(c>>sh)&31u;return (v<<3)|(v>>2);};
+            rgb[k]=ch(0)<<16|ch(5)<<8|ch(10);
+        }
+        tiles.assign(t,t+tn);
+        return true;
+    }
+    // Colour index (0 = transparent) of a w-wide sprite starting at `tile` (tiles in rows, as the game maps them).
+    int at(int tile,int w,int x,int y) const{
+        if(!ok() || x<0 || y<0)return 0;
+        const int t=tile+(y/8)*(w/8)+x/8;
+        if(t<0 || t>=page_art_tiles)return 0;
+        const uint8_t b=tiles[static_cast<size_t>(t*page_art_tile_bytes+(y%8)*4+(x%8)/2)];
+        return x&1?b>>4:b&15;
+    }
+};
+// The page's sprites used by the panel (tile, width, height, palette), as the game draws them.
+struct PageSprite {int tile,w,h,pal;};
+constexpr PageSprite sprite_tag_a{188,16,16,14},sprite_tag_r{192,16,16,14},sprite_tag_p{196,16,16,13},
+                     sprite_equipment_1{35,32,8,2},sprite_equipment_2{39,32,8,2},
+                     sprite_abilities_1{43,32,8,2},sprite_abilities_2{47,32,8,2},
+                     sprite_empty_slot{67,16,16,11},sprite_silhouette{200,32,32,3};
+// The medallion's head by the unit's race (the job table's race byte, see viewer_fitting_room::job_race):
+// the game's sheet has eight heads in a row, 16 tiles apart, in its race order - 1 Hume, 2 Bangaa,
+// 3 Nu Mou, 4 Viera, 5 Moogle, 6 Seeq, 7 Gria, then one for every monster (races 10 and up).
+// Checked on the game's own page: Hume for Luso and Adelle, the monster head for an Antlion.
+inline PageSprite race_silhouette(int race){
+    const int k=race>=1 && race<=7?race-1:race>=8?7:0; // unknown (0): the Hume head, as before
+    return {sprite_silhouette.tile+16*k,sprite_silhouette.w,sprite_silhouette.h,sprite_silhouette.pal};
+}
+struct IconMemory {
+    std::array<int8_t,icon_count> pal{};
+    IconMemory(){pal.fill(-1);}
+    int get(int id) const{return id>0 && id<icon_count && pal[static_cast<size_t>(id)]>=0?pal[static_cast<size_t>(id)]:0;}
+    bool known(int id) const{return id>0 && id<icon_count && pal[static_cast<size_t>(id)]>=0;}
+    // Look for item `id` in the list rows of the lower screen; true when learned.
+    bool learn(const uint32_t* lower,const ItemIcons& icons,int id){
+        if(!lower || !icons.ok() || id<1 || id>=icon_count)return false;
+        for(int row=0;row<list_rows;++row)
+            for(int p=0;p<icon_palettes;++p)
+                if(icon_at(lower,icons,id,p,list_icon_x,list_icon_y+row*list_row_h)){pal[static_cast<size_t>(id)]=static_cast<int8_t>(p);return true;}
+        for(int row=0;row<unit_list_rows;++row) // the Unit Info Item List's rows
+            for(int p=0;p<icon_palettes;++p)
+                if(icon_at(lower,icons,id,p,unit_list_icon_x,unit_list_icon_y+row*unit_list_row_h,unit_list_tolerance)){pal[static_cast<size_t>(id)]=static_cast<int8_t>(p);return true;}
+        return false;
+    }
+    // Unit Info: the equipped items (`equipment[k]` in row k; 0 = empty), not yet learned in a shop.
+    int learn_menu(const uint32_t* upper,const ItemIcons& icons,const int* equipment,int n){
+        int learned=0;
+        for(int k=0;k<n && equipment;++k){
+            const int id=equipment[k];
+            if(id<1 || id>=icon_count || known(id))continue;
+            const int p=nearest_palette(upper,icons,id,menu_icon_x,menu_icon_y+k*menu_row_h);
+            if(p>=0){pal[static_cast<size_t>(id)]=static_cast<int8_t>(p);++learned;}
+        }
+        return learned;
+    }
+};
+
 // ---- panel content --------------------------------------------------------------
 enum class Kind : uint8_t {bar,title,stat,element,ability,job,note};
-struct Row {Kind kind=Kind::note;const char* text="";char value[8]{};int icon=0;};
+struct Row {Kind kind=Kind::note;const char* text="";char value[8]{};int icon=0,pal=0;};
 struct Content {std::array<Row,24> row{};int n=0;void add(const Row& r){if(n<static_cast<int>(row.size()))row[static_cast<size_t>(n++)]=r;}};
 // Buy has no wearer to compare against (the fitting room does that), so the
 // panel lists what the item itself adds: only fields that are not zero, each
 // with its direction and amount, plus its element and the abilities it teaches.
-inline Content build(const Item& it){
+// `with_icon`: the title row carries the item's icon (`pal` = its palette).
+inline Content build(const Item& it,bool with_icon=false,int pal=0){
     Content c;
     if(!it.ok)return c;
     c.add({Kind::bar,"ITEM"});
-    c.add({Kind::title,it.name[0]?it.name:"?"});
+    {Row t{Kind::title,it.name[0]?it.name:"?"};if(with_icon){t.icon=it.id;t.pal=pal;}c.add(t);}
+    if(it.plain)return c; // the game's ITEM page shows only these for a non-equipment item
     c.add({Kind::bar,"EFFECTS"});
     int shown=0;
     for(int s=0;s<stat_count;++s){
-        const int order[stat_count]={attack,defense,magick,resistance,speed,evasion,move,jump}; // weapon-first reading order
+        const int order[stat_count]={move,jump,evasion,speed,attack,defense,magick,resistance}; // the game's order (its item page)
         const int v=it.stat[static_cast<size_t>(order[s])];
         if(v==0)continue;
         Row r{Kind::stat,stat_label[order[s]]};
@@ -470,7 +728,8 @@ inline Content build(const Item& it){
         bool seen=false;
         for(int j=0;j<k;++j)seen|=it.ability[static_cast<size_t>(j)]==it.ability[static_cast<size_t>(k)];
         if(seen)continue;
-        c.add({Kind::ability,it.ability_name[static_cast<size_t>(k)][0]?it.ability_name[static_cast<size_t>(k)].data():"?"});
+        {Row ar{Kind::ability,it.ability_name[static_cast<size_t>(k)][0]?it.ability_name[static_cast<size_t>(k)].data():"?"};
+         ar.icon=ability_kind(it.ability[static_cast<size_t>(k)]);c.add(ar);}
         for(int j=k;j<it.ability_count;++j)
             if(it.ability[static_cast<size_t>(j)]==it.ability[static_cast<size_t>(k)] && it.job_name[static_cast<size_t>(j)][0])
                 c.add({Kind::job,it.job_name[static_cast<size_t>(j)].data()});
@@ -483,7 +742,7 @@ inline int content_h(const Content& c,int level){
     for(int i=0;i<c.n;++i){
         const Kind k=c.row[static_cast<size_t>(i)].kind;
         if(level>=2 && k==Kind::job)continue;
-        h+=k==Kind::bar?(level?11:13):k==Kind::title?(level?11:13):(level?9:line_h);
+        h+=k==Kind::bar?(level?11:13):k==Kind::title?(c.row[static_cast<size_t>(i)].icon?(level?17:18):(level?11:13)):(level?9:line_h);
     }
     return h;
 }
@@ -545,6 +804,40 @@ struct Canvas {
         if(right)text(pw-5-text_w(right)+1,y+1,right,c_bar_text,pw-4);
     }
     void bullet(int x,int y) const{put(x,y+3,c_accent);put(x+1,y+3,c_accent);put(x,y+4,c_accent);put(x+1,y+4,c_accent);}
+    // The ability-type tag (A / R / P), newly drawn in the game's tag shape.
+    void tag(int x,int y,int type) const{
+        if(type<1 || type>3)return;
+        const Tag& t=ability_tag[type];
+        for(int j=0;j<9;++j)for(int i=0;tag_shape[j][i];++i)if(tag_shape[j][i]=='#'){
+            const bool edge=j==0 || j==8 || i==0 || !tag_shape[j][i+1] || tag_shape[j][i+1]=='.';
+            put(x+i,y+j-1,edge?t.dark:(j<=2?t.light:t.fill));
+        }
+        const Glyph* g=glyph(t.letter);
+        for(int j=0;j<7 && g && g->row[j];++j)for(int i=0;g->row[j][i];++i)if(g->row[j][i]=='#')put(x+2+i,y+j,t.ink);
+    }
+    // A job as the game's blue chip with gold lettering.
+    void chip(int x,int y,const char* name,int right) const{
+        const int w=std::min(text_w(name)+5,right-x);
+        if(w<6)return;
+        box(x+1,y-1,w-2,1,0x101850);box(x+1,y+8,w-2,1,0x101850);box(x,y,1,8,0x101850);box(x+w-1,y,1,8,0x101850);
+        box(x+1,y,w-2,8,0x2c41c7);box(x+1,y,w-2,1,0x4d6def);
+        text(x+3,y+1,name,c_gold,x+w-2,false);
+    }
+    // The game's item icon (16 x 16) in one of its palettes.
+    // One of the game's page sprites (PageArt), at its own size.
+    void sprite(int x,int y,const PageArt& art,const PageSprite& s) const{
+        for(int j=0;j<s.h;++j)for(int i=0;i<s.w;++i){
+            const int v=art.at(s.tile,s.w,i,j);
+            if(v)put(x+i,y+j,art.rgb[static_cast<size_t>(s.pal*16+v)]);
+        }
+    }
+    void item_icon(int x,int y,const ItemIcons& icons,int id,int pal) const{
+        pal=pal>=0 && pal<icon_palettes?pal:0;
+        for(int j=0;j<icon_size;++j)for(int i=0;i<icon_size;++i){
+            const int v=icons.at(id,i,j);
+            if(v)put(x+i,y+j,icons.rgb[static_cast<size_t>(pal*16+v)]);
+        }
+    }
     void element(int x,int y,int e) const{
         const Icon& ic=element_icon[e>=0 && e<=8?e:0];
         for(int j=0;j<7;++j)for(int k=0;ic.row[j][k];++k){
@@ -554,23 +847,42 @@ struct Canvas {
     }
 };
 
+// The Unit Info menu's colours for the panel: the shop panel's frame, bars and shading in the
+// colours of the game's own Unit Info page (sampled from its upper screen: outline 182038, rim
+// 61FBFB, header bars 1859BA, dark field 004979, teal rule 08B2B2). Text, values, the gold A/B bar
+// and the green/red differences keep their colours, so both panels read the same way.
+constexpr std::array<std::array<uint32_t,2>,8> unit_info_colours{{
+    {c_outer,0x182038},{c_rim,0x61fbfb},{c_rim_shade,0x083869},
+    {c_fill,0x004979},{c_bar,0x1859ba},{c_bar_text,0x9fe3f3},
+    {c_line,0x08b2b2},{c_shadow,0x002830}}};
+inline uint32_t unit_info_colour(uint32_t v){
+    for(const auto& m:unit_info_colours)if(v==m[0])return m[1];
+    return v;
+}
 // Draw the panel into `out` (pw x ph, 0x00RRGGBB, row stride pw).
-inline void render(const Content& c,uint32_t* out,int pw,int ph,Mode mode=Mode::unknown){
+// `unit_list` (v0.4): the Unit Info menu's Item List: the game's own (B) tab and Item Info are on its
+// lower screen and A does nothing there, so no A/B bar; the panel in the Unit Info colours.
+inline void render(const Content& c,uint32_t* out,int pw,int ph,Mode mode=Mode::unknown,const ItemIcons* icons=nullptr,bool unit_list=false){
     const Canvas cv{out,pw,ph};
     if(!cv.ok())return;
     cv.frame();
-    const int foot=cv.foot(mode==Mode::sell?"Sell":mode==Mode::buy?"Buy":"Select");
+    const int foot=unit_list?ph-4:cv.foot(mode==Mode::sell?"Sell":mode==Mode::buy?"Buy":"Select");
+    int icon_x=-1,icon_y=-1,icon_id=0,icon_pal=0;
     const int level=fit_level(c,foot-4);
     int y=4;
     const int left=5,right=pw-5;
     for(int i=0;i<c.n;++i){
         const Row& r=c.row[static_cast<size_t>(i)];
         if(level>=2 && r.kind==Kind::job)continue;
-        const int step=r.kind==Kind::bar||r.kind==Kind::title?(level?11:13):(level?9:line_h);
+        const bool icon=r.kind==Kind::title && r.icon && icons && icons->ok();
+        const int step=icon?(level?17:18):r.kind==Kind::bar||r.kind==Kind::title?(level?11:13):(level?9:line_h);
         if(y+step>foot-1)break;
         switch(r.kind){
         case Kind::bar:cv.bar(y,r.text);break;
-        case Kind::title:cv.text(left,y+2,r.text,c_bright,right);break;
+        case Kind::title:
+            if(icon){cv.item_icon(left,y+1,*icons,r.icon,r.pal);icon_x=left;icon_y=y+1;icon_id=r.icon;icon_pal=r.pal;cv.text(left+19,y+5,r.text,c_bright,right);}
+            else cv.text(left,y+2,r.text,c_bright,right);
+            break;
         case Kind::stat:{
             cv.text(left+2,y,r.text,c_text,right);
             const int vw=text_w(r.value);
@@ -583,18 +895,27 @@ inline void render(const Content& c,uint32_t* out,int pw,int ph,Mode mode=Mode::
             cv.text(right-vw,y,r.text,c_gold,right+1);break;
         }
         case Kind::ability:
-            cv.bullet(left+1,y);
-            cv.text(left+5,y,r.text,c_bright,right);break;
-        case Kind::job:cv.text(left+11,y,r.text,c_dim,right);break;
+            if(r.icon){cv.tag(left,y,r.icon);cv.text(left+11,y,r.text,c_bright,right);}
+            else{cv.bullet(left+1,y);cv.text(left+5,y,r.text,c_bright,right);}
+            break;
+        case Kind::job:cv.chip(left+11,y,r.text,right);break;
         case Kind::note:cv.text(left+2,y,r.text,c_dim,right);break;
         }
         y+=step;
     }
-    // Comparisons with a unit's gear belong to the fitting room; say so when there is room.
-    if(y+2*(line_h)+2<=foot-1){
+    // Comparisons with a unit's equipment belong to the fitting room; say so when there is room.
+    if(!unit_list && y+2*(line_h)+2<=foot-1){
         cv.text(left+2,foot-2*line_h-1,"Fitting Room:",c_dim,right);
         cv.text(left+2,foot-line_h-1,"compare on a unit",c_dim,right);
     }
+    if(unit_list){
+        // The Unit Info colours everywhere, then the item's icon again on top in the game's own colours
+        // (its transparent pixels show the panel: the shop's brown no longer stays behind it).
+        for(size_t i=0,n=static_cast<size_t>(pw)*static_cast<size_t>(ph);i<n;++i)out[i]=unit_info_colour(out[i]);
+        if(icon_x>=0)cv.item_icon(icon_x,icon_y,*icons,icon_id,icon_pal);
+    }
+    // The game's soft edge inside the frame (owner), in this panel's colours.
+    frame_fade(out,pw,ph,unit_list?unit_info_colour(c_fill):c_fill,unit_list?unit_info_colour(c_rim):c_rim);
 }
 
 } // namespace viewer_shop

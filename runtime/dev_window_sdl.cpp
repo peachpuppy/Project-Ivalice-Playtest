@@ -145,6 +145,7 @@ struct DevWindow {
     std::vector<Controller> controllers;
     std::array<uint32_t,256*384> pixels{};
     Pacing pacing;
+    bool present_on_time=true; // viewer_pacing::present_on_time (IVALICE_DEV_PRESENT_ON_TIME=0: off)
     SdlOutput sound_device; // declared before audio: destroyed after it
     viewer_audio::Playback<SdlOutput> audio{sound_device};
     viewer_speed::Meter<> speed;
@@ -160,6 +161,11 @@ struct DevWindow {
     // Player controls (IVALICE_DEV_CONTROLS file, else the built-in map) and
     // "hold Esc to quit" (dev_window_controls.hpp).
     std::array<uint32_t,512> keys=viewer_controls::Map{}.sdl_table();
+    // Save states (F5 / F8 unless changed): taken by the runtime between turns; its answer
+    // is shown in the window title for a moment (SDL draws no text here).
+    std::array<uint8_t,512> actions=viewer_controls::Map{}.sdl_actions();
+    unsigned state_request=0;
+    Clock::time_point notice_until{};
     viewer_pad::PadMap pad_map{};
     viewer_controls::QuitHold<Clock> quit_hold;
     std::string title; // window title while Esc is not held
@@ -178,7 +184,6 @@ viewer_hud::Plan hud_plan(DevWindow* window,int& out_w,int& out_h) {
     plan.base=viewer_layout::plan(out_w,out_h,window->layout.arrange,window->layout.info);
     return plan;
 }
-viewer_layout::Plan single_plan(DevWindow* window,int& out_w,int& out_h) {return hud_plan(window,out_w,out_h).base;}
 // Window-unit mouse position -> 256x384 stacked pair (lower screen y 192..383).
 void single_point(DevWindow* window,int x,int y,int& sx,int& sy) {
     int out_w=0,out_h=0,win_w=0,win_h=0;
@@ -355,6 +360,8 @@ void handle_event(DevWindow* window,const SDL_Event& event) {
         } else if(single_screen(window) && down && code==SDL_SCANCODE_F11) {
             window->fullscreen=!window->fullscreen;
             SDL_SetWindowFullscreen(window->handle,window->fullscreen?SDL_WINDOW_FULLSCREEN_DESKTOP:0);
+        } else if(code>=0 && static_cast<unsigned>(code)<window->actions.size() && window->actions[static_cast<unsigned>(code)]) {
+            if(down)window->state_request=window->actions[static_cast<unsigned>(code)];
         } else if(code>=0 && code<SDL_NUM_SCANCODES) {
             window->down[static_cast<unsigned>(code)]=down;update_buttons(window);
         }
@@ -415,6 +422,7 @@ void show_speed(DevWindow* window,Clock::time_point now) {
     viewer_speed::Reading reading;
     if(!window->speed.sample(window->frames,now,reading))return;
     if(window->quit_hold.held)return; // the title says "Keep holding Esc to quit"
+    if(now<window->notice_until)return; // the title shows the save-state answer
     char title[128];
     if(viewer_speed::format_title(title,sizeof(title),reading,window->pacing.mode==Pacing::Mode::fast_forward)>0)
         SDL_SetWindowTitle(window->handle,title);
@@ -478,9 +486,11 @@ bool render_frame(DevWindow* window) {
     }
     if(hud.law.w>0) {
         const int b=std::max(2,out_h/400);
-        const SDL_Rect frame{hud.law.x-b,hud.law.y-b,hud.law.w+2*b,hud.law.h+2*b};
+        // SDL keeps the game's law header (the drawn Judge panel is Windows-only for now), at its own 4:1 shape.
+        const viewer_layout::Rect crop{hud.law.x,hud.law.y,hud.law.w,hud.law.w*viewer_hud::src_header.h/viewer_hud::screen_w};
+        const SDL_Rect frame{crop.x-b,crop.y-b,crop.w+2*b,crop.h+2*b};
         SDL_SetRenderDrawColor(window->renderer,200,170,90,255);SDL_RenderFillRect(window->renderer,&frame);
-        if(!part(viewer_hud::src_header,hud.law))return false;
+        if(!part(viewer_hud::src_header,crop))return false;
     }
     if(hud.side.w>0) {
         // Inspect / item details beside the play view.
@@ -530,7 +540,7 @@ DevWindow* dev_window_create(DevWindowReadAudio callback) {
     // SDL has no text drawing here; the single-screen hint goes in the title.
     {
         const viewer_controls::Map controls=viewer_controls::load_from_environment();
-        window->keys=controls.sdl_table();window->pad_map=controls.pad;
+        window->keys=controls.sdl_table();window->pad_map=controls.pad;window->actions=controls.sdl_actions();
     }
     window->title=single_screen(window)?"Project Ivalice - I / R3: Info   F2: layout   F11: full screen   Hold Esc: quit"
         :"Project Ivalice - Native development";
@@ -549,6 +559,8 @@ DevWindow* dev_window_create(DevWindowReadAudio callback) {
     window->focused=(SDL_GetWindowFlags(window->handle)&SDL_WINDOW_INPUT_FOCUS)!=0;
     for(int index=0;index<SDL_NumJoysticks();++index)add_controller(window,index);
     if(enabled("IVALICE_DEV_WINDOW_AUDIO"))window->audio.enable(callback);
+    window->present_on_time=viewer_pacing::present_on_time(std::getenv("IVALICE_DEV_PRESENT_ON_TIME"));
+    std::fprintf(stderr,"DEV_WINDOW_PRESENT_ON_TIME %s\n",window->present_on_time?"on":"off");
     return window;
 }
 int dev_window_poll(DevWindow* window,uint32_t* buttons) {
@@ -583,6 +595,17 @@ int dev_window_present_wide(DevWindow* window,const uint32_t* upper,const uint32
 }
 int dev_window_wide_hud(const DevWindow*) {return 0;}
 void dev_window_guest_ram(DevWindow*,const uint8_t*) {}
+unsigned dev_window_take_state_request(DevWindow* window) {
+    if(!window)return 0;
+    const unsigned request=window->state_request;window->state_request=0;
+    if(request)std::fprintf(stderr,"DEV_WINDOW_STATE_REQUEST action=%s frame=%llu\n",request==1?"save":"load",static_cast<unsigned long long>(window->frames));
+    return request;
+}
+void dev_window_notice(DevWindow* window,const char* text) {
+    if(!window || !text || !window->handle)return;
+    SDL_SetWindowTitle(window->handle,(std::string("Project Ivalice - ")+text).c_str());
+    window->notice_until=Clock::now()+std::chrono::milliseconds(std::max<long long>(2500,45LL*static_cast<long long>(std::strlen(text))));
+}
 int dev_window_present(DevWindow* window,const uint32_t* upper,const uint32_t* lower,uint64_t frame) {
     if(!window || !upper || !lower)return 0;
     uint64_t measured=dev_perf_clock();pump(window);check_quit_hold(window);
@@ -590,7 +613,29 @@ int dev_window_present(DevWindow* window,const uint32_t* upper,const uint32_t* l
     std::memcpy(window->pixels.data(),upper,256*192*sizeof(uint32_t));
     std::memcpy(window->pixels.data()+256*192,lower,256*192*sizeof(uint32_t));
     if(hud_mode(window))window->hud.update(window->pixels.data(),window->pixels.data()+256*192); // host pixels only
+    // A loaded save state (F8) moves the frame number back: drop short-tap latches set at
+    // later frames, or those DS buttons stay pressed until the count catches up.
+    if(frame<window->frames){window->latch_until.fill(0);window->touch.rewind();}
     window->frames=frame;
+    // Limit only the viewer to approximately real time; guest/device clocks
+    // and headless runs retain their existing behavior.
+    auto pace=[window,frame]() {
+        const auto before=Clock::now();
+        const auto due=window->pacing.deadline(frame,before);
+        if(before<due) {
+            std::this_thread::sleep_until(due);
+            const auto after=Clock::now();
+            dev_perf_pacing(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(after-before).count()),
+                            static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(due-before).count()));
+        }
+    };
+    if(window->present_on_time) {
+        // Same schedule; the frame is shown at its slot (viewer_pacing::present_on_time).
+        // The wait is not counted as window time.
+        dev_perf_add(DEV_PERF_WINDOW,measured);
+        pace();
+        measured=dev_perf_clock();
+    }
     const uint64_t painted=dev_perf_clock();
     if(!render_frame(window)) {
         std::fprintf(stderr,"DEV_WINDOW present failed: %s\n",SDL_GetError());
@@ -600,16 +645,7 @@ int dev_window_present(DevWindow* window,const uint32_t* upper,const uint32_t* l
     dev_perf_add(DEV_PERF_PAINT,painted);dev_perf_painted(frame);
     dev_perf_add(DEV_PERF_WINDOW,measured);
     if(window->audio.enabled())window->audio.present(audio_audible(window));
-    // Limit only the viewer to approximately real time; guest/device clocks
-    // and headless runs retain their existing behavior.
-    const auto before=Clock::now();
-    const auto due=window->pacing.deadline(frame,before);
-    if(before<due) {
-        std::this_thread::sleep_until(due);
-        const auto after=Clock::now();
-        dev_perf_pacing(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(after-before).count()),
-                        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(due-before).count()));
-    }
+    if(!window->present_on_time)pace();
     return 1;
 }
 void dev_window_destroy(DevWindow* window) {

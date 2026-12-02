@@ -141,6 +141,8 @@ def checked_write(path, data, entry, values, name):
     if entry.get('template_sha256'):
         got = R.sha256(R.scrub(data, values))
         want = entry['template_sha256']
+        if R.template_matches(data, values, want):
+            got = want  # Linux: one spelling per path, token form chosen by the exact hash
     else:
         got, want = R.sha256(data), entry['sha256']
     if got != want:
@@ -219,19 +221,32 @@ def regenerate(recipe, rom, ndsrecomp, translator, out, jobs):
     if result.returncode:
         raise SystemExit('region stitcher failed:\n' + result.stdout[-2000:] + result.stderr[-2000:])
     present = {p.name for p in final.iterdir() if p.is_file()}
-    notes = 0
+    notes = crlf_files = 0
     for name, entry in manifest['stitched'].items():
         if name not in present:
             raise SystemExit('stitcher did not write ' + name)
         data = (final / name).read_bytes()
         got = R.sha256(R.scrub(data, values)) if entry.get('template_sha256') else R.sha256(data)
         want = entry.get('template_sha256') or entry['sha256']
+        if got != want and os.name != 'nt' and b'\r' not in data:
+            # The stitcher writes text files with the platform's line ends; the recipe records the Windows
+            # (CRLF) bytes. Give the file the Windows line ends so the package is byte-identical, then check.
+            crlf = R.apply_newlines(data, 'crlf')
+            ok = (R.template_matches(crlf, values, want) if entry.get('template_sha256')
+                  else R.sha256(crlf) == want)
+            if ok:
+                (final / name).write_bytes(crlf)
+                data, got, crlf_files = crlf, want, crlf_files + 1
+        if got != want and entry.get('template_sha256') and R.template_matches(data, values, want):
+            got = want  # Linux: one spelling per path, token form chosen by the exact hash
         if got != want:
             if entry.get('metadata'):
                 say('note: %s (metadata, not compiled) differs from the reference: %s' % (name, got))
                 notes += 1
                 continue
             raise SystemExit('MISMATCH %s after stitching: %s, recipe expects %s' % (name, got, want))
+    if crlf_files:
+        say('%d stitched text file(s) given Windows line ends (CRLF) to match the recipe bytes' % crlf_files)
     say('all %d compiled package files match the recipe; %d metadata note(s)'
         % (len(files) + len(manifest['stitched']) - notes, notes))
     split = manifest.get('split')
@@ -302,6 +317,12 @@ def main(argv=None):
             raise SystemExit('portable compile failed (exit %d)' % result.returncode)
     else:
         compile_package(devboot, final, ndsrecomp)
+    # Widescreen panels: names the game does not keep in memory (the battle laws), read from this cartridge dump
+    # into a private file beside the game (tools/make_widescreen_assets.py). Optional: without it the viewer keeps
+    # its previous panels, so a failure here never fails the build.
+    assets = subprocess.run([sys.executable, '-B', str(REPO / 'tools' / 'make_widescreen_assets.py'), '--rom',
+                             str(a.rom.resolve()), '--out', str(final / 'wide-assets.ivwa')], **low_priority())
+    say('widescreen assets', 'written' if assets.returncode == 0 else 'skipped (exit %d)' % assets.returncode)
     say('total %.0f s' % (time.time() - started))
 
 

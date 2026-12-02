@@ -1,0 +1,274 @@
+"""Make the widescreen viewer's private asset file on the player's own PC (pure Python, no extra packages).
+
+Plain-language summary
+----------------------
+Some widescreen panels show things the game only keeps in memory for a moment: the names of the battle laws
+("Forbidden: Ranged Weapons", "Privilege: Power+1") are loaded to draw the DS upper screen once and then freed. So the
+viewer cannot read them later from the game's memory. This tool reads them from the player's own verified cartridge
+dump instead and writes them to a small file next to the built game. The viewer loads that file (or the file named by
+IVALICE_DEV_WIDE_ASSETS); without it the panels fall back to what they showed before.
+
+Nothing taken from the game is stored in the repository or the download: only this code. The file it writes is
+private game data: keep it out of git (build folders are already outside the repository).
+
+Where the data is (verified on the US cartridge, sha256 below):
+* master/pc.bin + master/pc.idx: the game's packed archive (tools/ffta2_pack.py).
+* system/rom/JD_message_0.pak + system/rom/JD_message_rom_0.idx: the 55 English message groups (member list format:
+  see the "_rom.idx" notes in read_members below). Group 14 = the Forbidden law names (72), group 15 = the Privilege
+  names (65). The battle keeps the current law's numbers at 0x0212D9A6 (forbidden) and 0x0212D9A5 (privilege, 0 = none).
+* menu/icon_rom/itemicon00.pak and itemicon01.pak: the item icons drawn in shops and on Unit Info, 256 each, 16x16
+  pixels, 4 bits per pixel (one byte = two pixels, low half first), 128 bytes each. Item n uses icon n of the first
+  sheet for n < 256 and icon n - 256 of the second otherwise (checked against the shop and Unit Info screens).
+  menu/icon_rom/itemicon.plt: their three 16-colour palettes (DS BGR555; colour 0 is transparent).
+* menu/nc_rom/us/nc.pak (stored uncompressed, 639616 bytes): the Unit Info page's sprites. The game loads 512
+  sprite tiles (8x8, 4 bits per pixel) from offset 0x50DA0 and its 16 sprite palettes from 0x4EF2C into the upper
+  screen's sprite memory unchanged (checked tile by tile against that memory on Luso's and Adelle's pages): the
+  A/R/P ability tags (tiles 188/192/196), the EQUIPMENT and ABILITIES header lettering (35/39, 43/47), the empty
+  slot disc (67) and the portrait silhouette (200), among others.
+* menu/font/UseMoji_image.bin, UseMoji_table.bin, FontWidthTable.bin: the game's text font, as the Judge card
+  draws its text (checked letter by letter against the DS law header). The table is the UTF-8 character list
+  (after a byte-order mark: space, A-Z, a-z, accented letters, digits, marks, arrows); the width table is a u16
+  count then one width byte per character; the image is a u16 count, one u32 offset per character, then for each
+  character a 4-byte header (byte 1: top row in the 16-row cell in the high nibble) and one u32 per pixel row,
+  2 bits per pixel from the low bits (1 outline, 2 shadow, 3 ink).
+* The same nc.pak holds the Judge (the knight beside the law on the upper screen): 20 sprite tiles (32x40) at
+  offset 47892 and their 16-colour palette at 37676 (checked against the upper screen's sprite memory).
+* Message group 18 (200 entries), entries 117..199: the game's equipment effect lines, e.g. "Absorb: (fire) Fire",
+  "Immune: Stone", "Equip: Reraise once". An item's effect number (item record +0x12, 1..83; 0 = none) is line
+  116 + number (Aegis Shield 52 = "Immune: Stone", as the shop's item text shows). The group is in memory in shops
+  but not on the Unit Info menu, so the viewer takes it from this file.
+* Strings stay in the game's own encoding (the viewer decodes them with the game's character list, including its
+  inline icon codes such as CB 11 = the fire icon).
+
+File format ("IVWA" version 1, little-endian):
+  'IVWA', u16 version, u16 section count, then sections: 4-byte tag, u32 length, payload.
+  'LAWF' / 'LAWP': u16 count, then count x (u16 length, bytes).
+  'ICON': the two icon sheets as stored (65536 bytes). 'ICPL': the palettes as stored (96 bytes).
+  'UIOB': the Unit Info page's 512 sprite tiles (16384 bytes). 'UIOP': its 16 sprite palettes (512 bytes).
+  'EQFX': the 83 equipment effect lines, the same layout as 'LAWF'.
+  'FNTI' / 'FNTC' / 'FNTW': the font image, character table and width table as stored.
+  'JDGB' / 'JDGP': the Judge's 20 sprite tiles (640 bytes) and palette (32 bytes).
+
+usage: python tools/make_widescreen_assets.py --rom ROM --out FILE
+Exit codes: 0 written, 1 bad input (nothing written).
+"""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import struct
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import ffta2_pack  # noqa: E402
+
+ROM_SHA256 = '3b5d469aae5d351de31a89cf2bf592c98cb5b68cb4efc30b34426a119fee2372'
+MESSAGES = ('system/rom/JD_message_0.pak', 'system/rom/JD_message_rom_0.idx')
+FORBIDDEN_GROUP, PRIVILEGE_GROUP = 14, 15
+FORBIDDEN_COUNT, PRIVILEGE_COUNT = 72, 65
+EFFECT_GROUP, EFFECT_GROUP_COUNT, EFFECT_FIRST, EFFECT_COUNT = 18, 200, 117, 83
+ICON_SHEETS = ('menu/icon_rom/itemicon00.pak', 'menu/icon_rom/itemicon01.pak')
+ICON_PALETTES = 'menu/icon_rom/itemicon.plt'
+ICON_SHEET_BYTES, ICON_PALETTE_BYTES = 256 * 128, 3 * 32
+PAGE_ART = 'menu/nc_rom/us/nc.pak'
+PAGE_ART_SIZE, PAGE_TILES_AT, PAGE_PALETTES_AT = 639616, 0x50DA0, 0x4EF2C
+PAGE_TILE_BYTES, PAGE_PALETTE_BYTES = 512 * 32, 16 * 32
+FONT_FILES = ('menu/font/UseMoji_image.bin', 'menu/font/UseMoji_table.bin', 'menu/font/FontWidthTable.bin')
+JUDGE_TILES_AT, JUDGE_TILE_BYTES, JUDGE_PALETTE_AT = 47892, 20 * 32, 37676
+# The game's character list starts with space, A-Z, a-z (codes 1..53).
+HEAD = ' ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+
+
+def unlz10(blob):
+    """The DS BIOS LZ77 format (type 0x10); data that is not LZ10 is returned unchanged."""
+    if len(blob) < 5 or blob[0] != 0x10:
+        return blob
+    size = int.from_bytes(blob[1:4], 'little')
+    out = bytearray()
+    pos = 4
+    while len(out) < size:
+        flags = blob[pos]
+        pos += 1
+        for shift in range(7, -1, -1):
+            if len(out) >= size:
+                break
+            if flags & (1 << shift):
+                word = blob[pos] << 8 | blob[pos + 1]
+                pos += 2
+                distance = (word & 0xFFF) + 1
+                for _ in range((word >> 12) + 3):
+                    out.append(out[-distance])
+            else:
+                out.append(blob[pos])
+                pos += 1
+    return bytes(out[:size])
+
+
+def read_members(pak, idx):
+    """Members of a .pak: the _rom.idx is u32 0, then 6-byte records (bits 0-2 kind, 0 = present, 7 = end;
+    bits 3-26 start / 4; bits 27-47 size / 4)."""
+    members = []
+    pos = 4
+    while pos + 6 <= len(idx):
+        v = int.from_bytes(idx[pos:pos + 6], 'little')
+        pos += 6
+        kind, start, size = v & 7, ((v >> 3) & 0xFFFFFF) * 4, ((v >> 27) & 0x1FFFFF) * 4
+        if kind == 7:
+            break
+        members.append(unlz10(pak[start:start + size]) if kind == 0 else b'')
+    return members
+
+
+def group_strings(group):
+    """A message group: u16 count, count x {u32 length, u32 offset, u16 flags}, strings (0-terminated)."""
+    count = struct.unpack_from('<H', group, 0)[0]
+    out = []
+    for k in range(count):
+        length, offset = struct.unpack_from('<II', group, 2 + 10 * k)
+        raw = group[offset:offset + length]
+        out.append(raw.split(b'\0', 1)[0])
+    return out
+
+
+def encode(text):
+    return bytes(HEAD.index(c) + 1 for c in text)
+
+
+def optional(what, make):
+    """A section the viewer can do without (v0.4 Unit Info page): None, with a note, when its checks fail,
+    so the laws and item icons are still written."""
+    try:
+        return make()
+    except (ValueError, IndexError, struct.error) as error:
+        print('widescreen assets: %s left out (%s)' % (what, error), file=sys.stderr)
+        return None
+
+
+def effect_lines(groups):
+    effect_group = group_strings(groups[EFFECT_GROUP])
+    if len(effect_group) != EFFECT_GROUP_COUNT:
+        raise ValueError('effect lines have an unexpected size')
+    effects = effect_group[EFFECT_FIRST:EFFECT_FIRST + EFFECT_COUNT]
+    # Checks: line 1 is an Absorb line, line 52 (the Aegis Shield's) is "Immune: Stone", line 64 is the Reraise line.
+    if not effects[0].startswith(encode('Absorb')) or not (effects[51].startswith(encode('Immune')) and encode('Stone') in effects[51]) or \
+            encode('Reraise') not in effects[63]:
+        raise ValueError('effect lines do not hold the expected text')
+    return effects
+
+
+def unit_info_page_art(entry):
+    art = entry(PAGE_ART)
+    if len(art) != PAGE_ART_SIZE:
+        raise ValueError('Unit Info page art has an unexpected size')
+    page_tiles = art[PAGE_TILES_AT:PAGE_TILES_AT + PAGE_TILE_BYTES]
+    page_palettes = art[PAGE_PALETTES_AT:PAGE_PALETTES_AT + PAGE_PALETTE_BYTES]
+    # Checks: the A tag (tile 188) is drawn, and its palette (14) is mostly green (the tag's colour).
+    tag_a = page_tiles[188 * 32:192 * 32]
+    used = {(b >> s) & 15 for b in tag_a for s in (0, 4)} - {0}
+    greens = sum(1 for v in used if (lambda c: ((c >> 5) & 31) > (c & 31))(struct.unpack_from('<H', page_palettes, 14 * 32 + 2 * v)[0]))
+    if not any(tag_a) or greens * 2 < len(used):
+        raise ValueError('Unit Info page art does not hold the expected pictures')
+    return page_tiles, page_palettes
+
+
+def font(entry):
+    image, table, widths = (entry(name) for name in FONT_FILES)
+    count = struct.unpack_from('<H', image, 0)[0]
+    chars = table[3:].decode('utf-8') if table[:3] == bytes((0xEF, 0xBB, 0xBF)) else ''
+    # Checks: 168 characters, the list starts with space and the alphabet, 'A' is 10 rows tall and 5 wide.
+    if count != 168 or struct.unpack_from('<H', widths, 0)[0] != count or not chars.startswith(HEAD):
+        raise ValueError('font does not have the expected layout')
+    a = struct.unpack_from('<I', image, 2 + 4)[0]
+    if image[a] != 4 + 4 * 10 or widths[2 + 1] != 5:
+        raise ValueError('font does not hold the expected letters')
+    return image, table, widths
+
+
+def judge_art(entry):
+    art = entry(PAGE_ART)
+    if len(art) != PAGE_ART_SIZE:
+        raise ValueError('Judge art has an unexpected size')
+    tiles = art[JUDGE_TILES_AT:JUDGE_TILES_AT + JUDGE_TILE_BYTES]
+    palette = art[JUDGE_PALETTE_AT:JUDGE_PALETTE_AT + 32]
+    # Checks: the sword's tip (top tile row, column 3) is drawn; colour 2 is the palette's white.
+    if not any(tiles[3 * 32:4 * 32]) or struct.unpack_from('<H', palette, 4)[0] & 0x7FFF != 0x77FF:
+        raise ValueError('Judge art does not hold the expected picture')
+    return tiles, palette
+
+
+def build(rom_path):
+    data = rom_path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != ROM_SHA256:
+        raise ValueError('not the verified US cartridge dump (sha256 differs)')
+    files, index, pack_file = ffta2_pack.open_pack(rom_path)
+    pack = data[pack_file['rom_offset']:pack_file['rom_offset'] + pack_file['size']]
+
+    def entry(name):
+        e = index.lookup(name)
+        if e is None:
+            raise ValueError('archive entry not found: ' + name)
+        return unlz10(pack[e.offset:e.offset + e.size])
+
+    groups = read_members(entry(MESSAGES[0]), entry(MESSAGES[1]))
+    forbidden = group_strings(groups[FORBIDDEN_GROUP])
+    privilege = group_strings(groups[PRIVILEGE_GROUP])
+    # Checks that these are the lists the battle's numbers point into.
+    if len(forbidden) != FORBIDDEN_COUNT or len(privilege) != PRIVILEGE_COUNT:
+        raise ValueError('law lists have unexpected sizes')
+    if forbidden[10] != encode('Ranged Weapons') or forbidden[46] != encode('Debuffs') or \
+            not privilege[1].startswith(encode('Power')):
+        raise ValueError('law lists do not hold the expected names')
+    effects = optional('equipment effect lines', lambda: effect_lines(groups))
+    sheets = [entry(name) for name in ICON_SHEETS]
+    palettes = entry(ICON_PALETTES)
+    if any(len(sheet) != ICON_SHEET_BYTES for sheet in sheets) or len(palettes) != ICON_PALETTE_BYTES:
+        raise ValueError('item icons have unexpected sizes')
+    # Checks: every palette has the icons' white highlight (colour 3) and the Khukuri's icon (item 3) is drawn.
+    if any(struct.unpack_from('<H', palettes, 32 * k + 6)[0] & 0x7FFF != 0x77FF for k in range(3)) or             not any(sheets[0][3 * 128:4 * 128]):
+        raise ValueError('item icons do not hold the expected pictures')
+    page_art = optional('Unit Info page art', lambda: unit_info_page_art(entry))
+    font_files = optional('the game font', lambda: font(entry))
+    judge = optional('Judge art', lambda: judge_art(entry))
+    sections = []
+    binary = [(b'ICON', sheets[0] + sheets[1]), (b'ICPL', palettes)]
+    if page_art:
+        binary += [(b'UIOB', page_art[0]), (b'UIOP', page_art[1])]
+    if font_files:
+        binary += [(b'FNTI', font_files[0]), (b'FNTC', font_files[1]), (b'FNTW', font_files[2])]
+    if judge:
+        binary += [(b'JDGB', judge[0]), (b'JDGP', judge[1])]
+    for tag, body in binary:
+        sections.append(tag + struct.pack('<I', len(body)) + body)
+    lists = [(b'LAWF', forbidden), (b'LAWP', privilege)] + ([(b'EQFX', effects)] if effects else [])
+    for tag, names in lists:
+        body = struct.pack('<H', len(names)) + b''.join(struct.pack('<H', len(n)) + n for n in names)
+        sections.append(tag + struct.pack('<I', len(body)) + body)
+    return b'IVWA' + struct.pack('<HH', 1, len(sections)) + b''.join(sections)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--rom', type=Path, required=True)
+    ap.add_argument('--out', type=Path, required=True)
+    a = ap.parse_args(argv)
+    repo = HERE.parent
+    out = a.out.resolve()
+    if out == repo or repo in out.parents:
+        print('--out must be outside the repository (game-derived files never go into git)', file=sys.stderr)
+        return 1
+    try:
+        blob = build(a.rom.resolve())
+    except (OSError, ValueError, IndexError, struct.error) as error:
+        print('widescreen assets not written:', error, file=sys.stderr)
+        return 1
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(out.suffix + '.tmp')
+    tmp.write_bytes(blob)
+    os.replace(tmp, out)
+    print('widescreen assets written:', out, len(blob), 'bytes')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -31,7 +31,11 @@
  *   L2/LT, R2/RT, Start/Options/Menu, Select/Back/Create/Share/View,
  *   DUp DDown DLeft DRight (or Up Down Left Right).
  *   Reserved: L3 (objective panel) and R3 (info). The left stick always
- *   also moves the D-pad. */
+ *   also moves the D-pad.
+ * Save states (keyboard only): SaveState = F5, LoadState = F8 by default;
+ *   "SaveState = F6" rebinds, "none" turns the key off. The menu bar's
+ *   State menu always works. Lines are written only when they differ from
+ *   the defaults, so older files read unchanged. */
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -150,6 +154,20 @@ inline int find_ds(const std::string& name){
     for(unsigned bit=0;bit<12;++bit)if(same_name(name,ds_name(bit)))return static_cast<int>(bit);
     return -1;
 }
+// Keyboard rows of Map::keys: the 12 DS buttons, then two viewer actions
+// (player save states). Actions have keys only, no gamepad buttons.
+constexpr unsigned KEY_ROWS=14,ROW_SAVE_STATE=12,ROW_LOAD_STATE=13;
+inline const char* row_name(unsigned row){ // as written in the file
+    return row<12?ds_name(row):row==ROW_SAVE_STATE?"SaveState":row==ROW_LOAD_STATE?"LoadState":"?";
+}
+inline std::string row_label(unsigned row){ // as shown to the player
+    return row<12?std::string("DS ")+ds_name(row):row==ROW_SAVE_STATE?std::string("Save state"):std::string("Load state");
+}
+inline int find_row(const std::string& name){
+    const int ds=find_ds(name);if(ds>=0)return ds;
+    for(unsigned row=12;row<KEY_ROWS;++row)if(same_name(name,row_name(row)))return static_cast<int>(row);
+    return -1;
+}
 
 // Canonical name of one pad position bit (what the file and the dialog show).
 inline const char* pad_name(uint32_t bit){
@@ -192,12 +210,12 @@ inline const char* reserved_vk(unsigned vk){
 
 // ---------------------------------------------------------------- the map
 struct Map {
-    std::array<std::vector<int>,12> keys; // key_names() indices per DS button
+    std::array<std::vector<int>,KEY_ROWS> keys; // key_names() indices per DS button, then the actions
     viewer_pad::PadMap pad;
     Map(){
-        // Today's built-in keyboard mapping (unchanged from v0.1).
-        const char* const defaults[12]={"Z,A","X,B","Shift","Enter","Right","Left","Up","Down","W","Q","S","Y"};
-        for(unsigned bit=0;bit<12;++bit){
+        // Today's built-in keyboard mapping (unchanged from v0.1), then save/load state.
+        const char* const defaults[KEY_ROWS]={"Z,A","X,B","Shift","Enter","Right","Left","Up","Down","W","Q","S","Y","F5","F8"};
+        for(unsigned bit=0;bit<KEY_ROWS;++bit){
             std::string list=defaults[bit],item;
             for(size_t i=0;i<=list.size();++i){
                 if(i==list.size() || list[i]==','){keys[bit].push_back(find_key(item));item.clear();}
@@ -211,6 +229,23 @@ struct Map {
         for(unsigned bit=0;bit<12;++bit)for(int k:keys[bit])t[key_names()[static_cast<size_t>(k)].vk]|=1u<<bit;
         return t;
     }
+    // Win32 virtual key -> viewer action (0 none, else row-11: 1 save state, 2 load state).
+    std::array<uint8_t,256> win32_actions() const{
+        std::array<uint8_t,256> t{};
+        for(unsigned row=12;row<KEY_ROWS;++row)for(int k:keys[row])t[key_names()[static_cast<size_t>(k)].vk]=static_cast<uint8_t>(row-11);
+        return t;
+    }
+    // SDL scancode -> viewer action, as above.
+    std::array<uint8_t,512> sdl_actions() const{
+        std::array<uint8_t,512> t{};
+        for(unsigned row=12;row<KEY_ROWS;++row)for(int k:keys[row]){
+            const KeyName& n=key_names()[static_cast<size_t>(k)];
+            if(n.sdl1)t[n.sdl1]=static_cast<uint8_t>(row-11);
+            if(n.sdl2)t[n.sdl2]=static_cast<uint8_t>(row-11);
+        }
+        return t;
+    }
+    bool default_keys(unsigned row) const{return keys[row]==Map{}.keys[row];}
     // SDL scancode (0..511) -> DS button bits.
     std::array<uint32_t,512> sdl_table() const{
         std::array<uint32_t,512> t{};
@@ -233,7 +268,7 @@ struct Map {
     // was taken from.
     uint32_t set_key(unsigned bit,int key,bool add){
         uint32_t moved=0;
-        for(unsigned other=0;other<12;++other){
+        for(unsigned other=0;other<KEY_ROWS;++other){
             auto& list=keys[other];
             for(size_t i=0;i<list.size();)if(list[i]==key){if(other!=bit)moved|=1u<<other;list.erase(list.begin()+static_cast<std::ptrdiff_t>(i));}else ++i;
         }
@@ -250,6 +285,7 @@ struct Map {
     }
     bool operator==(const Map& other) const{
         for(unsigned bit=0;bit<12;++bit)if(keys[bit]!=other.keys[bit] || pad.pad[bit]!=other.pad.pad[bit])return false;
+        for(unsigned row=12;row<KEY_ROWS;++row)if(keys[row]!=other.keys[row])return false;
         return true;
     }
 };
@@ -274,7 +310,7 @@ inline std::vector<std::string> split_list(const std::string& value){
 
 inline Parsed parse(const std::string& text){
     Parsed result;
-    std::array<int,12> key_line{},pad_line{}; // where each DS button was last set (duplicate notes)
+    std::array<int,KEY_ROWS> key_line{};std::array<int,12> pad_line{}; // where each row was last set (duplicate notes)
     size_t start=0;int number=0;
     if(text.size()>=3 && static_cast<unsigned char>(text[0])==0xEF && static_cast<unsigned char>(text[1])==0xBB &&
        static_cast<unsigned char>(text[2])==0xBF)start=3; // UTF-8 byte order mark (Notepad)
@@ -291,10 +327,11 @@ inline Parsed parse(const std::string& text){
         std::string name=trim(line.substr(0,eq));const std::string value=trim(line.substr(eq+1));
         bool pad=false;
         if(name.size()>4 && same_name(name.substr(0,4),"pad.")){pad=true;name=trim(name.substr(4));}
-        const int ds=find_ds(name);
-        if(ds<0){fail("unknown DS button \""+name+"\" (use A B X Y L R Start Select Up Down Left Right); line ignored");continue;}
+        const int ds=find_row(name);
+        if(ds<0){fail("unknown DS button \""+name+"\" (use A B X Y L R Start Select Up Down Left Right, SaveState or LoadState); line ignored");continue;}
         const unsigned bit=static_cast<unsigned>(ds);
-        const std::string who=std::string(pad?"pad.":"")+ds_name(bit);
+        const std::string who=std::string(pad?"pad.":"")+row_name(bit);
+        if(pad && bit>=12){fail(who+": save states use keyboard keys only (the State menu also works); line ignored");continue;}
         if(value.empty()){fail(who+" has no value (write \"none\" to leave it unbound); keeping the default");continue;}
         const std::vector<std::string> items=split_list(value);
         const bool none=items.size()==1 && same_name(items[0],"none");
@@ -333,7 +370,7 @@ inline Parsed parse(const std::string& text){
     const auto& names=key_names();
     for(size_t k=0;k<names.size();++k){
         std::string on;int count=0;
-        for(unsigned bit=0;bit<12;++bit)for(int have:result.map.keys[bit])if(have==static_cast<int>(k)){on+=on.empty()?"":" and ";on+=ds_name(bit);++count;}
+        for(unsigned bit=0;bit<KEY_ROWS;++bit)for(int have:result.map.keys[bit])if(have==static_cast<int>(k)){on+=on.empty()?"":" and ";on+=row_name(bit);++count;}
         if(count>1)result.notes.push_back({0,std::string("key ")+names[k].name+" presses "+on+" together"});
     }
     return result;
@@ -352,7 +389,7 @@ inline std::string rewrite(const std::string& original,const Map& map){
     if(bom){out=text.substr(0,3);text.erase(0,3);}
     const std::string eol=text.find("\r\n")!=std::string::npos?"\r\n":"\n";
     auto value=[&](bool pad,unsigned bit){return pad?map.describe_pad(bit):map.describe_keys(bit);};
-    std::array<bool,24> written{}; // keyboard 0..11, pad 12..23
+    std::array<bool,KEY_ROWS+12> written{}; // keyboard rows 0..13, pad KEY_ROWS..KEY_ROWS+11
     size_t start=0;
     while(start<text.size()){
         size_t end=text.find('\n',start);const bool last=end==std::string::npos;if(last)end=text.size();
@@ -364,8 +401,8 @@ inline std::string rewrite(const std::string& original,const Map& map){
         if(eq!=std::string::npos && !trim(head).empty() && trim(head)[0]!='['){
             std::string name=trim(head.substr(0,eq));bool pad=false;
             if(name.size()>4 && same_name(name.substr(0,4),"pad.")){pad=true;name=trim(name.substr(4));}
-            const int ds=find_ds(name);
-            if(ds>=0){
+            const int ds=find_row(name);
+            if(ds>=0 && !(pad && ds>=12)){
                 const unsigned bit=static_cast<unsigned>(ds);
                 const size_t lead=head.find_first_not_of(" \t");
                 std::string rebuilt=head.substr(0,lead)+trim(head.substr(0,eq))+" = "+value(pad,bit);
@@ -374,21 +411,23 @@ inline std::string rewrite(const std::string& original,const Map& map){
                     const std::string gap=content==std::string::npos?std::string():head.substr(content+1);
                     rebuilt+=(gap.empty()?std::string(" "):gap)+line.substr(comment);
                 }
-                line=rebuilt;written[(pad?12u:0u)+bit]=true;
+                line=rebuilt;written[(pad?KEY_ROWS:0u)+bit]=true;
             }
         }
         out+=line;
         if(!last)out+=cr?"\r\n":"\n";
     }
     bool header=false;
-    for(unsigned i=0;i<24;++i){
-        if(written[i])continue;
+    // DS buttons (keyboard, then pad), then save-state keys only when changed from the defaults.
+    for(unsigned i=0;i<26;++i){
+        const bool is_pad=i>=12 && i<24;const unsigned row=i<12?i:i<24?i-12:i-12;
+        if(written[(is_pad?KEY_ROWS:0u)+row] || (row>=12 && map.default_keys(row)))continue;
         if(!header){
             if(!out.empty() && out.back()!='\n')out+=eol;
             out+=std::string(original.empty()?"# Project Ivalice controls (see docs/CONTROLS.md)":"# Added by the Controls window")+eol;
             header=true;
         }
-        out+=std::string(i>=12?"pad.":"")+ds_name(i%12)+" = "+value(i>=12,i%12)+eol;
+        out+=std::string(is_pad?"pad.":"")+row_name(row)+" = "+value(is_pad,row)+eol;
     }
     return out;
 }

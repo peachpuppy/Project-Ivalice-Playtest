@@ -51,6 +51,22 @@ class RecipeRules(unittest.TestCase):
         other = {'@IVALICE_PRIVATE@': '/srv/t', '@IVALICE_HOME@': '/srv/t/home'}
         self.assertIn(b'/srv/t/DevBoot', R.unscrub(scrubbed, other))
 
+    def test_template_match_on_posix_paths(self):
+        # Windows template: a C file with the POSIX token, a JSON file with the JSON token. On Linux the
+        # three spellings of /srv/t are one text, so the token form is found by the exact hash.
+        c_template = b'const char* p="@IVALICE_PRIVATE_POSIX@/DevBoot";'
+        json_template = b'{"r": "@IVALICE_PRIVATE_JSON@/ROMs/x.nds", "n": "@IVALICE_NDSRECOMP_JSON@"}'
+        linux = {'@IVALICE_PRIVATE@': '/srv/t', '@IVALICE_NDSRECOMP@': '/opt/nr', '@IVALICE_HOME@': '/srv/t/home'}
+        for template in (c_template, json_template):
+            data = R.unscrub(template, linux)
+            self.assertNotIn(b'@IVALICE', data)
+            self.assertTrue(R.template_matches(data, linux, R.sha256(template)))
+            self.assertFalse(R.template_matches(data + b' ', linux, R.sha256(template)))
+        windows = {'@IVALICE_PRIVATE@': 'D:\\Owner\\Private'}
+        data = R.unscrub(c_template, windows)
+        self.assertTrue(R.template_matches(data, windows, R.sha256(c_template)))
+        self.assertFalse(R.template_matches(data, windows, R.sha256(json_template)))
+
     def test_publishable_rejects_bytes_and_paths(self):
         R.check_publishable('ok.toml', b'[[entry_point]]\naddr=33670580\nmode="thumb"\n')
         with self.assertRaises(ValueError):

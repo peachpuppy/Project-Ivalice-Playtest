@@ -10,12 +10,16 @@
 #include "dev_frame_profile.h"
 #include "NDS.h"
 #include "GPU3D_Soft.h"
+#include "dev_snapshot.h"
 #include "vram.h"
 #include "dev_ui_shift.hpp"
+#include "dev_ui_system.hpp"
 #include "dev_wide_effect.hpp"
 #include <memory>
 #include <array>
+#include <vector>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <thread>
 #include <mutex>
@@ -323,6 +327,7 @@ static void poly_dump(){
 // (only when equal on both sides of a row, i.e. a pure vertical gradient),
 // textured pieces keep 1 texel per pixel by extending their texture coordinate
 // and repeating the texture horizontally. Presentation only.
+constexpr int32_t screen_layer_depth=16600000; // v0.4: whole-screen layers just in front of the far plane (see below)
 constexpr int32_t backdrop_depth=16760000; // far-plane backdrop pieces ~16.77M; drifting clouds ~16.6M and distant terrain tiles ~16.1-16.35M stay as drawn
 static int backdrop_mode=-1;
 static uint64_t backdrop_ids[2];static uint32_t backdrop_clear_id;
@@ -332,8 +337,9 @@ static int backdrop_on(){
     return backdrop_mode;
 }
 static unsigned long long backdrop_widened,backdrop_refused;
+static bool screen_layer_widened; // v0.4: a whole-screen layer nearer than the far plane was widened (the intro shaft)
 static void widen_backdrop(){
-    backdrop_ids[0]=backdrop_ids[1]=0;
+    backdrop_ids[0]=backdrop_ids[1]=0;screen_layer_widened=false;
     if(!backdrop_on() && !spell_wings.enabled())return;
     auto& gpu=device();
     const int width=static_cast<int>(gpu.GetRenderWidth()),extra=(width-256)/2;
@@ -341,17 +347,23 @@ static void widen_backdrop(){
     backdrop_clear_id=(gpu.RenderClearAttr1>>24)&63u;
     if(!backdrop_on())return;
     static std::array<melonDS::Vertex*,512> moved;unsigned moved_n=0;
+    const bool spell_pair=spell_wings.enabled() && dev_wide_effect::SpellWings::pair_present(gpu,extra);
     for(unsigned i=0;i<gpu.RenderNumPolygons;++i){
         melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
         if(p->Degenerate || p->NumVertices!=4 || p->PerspectiveProjection || p->Type)continue;
         int32_t z=INT32_MAX;for(unsigned v=0;v<4;++v)z=std::min(z,p->FinalZ[v]);
-        if(z<backdrop_depth)continue;
+        if(z<screen_layer_depth)continue;
+        if(spell_pair && dev_wide_effect::SpellWings::is_layer(*p,extra))continue; // the spell pair (Gravity Flux etc.): its strips extend it
         int x0=INT32_MAX,x1=INT32_MIN,y0=INT32_MAX,y1=INT32_MIN;
         for(unsigned v=0;v<4;++v){const melonDS::Vertex* q=p->Vertices[v];
             x0=std::min(x0,q->FinalPosition[0]);x1=std::max(x1,q->FinalPosition[0]);y0=std::min(y0,q->FinalPosition[1]);y1=std::max(y1,q->FinalPosition[1]);}
         // The game's quads run from DS x 0 to 255 (the last column stays uncovered on the DS) or 256.
         const bool left=x0==extra,right=x1==extra+255 || x1==extra+256;
         if(!left && !right)continue;
+        // v0.4: nearer than the far plane only a whole-screen layer (both old edges,
+        // full height) widens: the intro's falling shaft (16.65M, 966-75 dump 12000).
+        // Drifting clouds and distant tiles at that depth stay as drawn.
+        if(z<backdrop_depth && !(left && right && y0<=0 && y1>=191))continue;
         // Axis-aligned rectangle: corner [row][column].
         melonDS::Vertex* c[2][2]{};bool ok=x1>x0 && y1>y0;
         for(unsigned v=0;v<4 && ok;++v){melonDS::Vertex* q=p->Vertices[v];
@@ -371,8 +383,17 @@ static void widen_backdrop(){
             auto texel=[](int y0,int y1,int x,int xdiff){
                 const int64_t v=y0==y1?y0:y0<y1?y0+int64_t(y1-y0)*x/xdiff:y1+int64_t(y0-y1)*(xdiff-x)/xdiff;return v>>4;};
             auto same=[&](int b0,int b1){for(int k=0;k<n;++k)if(texel(a0,a1,k,n)!=texel(b0,b1,k+(x0-nx0),m))return false;return true;};
-            if(ok && left && right){
-                ok=(a1-a0)%n==0;const int ds=ok?(a1-a0)/n:0;s0=a0-ds*(x0-nx0);s1=a1+ds*(nx1-x1);
+            if(ok && left && right && (a1-a0)%n==0){
+                const int ds=(a1-a0)/n;s0=a0-ds*(x0-nx0);s1=a1+ds*(nx1-x1);
+            }else if(ok && left && right){
+                // v0.4: a slope that is not a whole number per pixel (the shaft: 4096 over
+                // 255 px): extend both ends at the game's slope and pick the nearest pair
+                // whose texels match on every original pixel.
+                const double slope=double(a1-a0)/n;bool found=false;
+                const int i0=static_cast<int>(std::lround(a0-slope*(x0-nx0))),i1=static_cast<int>(std::lround(a1+slope*(nx1-x1)));
+                for(int d0=-16;d0<=16 && !found;++d0)for(int d1=-16;d1<=16 && !found;++d1)
+                    if(same(i0+d0,i1+d1)){found=true;s0=i0+d0;s1=i1+d1;}
+                ok=found;
             }else if(ok){
                 // One side moves: keep the game's own slope (e.g. 128 texels squeezed into 127 px)
                 // and pick the nearest end value whose texels match on every original pixel.
@@ -400,6 +421,7 @@ static void widen_backdrop(){
         if(p->XBottom==x0 && left)p->XBottom=0;else if(p->XBottom==x1 && right)p->XBottom=width;
         if(textured)p->TexParam|=1u<<16; // repeat in s (the game tiles these textures side by side)
         backdrop_ids[p->Translucent?1:0]|=1ull<<((p->Attr>>24)&63u);
+        if(z<backdrop_depth)screen_layer_widened=true;
         ++backdrop_widened;
     }
 }
@@ -476,6 +498,13 @@ static void widen_menu_backdrop(int extra){
 // 16:9 edges (dev_ui::menu_fill). Runs every frame the map frame is present, like
 // the menu backdrop, so the width gate sees the strips covered. Presentation only.
 static unsigned menu_fill_frames;
+static std::array<melonDS::Polygon,8*dev_ui::panel_copies_max+1> area_fill_poly;static std::array<melonDS::Vertex,4*(8*dev_ui::panel_copies_max+1)> area_fill_vtx;
+static unsigned area_fill_base,area_fill_count; // v0.4: panel copies appended to this frame's list (removed at the next VBlank)
+static unsigned overworld_frames; // v0.4: frames whose overworld map was moved to fill the 16:9 view
+static unsigned area_panel_frames; // v0.4: frames whose area-map location panel was re-laid (restyle_area_map)
+static unsigned config_frames;     // v0.4.0: frames whose Config help box was re-laid (restyle_config)
+static unsigned save_text_frames;  // v0.4.0: frames whose Save/Load page text was set at DS spacing (save_page_text)
+static unsigned save_header_frames; // v0.4.0: frames whose Save/Load header bar spans the 16:9 width (restyle_save_header)
 static void widen_menu_fill(int extra){
     auto& gpu=device();const int width=static_cast<int>(gpu.GetRenderWidth());bool any=false;
     for(unsigned i=0;i<gpu.RenderNumPolygons;++i){
@@ -494,6 +523,17 @@ static void widen_menu_fill(int extra){
         any=true;
     }
     menu_fill_frames+=any;
+}
+extern "C" unsigned dev_geometry_stage_cards(){
+    auto& gpu=device();unsigned n=0;
+    for(unsigned i=0;i<gpu.RenderNumPolygons;++i){
+        const melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+        if(p->Degenerate || !p->NumVertices)continue;
+        int32_t z=INT32_MAX;int x0=INT32_MAX,x1=INT32_MIN;
+        for(unsigned v=0;v<p->NumVertices;++v){z=std::min(z,p->FinalZ[v]);x0=std::min(x0,p->Vertices[v]->FinalPosition[0]);x1=std::max(x1,p->Vertices[v]->FinalPosition[0]);}
+        n+=z<3000000 && x1-x0>=64;
+    }
+    return n;
 }
 extern "C" unsigned dev_geometry_wide_scene(){
     constexpr int32_t world_depth=13700000; // battle terrain >= ~13.7M; screen cards and the area map are nearer
@@ -540,6 +580,7 @@ static bool widen_menu_frame(int extra){
 }
 extern "C" int dev_geometry_backdrop_enabled(){return backdrop_on() || spell_wings.enabled();}
 extern "C" int dev_geometry_wide_effect_active(){return spell_wings.active();}
+extern "C" int dev_geometry_screen_layer_active(){return screen_layer_widened;}
 extern "C" void dev_geometry_backdrop_ids(uint64_t* opaque,uint64_t* translucent,uint32_t* clear_id){
     *opaque=backdrop_ids[0];*translucent=backdrop_ids[1];*clear_id=backdrop_clear_id;
     spell_wings.coverage_ids(*opaque, *translucent);
@@ -548,11 +589,502 @@ extern "C" void dev_geometry_backdrop_report(){
     if(spell_wings.enabled())std::fprintf(stderr,"DEV_WIDE_EFFECTS paired_frames=%llu\n",spell_wings.widened_frames());
     if(backdrop_mode>0)std::fprintf(stderr,"DEV_WIDE_BACKDROP widened=%llu refused=%llu\n",backdrop_widened,backdrop_refused);
     if(menu_fill_frames)std::fprintf(stderr,"DEV_WIDE_MENU_FILL frames=%u\n",menu_fill_frames);
+    if(overworld_frames)std::fprintf(stderr,"DEV_WIDE_OVERWORLD frames=%u\n",overworld_frames);
+    if(area_panel_frames)std::fprintf(stderr,"DEV_WIDE_AREA_PANEL frames=%u\n",area_panel_frames);
+    if(config_frames)std::fprintf(stderr,"DEV_WIDE_CONFIG frames=%u\n",config_frames);
+    if(save_text_frames)std::fprintf(stderr,"DEV_WIDE_SAVE_TEXT frames=%u\n",save_text_frames);
+    if(save_header_frames)std::fprintf(stderr,"DEV_WIDE_SAVE_HEADER frames=%u\n",save_header_frames);
 }
 extern "C" const uint32_t* dev_geometry_wide_attributes(int y){return device().GetAttrLine(y);}
+// ---- v0.4 area map: region badge and location panel (owner brief 2026-11-30) ----
+// Presentation only, on the polygon list after the edge move, only while the area
+// map's frame is widened. Layout rules: dev_ui::region_badge / dev_ui::flow_panel.
+static void move_poly(melonDS::Polygon* p,int dx,int dy);
+// Move a set of polygons, each shared vertex once.
+static void move_poly_list(melonDS::Polygon* const* ps,unsigned n,int dx,int dy){
+    static std::array<melonDS::Vertex*,512> done;unsigned dn=0;
+    for(unsigned k=0;k<n;++k){melonDS::Polygon* p=ps[k];
+        for(unsigned v=0;v<p->NumVertices;++v){melonDS::Vertex* q=p->Vertices[v];
+            if(std::find(done.begin(),done.begin()+dn,q)!=done.begin()+dn)continue;
+            if(dn<done.size())done[dn++]=q;
+            q->FinalPosition[0]+=dx;q->HiresPosition[0]+=dx*16;q->FinalPosition[1]+=dy;q->HiresPosition[1]+=dy*16;}
+        p->XTop+=dx;p->XBottom+=dx;p->YTop+=dy;p->YBottom+=dy;}
+}
+static void move_poly(melonDS::Polygon* p,int dx,int dy){
+    for(unsigned v=0;v<p->NumVertices;++v){melonDS::Vertex* q=p->Vertices[v];
+        q->FinalPosition[0]+=dx;q->HiresPosition[0]+=dx*16;q->FinalPosition[1]+=dy;q->HiresPosition[1]+=dy*16;}
+    p->XTop+=dx;p->XBottom+=dx;p->YTop+=dy;p->YBottom+=dy;
+}
+// A character cell: one 16x16 quad from a 2-bit, 16-texel-wide strip of rendered characters.
+static bool glyph_cell(const melonDS::Polygon* p,const dev_ui::Card& c){
+    const int w=c.x1-c.x0+1,h=c.y1-c.y0+1;
+    return p->NumVertices==4 && !p->Degenerate && (w==15 || w==16) && h==16 && ((p->TexParam>>26)&7u)==2u && ((p->TexParam>>20)&7u)==1u;
+}
+// Rightmost inked column of a character cell (-1 = blank). 2 bits per texel, 4 texels per byte, low bits first.
+static int glyph_ink_right(const melonDS::Polygon* p,const uint8_t* tex){
+    int t=INT32_MAX;for(unsigned v=0;v<4;++v)t=std::min<int>(t,p->Vertices[v]->TexCoords[1]);
+    const uint32_t base=(p->TexParam&0xFFFFu)*8u+static_cast<uint32_t>(std::max(0,t>>4))*4u;
+    int right=-1;
+    for(uint32_t row=0;row<16;++row)for(int col=0;col<16;++col)
+        if((tex[(base+row*4u+static_cast<uint32_t>(col/4))&0x7FFFFu]>>((col%4)*2))&3u)right=std::max(right,col);
+    return right;
+}
+// A blank cell (a space): all 64 bytes of its 16 rows are colour 0.
+static bool glyph_blank(const melonDS::Polygon* p,const uint8_t* tex){
+    int t=INT32_MAX;for(unsigned v=0;v<4;++v)t=std::min<int>(t,p->Vertices[v]->TexCoords[1]);
+    const uint32_t base=(p->TexParam&0xFFFFu)*8u+static_cast<uint32_t>(std::max(0,t>>4))*4u;
+    for(uint32_t k=0;k<64;++k)if(tex[(base+k)&0x7FFFFu])return false;
+    return true;
+}
+// Set a character cell down with its top-left at (x, y) (middle-256 x), exactly
+// dev_ui::panel_cell wide: its left vertices at x, its right vertices 16 px on.
+static void place_cell(melonDS::Polygon* p,int x,int y,int extra){
+    int xmin=INT32_MAX,ymin=INT32_MAX;
+    for(unsigned v=0;v<p->NumVertices;++v){xmin=std::min(xmin,p->Vertices[v]->FinalPosition[0]);ymin=std::min(ymin,p->Vertices[v]->FinalPosition[1]);}
+    for(unsigned v=0;v<p->NumVertices;++v){melonDS::Vertex* q=p->Vertices[v];
+        const int nx=x+extra+(q->FinalPosition[0]==xmin?0:dev_ui::panel_cell),dy=y-ymin;
+        q->HiresPosition[0]+=(nx-q->FinalPosition[0])*16;q->FinalPosition[0]=nx;
+        q->HiresPosition[1]+=dy*16;q->FinalPosition[1]+=dy;}
+    p->XTop=p->Vertices[p->VTop]->FinalPosition[0];p->XBottom=p->Vertices[p->VBottom]->FinalPosition[0];
+    p->YTop=p->Vertices[p->VTop]->FinalPosition[1];p->YBottom=p->Vertices[p->VBottom]->FinalPosition[1];
+}
+// `ftex`/`fpal`: the frame's texture, found before the frame was widened (its borders are then off the old edges).
+static void restyle_area_map(int extra,uint32_t ftex,uint32_t fpal){
+    auto& gpu=device();
+    // Region badge: with the frame's corner, once (the blue ring is two identical
+    // translucent layers in the game itself; both move together). Owner: a small inset,
+    // so the ring (which starts 2 px left of the DS edge) is whole in 16:9, and the region
+    // name on clear parchment beside the ring and below the frame's top bar.
+    {
+        static std::array<melonDS::Polygon*,64> art,letters;unsigned an=0,ln=0;
+        for(unsigned i=0;i<gpu.RenderNumPolygons;++i){
+            melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+            if(p->Degenerate || !p->NumVertices)continue;
+            int32_t z=INT32_MAX;for(unsigned v=0;v<p->NumVertices;++v)z=std::min(z,p->FinalZ[v]);
+            const dev_ui::Card c=middle_box(p,extra);
+            const bool letter=((p->TexParam>>26)&7u)==2u && ((p->TexParam>>20)&7u)==1u; // 2-bit, 16-texel-wide character strip
+            // The region name's letters: the whole top row at badge depth, however long the
+            // name ("The Bisga Greenlands" runs past x 80).
+            if(letter && dev_ui::region_name_letter(c,z)){if(ln<letters.size())letters[ln++]=p;continue;}
+            if(!letter && dev_ui::region_badge(c,z) && an<art.size())art[an++]=p;
+        }
+        int art_left=INT32_MAX,art_right=INT32_MIN,letter_left=INT32_MAX;
+        for(unsigned k=0;k<an;++k){const dev_ui::Card c=middle_box(art[k],extra);
+            if(c.x0>-10)art_left=std::min(art_left,c.x0); // the ring and picture (the backing discs run past the DS edge by design)
+            art_right=std::max(art_right,c.x1);}
+        for(unsigned k=0;k<ln;++k)letter_left=std::min(letter_left,middle_box(letters[k],extra).x0);
+        // Inset: the ring's left edge 2 px inside the 16:9 edge (it was 2 px outside the DS edge).
+        const int art_dx=an && art_left!=INT32_MAX?(-extra+dev_ui::badge_inset)-art_left:-extra;
+        for(unsigned k=0;k<an;++k)move_poly(art[k],art_dx,0);
+        if(ln){const int ring_right=an?art_right+art_dx:-extra;
+            move_poly_list(letters.data(),ln,ring_right+dev_ui::badge_name_gap-letter_left,dev_ui::badge_name_drop);}
+    }
+    // Location panel: its parchment pieces end at the bottom; their top row is the panel's.
+    int top=INT32_MAX;
+    for(unsigned i=0;i<gpu.RenderNumPolygons;++i){
+        const melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+        if(p->Degenerate || p->NumVertices!=4 || p->TexParam!=ftex || p->TexPalette!=fpal)continue;
+        const dev_ui::Card c=middle_box(p,extra);
+        if(c.y1>=190 && c.y0>=100 && c.y1-c.y0+1>=40)top=std::min(top,c.y0);
+    }
+    if(top==INT32_MAX)return;
+    constexpr int cap=256;
+    static std::array<melonDS::Polygon*,cap> name,desc;static std::array<dev_ui::PanelGlyph,cap> name_g,desc_g;
+    int nn=0,nd=0;
+    static std::array<uint8_t,512*1024> tex;bool tex_read=false;
+    for(unsigned i=0;i<gpu.RenderNumPolygons;++i){
+        melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+        const dev_ui::Card c=middle_box(p,extra);
+        if(!glyph_cell(p,c))continue;
+        if(c.y0>=top-16 && c.y0<=top-8 && nn<cap){name[static_cast<size_t>(nn)]=p;name_g[static_cast<size_t>(nn++)]={dev_ui::ds_cell_left(c.x0,c.x1),c.y0,false};}
+        else if(c.y0>=top && c.y0<192 && nd<cap){
+            if(!tex_read){nds_vram_copy_texture(tex.data());tex_read=true;}
+            desc[static_cast<size_t>(nd)]=p;desc_g[static_cast<size_t>(nd++)]={dev_ui::ds_cell_left(c.x0,c.x1),c.y0,glyph_blank(p,tex.data())};
+        }
+    }
+    if(!nd)return;
+    // Reading order (rows, then columns).
+    auto order=[](std::array<melonDS::Polygon*,cap>& ps,std::array<dev_ui::PanelGlyph,cap>& gs,int n){
+        for(int a=1;a<n;++a)for(int b=a;b>0;--b){
+            const auto& l=gs[static_cast<size_t>(b-1)];const auto& r=gs[static_cast<size_t>(b)];
+            if(l.y<r.y || (l.y==r.y && l.x<=r.x))break;
+            std::swap(gs[static_cast<size_t>(b-1)],gs[static_cast<size_t>(b)]);std::swap(ps[static_cast<size_t>(b-1)],ps[static_cast<size_t>(b)]);
+        }
+    };
+    order(name,name_g,nn);order(desc,desc_g,nd);
+    // A line's last character has no next cell to measure its advance from: take its ink
+    // width plus the offset the other characters on this screen show (advance - ink edge).
+    {
+        std::array<int,32> seen{};int offset=2;
+        for(int k=0;k+1<nd;++k){const auto& a=desc_g[static_cast<size_t>(k)];const auto& b=desc_g[static_cast<size_t>(k+1)];
+            if(a.space || b.y!=a.y)continue;
+            const int ink=glyph_ink_right(desc[static_cast<size_t>(k)],tex.data()),d=b.x-a.x-ink;
+            if(ink>=0 && d>=0 && d<32)++seen[static_cast<size_t>(d)];}
+        for(int d=0,best=0;d<32;++d)if(seen[static_cast<size_t>(d)]>best){best=seen[static_cast<size_t>(d)];offset=d;}
+        for(int k=0;k<nd;++k){auto& a=desc_g[static_cast<size_t>(k)];
+            if(a.space || (k+1<nd && desc_g[static_cast<size_t>(k+1)].y==a.y))continue;
+            const int ink=glyph_ink_right(desc[static_cast<size_t>(k)],tex.data());if(ink>=0){a.adv=ink+offset;a.mark=ink<=2;}} // a mark is 1 px plus its 1-px shadow
+        if(nn){const int ink=glyph_ink_right(name[static_cast<size_t>(nn-1)],tex.data());if(ink>=0)name_g[static_cast<size_t>(nn-1)].adv=ink+offset;}
+    }
+    int origin=INT32_MAX;for(int k=0;k<nd;++k)origin=std::min(origin,desc_g[static_cast<size_t>(k)].x);
+    static std::array<std::array<int,2>,cap> name_at,desc_at;
+    const dev_ui::PanelFlow f=dev_ui::flow_panel(name_g.data(),nn,desc_g.data(),nd,origin-extra,240+extra,top,name_at,desc_at);
+    const int grow=f.grow*dev_ui::panel_line_pitch;
+    // The location keeps the game's own name ink (light with a dark edge, like the region
+    // name over the map): the emphasis the owner asked for, in the game's colours.
+    // Each cell is set down at its new origin exactly 16 px wide (dev_ui::ds_cell_left: cells
+    // right of the centre arrive 1 px left, and 15 wide when they cross it), so every letter
+    // keeps the DS spacing to its neighbours.
+    for(int k=0;k<nn;++k){const size_t u=static_cast<size_t>(k);place_cell(name[u],name_at[u][0],name_at[u][1],extra);}
+    for(int k=0;k<nd;++k){const size_t u=static_cast<size_t>(k);place_cell(desc[u],desc_at[u][0],desc_at[u][1],extra);}
+    if(poly_dump_now){ // diagnostic: each panel cell's DS origin and where it went (wide x)
+        auto log=[&](const char* kind,std::array<melonDS::Polygon*,cap>& ps,std::array<dev_ui::PanelGlyph,cap>& gs,int n){
+            for(int k=0;k<n;++k){const melonDS::Polygon* p=ps[static_cast<size_t>(k)];int x0=INT32_MAX,x1=INT32_MIN,y0=INT32_MAX;
+                for(unsigned v=0;v<p->NumVertices;++v){x0=std::min(x0,p->Vertices[v]->FinalPosition[0]);x1=std::max(x1,p->Vertices[v]->FinalPosition[0]);y0=std::min(y0,p->Vertices[v]->FinalPosition[1]);}
+                std::fprintf(stderr,"DEV_AREA_GLYPH %s %d ds=%d,%d to=%d..%d,%d space=%d\n",kind,k,gs[static_cast<size_t>(k)].x,gs[static_cast<size_t>(k)].y,x0,x1,y0,gs[static_cast<size_t>(k)].space?1:0);}};
+        log("name",name,name_g,nn);log("desc",desc,desc_g,nd);
+    }
+    // The separate name strip goes. For longer text the panel grows upward without
+    // stretching: each parchment piece keeps its top rows (to panel_split) at the new top,
+    // and an added copy draws the rest from panel_split-grow down to the bottom, so a
+    // few plain middle rows are drawn twice and every row stays 1 texel per pixel.
+    static std::array<melonDS::Polygon*,8> pieces;unsigned pn=0;
+    // The picture (32x48) stays at the panel's top edge (owner: one continuous top border).
+    melonDS::Polygon* picture=nullptr;
+    for(unsigned i=0;i<gpu.RenderNumPolygons;++i){melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+        if(p->Degenerate || p->NumVertices!=4)continue;
+        const dev_ui::Card c=middle_box(p,extra);
+        if(c.x1-c.x0+1==32 && c.y1-c.y0+1==48 && c.y0>=top && c.y0<=top+4)picture=p;}
+    if(grow && picture)move_poly(picture,0,-grow);
+    for(unsigned i=0;i<gpu.RenderNumPolygons;++i){
+        melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+        if(p->Degenerate || p->NumVertices!=4 || p->TexParam!=ftex || p->TexPalette!=fpal)continue;
+        const dev_ui::Card c=middle_box(p,extra);
+        if(c.y1==top-1 && c.y1-c.y0+1>=8 && c.y1-c.y0+1<=14){p->Degenerate=true;continue;}
+        if(grow && c.y1>=190 && c.y0==top && pn<pieces.size())pieces[pn++]=p;
+    }
+    // The copies that fill the grown panel (dev_ui::panel_copies; one for up to 2 rows).
+    std::array<dev_ui::PanelCopy,dev_ui::panel_copies_max> copies{};int cn=0;
+    if(grow && pn){int height=0;for(unsigned k=0;k<pn;++k){const dev_ui::Card c=middle_box(pieces[k],extra);height=std::max(height,c.y1-top+1);}
+        cn=dev_ui::panel_copies(height,grow,copies.data());}
+    const bool can_add=!spell_wings.active() && !area_fill_count &&
+                       gpu.RenderNumPolygons+pn*static_cast<unsigned>(cn)+1<=gpu.RenderPolygonRAM.size();
+    if(can_add)area_fill_base=gpu.RenderNumPolygons;
+    unsigned added=0;
+    if(grow && pn && cn>0 && can_add){
+        const int split=dev_ui::panel_split,new_top=top-grow;
+        for(unsigned k=0;k<pn;++k)for(int ci=0;ci<cn;++ci){
+            melonDS::Polygon* p=pieces[k];const dev_ui::PanelCopy& cp=copies[static_cast<size_t>(ci)];
+            const unsigned slot=k*static_cast<unsigned>(cn)+static_cast<unsigned>(ci);
+            melonDS::Polygon& b=area_fill_poly[slot];b=*p;
+            for(unsigned v=0;v<4;++v){area_fill_vtx[slot*4+v]=*p->Vertices[v];b.Vertices[v]=&area_fill_vtx[slot*4+v];}
+            // This copy: rows new_top+cp.y .. +cp.h, texture rows cp.tex .. cp.tex+cp.h (1 texel per pixel).
+            for(unsigned v=0;v<4;++v){melonDS::Vertex& q=area_fill_vtx[slot*4+v];
+                const bool upper_edge=q.FinalPosition[1]==top;
+                const int h=q.FinalPosition[1]-top;               // this vertex's row in the DS piece
+                const int y=new_top+cp.y+(upper_edge?0:cp.h),d=y-q.FinalPosition[1];
+                q.FinalPosition[1]=y;q.HiresPosition[1]+=d*16;
+                q.TexCoords[1]=static_cast<int16_t>(q.TexCoords[1]+((upper_edge?cp.tex:cp.tex+cp.h)-(upper_edge?0:h))*16);}
+            b.YTop=b.Vertices[b.VTop]->FinalPosition[1];b.YBottom=b.Vertices[b.VBottom]->FinalPosition[1];
+            gpu.RenderPolygonRAM[area_fill_base+slot]=&b;
+        }
+        // The originals: rows new_top .. new_top+split, texture rows 0 .. split (shared vertices once).
+        static std::array<melonDS::Vertex*,32> done;unsigned dn=0;
+        for(unsigned k=0;k<pn;++k){
+            melonDS::Polygon* p=pieces[k];
+            for(unsigned v=0;v<4;++v){melonDS::Vertex* q=p->Vertices[v];
+                if(std::find(done.begin(),done.begin()+dn,q)!=done.begin()+dn)continue;
+                if(dn<done.size())done[dn++]=q;
+                if(q->FinalPosition[1]==top){q->FinalPosition[1]=new_top;q->HiresPosition[1]-=grow*16;}
+                else{ // bottom vertex: was `h` rows below the top; now `split` rows below the new top
+                    const int h=q->FinalPosition[1]-top,d=new_top+split-q->FinalPosition[1];
+                    q->FinalPosition[1]+=d;q->HiresPosition[1]+=d*16;
+                    q->TexCoords[1]=static_cast<int16_t>(q->TexCoords[1]-(h-split)*16);}
+            }
+            p->YTop=p->Vertices[p->VTop]->FinalPosition[1];p->YBottom=p->Vertices[p->VBottom]->FinalPosition[1];
+        }
+        added=pn*static_cast<unsigned>(cn);
+    }
+    // The separator between the location and a quest title: a 2x2 dot in the
+    // description's darkest ink (its palette read from texture palette memory), an
+    // untextured copy of a panel piece just in front of the parchment.
+    if(f.sep && can_add && nd){
+        static std::array<uint8_t,128*1024> pal;nds_vram_copy_texpal(pal.data());
+        const uint32_t base=(static_cast<uint32_t>(desc[0]->TexPalette)<<3)&0x1FFFFu;
+        int best=-1,best_l=INT32_MAX;uint16_t colour=0;
+        for(int k=1;k<4;++k){const uint16_t c=static_cast<uint16_t>(pal[(base+2*k)&0x1FFFFu]|pal[(base+2*k+1)&0x1FFFFu]<<8);
+            const int l=(c&31)*3+((c>>5)&31)*6+((c>>10)&31);if(l<best_l){best_l=l;best=k;colour=c;}}
+        melonDS::Polygon* tpl=nullptr;
+        for(unsigned i=0;i<area_fill_base && !tpl;++i){melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+            if(!p->Degenerate && p->NumVertices==4 && p->TexParam==ftex && p->TexPalette==fpal){const dev_ui::Card c=middle_box(p,extra);if(c.y1>=190 && c.x1-c.x0>100)tpl=p;}}
+        if(best>0 && tpl){
+            melonDS::Polygon& d=area_fill_poly[added];d=*tpl;
+            const dev_ui::Card tc=middle_box(tpl,extra);
+            const int x0=f.sep_x+extra,y0=f.sep_y+dev_ui::panel_sep_dy;
+            for(unsigned v=0;v<4;++v){melonDS::Vertex& q=area_fill_vtx[added*4+v];q=*tpl->Vertices[v];d.Vertices[v]=&q;
+                const int nx=q.FinalPosition[0]==tc.x0+extra?x0:x0+dev_ui::panel_sep_w,ny=q.FinalPosition[1]==tc.y0?y0:y0+dev_ui::panel_sep_w;
+                q.HiresPosition[0]+=(nx-q.FinalPosition[0])*16;q.HiresPosition[1]+=(ny-q.FinalPosition[1])*16;q.FinalPosition[0]=nx;q.FinalPosition[1]=ny;
+                const int r=colour&31,g=(colour>>5)&31,b=(colour>>10)&31;
+                q.FinalColor[0]=(r<<4)|(r>>1);q.FinalColor[1]=(g<<4)|(g>>1);q.FinalColor[2]=(b<<4)|(b>>1);
+                d.FinalZ[v]=std::max(0,tpl->FinalZ[v]-4096);}
+            d.TexParam=0;
+            d.XTop=d.Vertices[d.VTop]->FinalPosition[0];d.XBottom=d.Vertices[d.VBottom]->FinalPosition[0];
+            d.YTop=d.Vertices[d.VTop]->FinalPosition[1];d.YBottom=d.Vertices[d.VBottom]->FinalPosition[1];
+            gpu.RenderPolygonRAM[area_fill_base+added]=&d;++added;
+        }
+    }
+    if(added){gpu.RenderNumPolygons=area_fill_base+added;area_fill_count=added;}
+    ++area_panel_frames;
+}
+// ---- v0.4.0 System menu > Config page in 16:9 (rules: dev_ui_system.hpp) ----
+// Presentation only, on the polygon list after the edge move, only while the map
+// frame is widened. The help box spans the widened frame; its text rewraps.
+static void restyle_config(int extra){
+    auto& gpu=device();
+    // 9-piece boxes: quads of one texture, palette and depth with a 6x6 corner piece at the top left.
+    struct Group {uint32_t tex=0;uint32_t pal=0;int32_t z=0;dev_ui_system::Box box{INT32_MAX,INT32_MAX,INT32_MIN,INT32_MIN};unsigned count=0;bool corner=false;};
+    static std::array<Group,64> groups;unsigned gn=0;
+    auto min_z=[](const melonDS::Polygon* p){int32_t z=INT32_MAX;for(unsigned v=0;v<p->NumVertices;++v)z=std::min(z,p->FinalZ[v]);return z;};
+    for(unsigned i=0;i<gpu.RenderNumPolygons;++i){
+        const melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+        if(p->Degenerate || p->NumVertices!=4 || p->PerspectiveProjection || !((p->TexParam>>26)&7u))continue;
+        const int32_t z=min_z(p);if(z>=3000000)continue; // screen cards only (ui_layer_depth below)
+        const dev_ui::Card c=middle_box(p,extra);
+        unsigned g=0;while(g<gn && !(groups[g].tex==p->TexParam && groups[g].pal==p->TexPalette && groups[g].z==z))++g;
+        if(g==gn){if(gn==groups.size())continue;groups[gn++]=Group{p->TexParam,p->TexPalette,z};}
+        Group& G=groups[g];
+        G.box.x0=std::min(G.box.x0,c.x0);G.box.y0=std::min(G.box.y0,c.y0);G.box.x1=std::max(G.box.x1,c.x1);G.box.y1=std::max(G.box.y1,c.y1);
+        ++G.count;
+        if(c.x1-c.x0+1==6 && c.y1-c.y0+1==6)G.corner=true;
+    }
+    const Group* help=nullptr;
+    for(unsigned g=0;g<gn && !help;++g){const Group& H=groups[g];
+        if(H.count!=9 || !H.corner || !dev_ui_system::help_box(H.box))continue;
+        for(unsigned d=0;d<gn;++d){const Group& D=groups[d];
+            if(d!=g && D.count==9 && D.corner && D.tex==H.tex && D.pal==H.pal && dev_ui_system::config_page(H.box,D.box)){help=&H;break;}}
+    }
+    if(!help)return;
+    const dev_ui_system::Box old_box=help->box,new_box=dev_ui_system::wide_help_box(old_box,extra);
+    // Text: character cells and inline icons (16x16) inside the box, in front of it.
+    constexpr int cap=192;
+    static std::array<melonDS::Polygon*,cap> polys;static std::array<dev_ui_system::Item,cap> items;int n=0;
+    static std::array<bool,cap> glyph;
+    static std::array<uint8_t,512*1024> tex;bool tex_read=false;
+    for(unsigned i=0;i<gpu.RenderNumPolygons && n<cap;++i){
+        melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+        if(p->Degenerate || p->NumVertices!=4 || min_z(p)>=help->z)continue;
+        const dev_ui::Card c=middle_box(p,extra);
+        if(c.y0<old_box.y0 || c.y1>old_box.y1 || c.x0<old_box.x0 || c.x1>old_box.x1)continue;
+        if((c.x1-c.x0+1!=15 && c.x1-c.x0+1!=16) || c.y1-c.y0+1!=16)return; // something else in the box: leave the page as drawn
+        const bool g=glyph_cell(p,c);
+        if(g && !tex_read){nds_vram_copy_texture(tex.data());tex_read=true;}
+        polys[static_cast<size_t>(n)]=p;glyph[static_cast<size_t>(n)]=g;
+        items[static_cast<size_t>(n++)]={dev_ui::ds_cell_left(c.x0,c.x1),c.y0,g?0:dev_ui::panel_cell,g && glyph_blank(p,tex.data())};
+    }
+    if(!n)return;
+    for(int a=1;a<n;++a)for(int b=a;b>0;--b){ // reading order (rows, then columns)
+        const auto& l=items[static_cast<size_t>(b-1)];const auto& r=items[static_cast<size_t>(b)];
+        if(l.y<r.y || (l.y==r.y && l.x<=r.x))break;
+        std::swap(items[static_cast<size_t>(b-1)],items[static_cast<size_t>(b)]);std::swap(polys[static_cast<size_t>(b-1)],polys[static_cast<size_t>(b)]);
+        std::swap(glyph[static_cast<size_t>(b-1)],glyph[static_cast<size_t>(b)]);
+    }
+    // A row's last character: its ink width plus the letter offset this screen shows (as the area map).
+    {
+        std::array<int,32> seen{};int offset=2;
+        for(int k=0;k+1<n;++k){const auto& a=items[static_cast<size_t>(k)];const auto& b=items[static_cast<size_t>(k+1)];
+            if(a.blank || b.y!=a.y || !glyph[static_cast<size_t>(k)])continue;
+            const int ink=glyph_ink_right(polys[static_cast<size_t>(k)],tex.data()),d=b.x-a.x-ink;
+            if(ink>=0 && d>=0 && d<32)++seen[static_cast<size_t>(d)];}
+        for(int d=0,best=0;d<32;++d)if(seen[static_cast<size_t>(d)]>best){best=seen[static_cast<size_t>(d)];offset=d;}
+        for(int k=0;k<n;++k){auto& a=items[static_cast<size_t>(k)];
+            if(!glyph[static_cast<size_t>(k)] || a.blank || (k+1<n && items[static_cast<size_t>(k+1)].y==a.y))continue;
+            const int ink=glyph_ink_right(polys[static_cast<size_t>(k)],tex.data());if(ink>=0)a.end_adv=ink+offset;}
+    }
+    int first_x=INT32_MAX,first_y=INT32_MAX,second_y=INT32_MAX;
+    for(int k=0;k<n;++k){first_x=std::min(first_x,items[static_cast<size_t>(k)].x);first_y=std::min(first_y,items[static_cast<size_t>(k)].y);}
+    for(int k=0;k<n;++k)if(items[static_cast<size_t>(k)].y>first_y)second_y=std::min(second_y,items[static_cast<size_t>(k)].y);
+    const int inset=first_x-old_box.x0,top_inset=first_y-old_box.y0,pitch=second_y!=INT32_MAX?second_y-first_y:dev_ui::panel_cell;
+    static std::array<std::array<int,2>,cap> at;
+    const dev_ui_system::Flow f=dev_ui_system::flow_help(items.data(),n,dev_ui_system::text_origin(new_box,inset),dev_ui_system::text_right(new_box,inset),
+                                                         first_y,pitch,dev_ui_system::capacity(old_box,top_inset,pitch),at);
+    if(!f.ok)return;
+    // The box: left pieces to the new left edge, right pieces to the new right edge, middles between (each vertex once).
+    {
+        const int l0=old_box.x0+extra,r0=old_box.x1+1+extra,l1=new_box.x0+extra,r1=new_box.x1+1+extra;
+        static std::array<melonDS::Vertex*,64> done;unsigned dn=0;
+        for(unsigned i=0;i<gpu.RenderNumPolygons;++i){
+            melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+            if(p->Degenerate || p->NumVertices!=4 || p->TexParam!=help->tex || p->TexPalette!=help->pal || min_z(p)!=help->z)continue;
+            for(unsigned v=0;v<4;++v){melonDS::Vertex* q=p->Vertices[v];
+                if(std::find(done.begin(),done.begin()+dn,q)!=done.begin()+dn)continue;
+                if(dn<done.size())done[dn++]=q;
+                const int x=q->FinalPosition[0];
+                const int nx=x==l0?l1:x==l0+6?l1+6:x==r0?r1:x==r0-6?r1-6:x;
+                q->FinalPosition[0]=nx;q->HiresPosition[0]+=(nx-x)*16;}
+            p->XTop=p->Vertices[p->VTop]->FinalPosition[0];p->XBottom=p->Vertices[p->VBottom]->FinalPosition[0];
+        }
+    }
+    for(int k=0;k<n;++k){const size_t u=static_cast<size_t>(k);place_cell(polys[u],at[u][0],at[u][1],extra);}
+    if(poly_dump_now){
+        std::fprintf(stderr,"DEV_CONFIG_HELP box=%d..%d,%d..%d to=%d..%d rows=%d items=%d\n",old_box.x0,old_box.x1,old_box.y0,old_box.y1,new_box.x0,new_box.x1,f.rows,n);
+        for(int k=0;k<n;++k){const size_t u=static_cast<size_t>(k);
+            std::fprintf(stderr,"DEV_CONFIG_ITEM %d ds=%d,%d to=%d,%d blank=%d icon=%d\n",k,items[u].x,items[u].y,at[u][0],at[u][1],items[u].blank?1:0,glyph[u]?0:1);}
+    }
+    ++config_frames;
+}
+// ---- v0.4.0 Save / Load pages: text at its DS spacing ----
+// The 16:9 renderer draws edges right of the screen centre 1 px left of their DS place,
+// so a character cell crossing the centre arrives 15 px wide and loses a texel column
+// ("Loadng data." for "Loading data.", 966-22 frame 2950; the DS shows the "i"). On the
+// Save and Load pages (the menu backdrop is there) every character cell is set down at its
+// DS origin, 16 px wide (dev_ui::ds_cell_left), as the area map and Config page do.
+// Cells right of the centre all move 1 px right (back to the DS); the boxes stay as drawn.
+// Runs before the edge move, so the cells still sit at their drawn places.
+static void save_page_text(int extra){
+    auto& gpu=device();bool any=false;
+    for(unsigned i=0;i<gpu.RenderNumPolygons;++i){
+        melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+        const dev_ui::Card c=middle_box(p,extra);
+        if(!glyph_cell(p,c) || c.x1<=128)continue; // cells left of the centre are exact; the rest keep their DS spacing to their neighbours
+        place_cell(p,dev_ui::ds_cell_left(c.x0,c.x1),c.y0,extra);any=true;
+    }
+    save_text_frames+=any;
+}
+// Save / Load pages, owner choice A: the header bar spans the 16:9 width (dev_ui_system::header_bar).
+// Its pieces are textured quads in the top rows (each at its own depth); their middles are a
+// few texels the game spreads over the bar, so a wider bar stretches nothing. After the edge move.
+static void restyle_save_header(int extra){ // counter save_header_frames is declared with config_frames
+    auto& gpu=device();
+    static std::array<melonDS::Polygon*,32> pieces;unsigned pn=0;
+    dev_ui_system::Box bar{INT32_MAX,INT32_MAX,INT32_MIN,INT32_MIN};
+    for(unsigned i=0;i<gpu.RenderNumPolygons;++i){
+        melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+        if(p->Degenerate || p->NumVertices!=4 || p->PerspectiveProjection || !((p->TexParam>>26)&7u))continue;
+        int32_t z=INT32_MAX;for(unsigned v=0;v<4;++v)z=std::min(z,p->FinalZ[v]);
+        if(z>=3000000)continue;
+        const dev_ui::Card c=middle_box(p,extra);
+        if(glyph_cell(p,c) || c.y1>32 || c.x0<0 || c.x1>255)continue; // pieces inside the top rows (the bar's three rows start at 5, 13, 17)
+        if(pn==pieces.size())return; // not a 9-piece bar
+        pieces[pn++]=p;
+        bar.x0=std::min(bar.x0,c.x0);bar.y0=std::min(bar.y0,c.y0);bar.x1=std::max(bar.x1,c.x1);bar.y1=std::max(bar.y1,c.y1);
+    }
+    if(pn<3 || !dev_ui_system::header_bar(bar))return;
+    int cap=0;for(unsigned k=0;k<pn;++k){const dev_ui::Card c=middle_box(pieces[k],extra);if(c.x0==bar.x0)cap=c.x1-c.x0+1;}
+    if(cap<=0 || cap>16)return;
+    const dev_ui_system::Box wide=dev_ui_system::wide_help_box(bar,extra);
+    const int l0=bar.x0+extra,r0=bar.x1+1+extra,l1=wide.x0+extra,r1=wide.x1+1+extra;
+    static std::array<melonDS::Vertex*,128> done;unsigned dn=0;
+    for(unsigned k=0;k<pn;++k){melonDS::Polygon* p=pieces[k];
+        for(unsigned v=0;v<4;++v){melonDS::Vertex* q=p->Vertices[v];
+            if(std::find(done.begin(),done.begin()+dn,q)!=done.begin()+dn)continue;
+            if(dn<done.size())done[dn++]=q;
+            const int x=q->FinalPosition[0];
+            const int nx=x==l0?l1:x==l0+cap?l1+cap:x==r0?r1:x==r0-cap?r1-cap:x;
+            q->FinalPosition[0]=nx;q->HiresPosition[0]+=(nx-x)*16;}
+        p->XTop=p->Vertices[p->VTop]->FinalPosition[0];p->XBottom=p->Vertices[p->VBottom]->FinalPosition[0];}
+    ++save_header_frames;
+}
+// ---- v0.4 region overworld: 16:9 camera limit (dev_ui::overworld_shift) ----
+struct OverworldScene {
+    int shift=0,ui_bottom=192;
+    melonDS::Polygon* map=nullptr;
+    std::array<melonDS::Polygon*,256> polys{};unsigned n=0; // scene polygons (non-card and card)
+};
+static bool flat_fill(const melonDS::Polygon* p){ // one colour spread wide (a few texels over > 200 px)
+    int u0=INT32_MAX,u1=INT32_MIN,x0=INT32_MAX,x1=INT32_MIN;
+    for(unsigned v=0;v<p->NumVertices;++v){u0=std::min<int>(u0,p->Vertices[v]->TexCoords[0]);u1=std::max<int>(u1,p->Vertices[v]->TexCoords[0]);
+        x0=std::min(x0,p->Vertices[v]->FinalPosition[0]);x1=std::max(x1,p->Vertices[v]->FinalPosition[0]);}
+    return x1-x0>200 && (u1-u0)*4<(x1-x0)*16;
+}
+// The overworld's map: a 16-colour quad from a 512-texel-wide texture at 1 texel per pixel,
+// at least 250x100, just in front of the backdrop (966-61 dumps: z 8.37M, texture 2ee00000).
+static bool overworld_map(const melonDS::Polygon* p,int extra,int& art_left){
+    if(p->Degenerate || p->NumVertices!=4 || ((p->TexParam>>26)&7u)!=3u || ((p->TexParam>>20)&7u)!=6u)return false;
+    int32_t z=INT32_MAX;for(unsigned v=0;v<4;++v)z=std::min(z,p->FinalZ[v]);
+    if(z<8300000 || z>=8400000)return false;
+    const dev_ui::Card c=middle_box(p,extra);
+    if(c.x1-c.x0+1<250 || c.y1-c.y0+1<100)return false;
+    int umin=INT32_MAX,umax=INT32_MIN,xmin=INT32_MAX,xmax=INT32_MIN,u_at_xmin=0;
+    for(unsigned v=0;v<4;++v){const melonDS::Vertex* q=p->Vertices[v];
+        umin=std::min<int>(umin,q->TexCoords[0]);umax=std::max<int>(umax,q->TexCoords[0]);
+        if(q->FinalPosition[0]<xmin){xmin=q->FinalPosition[0];u_at_xmin=q->TexCoords[0];}xmax=std::max(xmax,q->FinalPosition[0]);}
+    if(std::abs((umax-umin)-(xmax-xmin)*16)>16)return false;           // 1 texel per pixel
+    art_left=xmin-extra-u_at_xmin/16;                                   // texture column 0, middle-256 x
+    return true;
+}
+static void find_overworld(struct OverworldScene& ow,int extra){
+    ow=OverworldScene{};
+    auto& gpu=device();int art_left=0;
+    for(unsigned i=0;i<gpu.RenderNumPolygons && !ow.map;++i)if(overworld_map(gpu.RenderPolygonRAM[i],extra,art_left))ow.map=gpu.RenderPolygonRAM[i];
+    if(!ow.map)return;
+    ow.shift=dev_ui::overworld_shift(art_left,extra);
+    if(!ow.shift)return;
+    // The description box (a wide card in the lower half) stays; the scene ends above it.
+    for(unsigned i=0;i<gpu.RenderNumPolygons;++i){const melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+        if(p->Degenerate || !p->NumVertices)continue;
+        int32_t z=INT32_MAX;for(unsigned v=0;v<p->NumVertices;++v)z=std::min(z,p->FinalZ[v]);
+        const dev_ui::Card c=middle_box(p,extra);
+        if(z<3000000 && c.x1-c.x0+1>=200 && c.y0>=100)ow.ui_bottom=std::min(ow.ui_bottom,c.y0);}
+    for(unsigned i=0;i<gpu.RenderNumPolygons;++i){melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+        if(p->Degenerate || !p->NumVertices)continue;
+        int32_t z=INT32_MAX;for(unsigned v=0;v<p->NumVertices;++v)z=std::min(z,p->FinalZ[v]);
+        const dev_ui::Card c=middle_box(p,extra);
+        const bool scene_art=z>=7000000 && z<8400000 && !flat_fill(p);            // map, ribbon, highlights, player
+        const bool scene_card=z<3000000 && c.y0>=18 && c.y1<ow.ui_bottom;          // markers, cursor, map labels
+        if((scene_art || scene_card) && ow.n<ow.polys.size())ow.polys[ow.n++]=p;
+    }
+}
+static bool overworld_member(const OverworldScene& ow,const melonDS::Polygon* p){
+    return ow.shift && std::find(ow.polys.begin(),ow.polys.begin()+ow.n,p)!=ow.polys.begin()+ow.n;
+}
+static std::array<DevUiGroup,32> ui_moved{};static unsigned ui_moved_count;
+static void limit_overworld_camera(OverworldScene& ow,int extra){
+    if(!ow.shift)return;
+    auto& gpu=device();const int width=static_cast<int>(gpu.GetRenderWidth());
+    move_poly_list(ow.polys.data(),ow.n,ow.shift,0);
+    // A segment reaches further right with real art (1 texel per pixel), up to texture column `limit_u`.
+    auto extend_right=[&](melonDS::Polygon* p,int limit_u)->int{ // returns the new right edge
+        int xmax=INT32_MIN;for(unsigned v=0;v<4;++v)xmax=std::max(xmax,p->Vertices[v]->FinalPosition[0]);
+        int umax=INT32_MIN;for(unsigned v=0;v<4;++v)if(p->Vertices[v]->FinalPosition[0]==xmax)umax=std::max<int>(umax,p->Vertices[v]->TexCoords[0]);
+        const int add=std::max(0,std::min(width-xmax,limit_u-umax/16));
+        if(add)for(unsigned v=0;v<4;++v){melonDS::Vertex* q=p->Vertices[v];
+            if(q->FinalPosition[0]==xmax){q->FinalPosition[0]+=add;q->HiresPosition[0]+=add*16;q->TexCoords[0]=static_cast<int16_t>(q->TexCoords[0]+add*16);}}
+        p->XTop=p->Vertices[p->VTop]->FinalPosition[0];p->XBottom=p->Vertices[p->VBottom]->FinalPosition[0];
+        return xmax+add;
+    };
+    extend_right(ow.map,512);
+    // The ribbon under the map: its last segment runs to its block's end, then the next block follows.
+    melonDS::Polygon* last=nullptr;int last_right=INT32_MIN;
+    for(unsigned k=0;k<ow.n;++k){melonDS::Polygon* p=ow.polys[k];
+        if(p==ow.map || p->NumVertices!=4 || p->TexParam!=ow.map->TexParam)continue;
+        const dev_ui::Card c=middle_box(p,extra);
+        if(c.y0<140 || c.y1<185)continue;
+        if(c.x1>last_right){last_right=c.x1;last=p;}}
+    if(last){
+        const int right=extend_right(last,512);
+        if(right<width && !area_fill_count && !spell_wings.active() && gpu.RenderNumPolygons+1<=gpu.RenderPolygonRAM.size()){
+            int tmin=INT32_MAX,umin=INT32_MAX;for(unsigned v=0;v<4;++v){tmin=std::min<int>(tmin,last->Vertices[v]->TexCoords[1]);umin=std::min<int>(umin,last->Vertices[v]->TexCoords[0]);}
+            const int next=dev_ui::ribbon_next_block(tmin/16);
+            if(next>=0){
+                melonDS::Polygon& b=area_fill_poly[0];b=*last;
+                int xmin=INT32_MAX;for(unsigned v=0;v<4;++v)xmin=std::min(xmin,last->Vertices[v]->FinalPosition[0]);
+                for(unsigned v=0;v<4;++v){melonDS::Vertex& q=area_fill_vtx[v];q=*last->Vertices[v];b.Vertices[v]=&q;
+                    const bool r=q.FinalPosition[0]!=xmin;
+                    const int nx=r?std::min(width,right+104):right;
+                    q.HiresPosition[0]+=(nx-q.FinalPosition[0])*16;q.FinalPosition[0]=nx;
+                    q.TexCoords[0]=static_cast<int16_t>(umin+(r?(nx-right)*16:0));
+                    q.TexCoords[1]=static_cast<int16_t>(q.TexCoords[1]-tmin+next*16);}
+                b.XTop=b.Vertices[b.VTop]->FinalPosition[0];b.XBottom=b.Vertices[b.VBottom]->FinalPosition[0];
+                area_fill_base=gpu.RenderNumPolygons;gpu.RenderPolygonRAM[area_fill_base]=&b;gpu.RenderNumPolygons+=1;area_fill_count=1;
+            }
+        }
+    }
+    // Taps on the moved map reach the game where it drew them (a scene group: taps pass through).
+    if(ui_moved_count<ui_moved.size())ui_moved[ui_moved_count++]={-extra,0,255+extra,ow.ui_bottom-1,ow.shift+dev_ui::scene_group_tag};
+    ++overworld_frames;
+}
 // ---- widescreen battle HUD shift (see dev_geometry.h) ----
 static unsigned ui_shift;
-static std::array<DevUiGroup,32> ui_moved{};static unsigned ui_moved_count;
 constexpr int32_t ui_layer_depth=3000000; // HUD cards ~0.4M-0.6M, target cursor ~1.5K; world >= 13.7M
 static void shift_ui(){
     ui_moved_count=0;
@@ -561,6 +1093,7 @@ static void shift_ui(){
     auto& gpu=device();
     const int extra=static_cast<int>(ui_shift),mid=static_cast<int>(gpu.GetRenderWidth()-256u)/2;
     if(mid!=extra)return;
+    if(menu_backdrop_count)save_page_text(extra); // v0.4.0: Save/Load page text at its DS spacing ("Loading", not "Loadng")
     // Grouping (bars stay; edge groups move): dev_ui_shift.hpp, unit-tested.
     static std::array<dev_ui::Card,dev_ui::max_cards> card;static std::array<unsigned,dev_ui::max_cards> index;
     static dev_ui::Result plan;
@@ -578,8 +1111,20 @@ static void shift_ui(){
         }
         // Battle tile pointer: one 12x23 card textured from a 16x32 image (dump 961-72, frames 10719/10767).
         c.pointer=c.x1-c.x0+1==12 && c.y1-c.y0+1==23 && ((p->TexParam>>20)&7u)==1u && ((p->TexParam>>23)&7u)==2u;
+        // Bar identity (v0.4): the slices of one bar are cut from one atlas (different
+        // texture addresses) but share palette, texture format and depth (law banner:
+        // pal 0246, depth 65024, 966-79 dump 20440).
+        c.tex=((p->TexParam>>26)&7u)?(static_cast<uint32_t>(p->TexPalette)&0x1fffu)|(((p->TexParam>>26)&7u)<<13)|((static_cast<uint32_t>(z)>>8)<<16)|1u:0u;
         index[static_cast<size_t>(n)]=i;card[static_cast<size_t>(n++)]=c;
     }
+    uint32_t ftex=0,fpal=0;const bool frame_found=menu_frame(ftex,fpal); // before the frame moves (v0.4 restyle needs its texture)
+    // v0.4 region overworld: its markers, cursor and labels move with the map (camera limit), not as edge cards.
+    static OverworldScene ow;
+    if(!frame_found)find_overworld(ow,extra);else ow=OverworldScene{};
+    if(ow.shift){int m=0;
+        for(int k=0;k<n;++k)if(!overworld_member(ow,gpu.RenderPolygonRAM[index[static_cast<size_t>(k)]])){
+            card[static_cast<size_t>(m)]=card[static_cast<size_t>(k)];index[static_cast<size_t>(m)]=index[static_cast<size_t>(k)];++m;}
+        n=m;}
     const bool framed=widen_menu_frame(extra); // area map: strips ending at an old edge meet the moved frame
     dev_ui::plan(card.data(),n,extra,plan);
     for(int k=0;k<n;++k){
@@ -620,6 +1165,10 @@ static void shift_ui(){
         }
         p->XTop+=d;p->XBottom+=d;
     }
+    if(framed)restyle_area_map(extra,ftex,fpal); // v0.4: region badge with the corner; location panel re-laid
+    if(framed)restyle_config(extra);               // v0.4.0: System menu > Config help box across the 16:9 frame
+    if(menu_backdrop_count)restyle_save_header(extra); // v0.4.0: Save/Load header bar across the 16:9 width (owner choice A)
+    limit_overworld_camera(ow,extra);              // v0.4: the overworld's map fills the 16:9 view at its west end
 }
 extern "C" void dev_geometry_set_ui_shift(unsigned extra){ui_shift=extra;}
 extern "C" unsigned dev_geometry_ui_groups(const DevUiGroup** groups){if(groups)*groups=ui_moved.data();return ui_moved_count;}
@@ -634,6 +1183,7 @@ extern "C" void dev_geometry_raster(unsigned y){
         if(late_3d_wait())gpu.VCount144(machine->GPU);
         rows_check();
         if(spell_wings.enabled())spell_wings.restore(gpu);
+        if(area_fill_count){gpu.RenderNumPolygons=area_fill_base;area_fill_count=0;} // v0.4 panel copies are one frame's
         gpu.VBlank();
         poly_dump();
         widen_backdrop();
@@ -660,6 +1210,78 @@ extern "C" void dev_geometry_raster(unsigned y){
         }
         render_3d_frame(gpu);
     }
+}
+// Developer snapshots (dev_snapshot.h). The 3D worker is first allowed to finish the frame it
+// may be drawing; whether VCount144 still has a finished frame to collect (the RenderDone
+// token) is part of the state. melonDS's own serializer stores the geometry engine (it turns
+// the polygon/vertex pointers into indexes); the members it leaves out (pipeline timing,
+// clip matrix cache, RenderFrameIdentical) are stored beside it, with the finished frame's
+// colour/depth/attribute buffers (an identical next frame is not redrawn), the texture views
+// the frame was drawn from and this adapter's own fields. Widescreen presentation helpers
+// (spell wings, backdrop/menu stretching, UI shift) are rebuilt from the next frame.
+namespace {
+constexpr int DevSnapSoftBuffer=(448+2)*194*2; // SoftRenderer BufferSize*2 (checked by the instantiation below)
+struct DevSnapColor {using type=melonDS::u32 (melonDS::SoftRenderer::*)[DevSnapSoftBuffer];friend type dev_rows_member(DevSnapColor);};
+struct DevSnapDepth {using type=melonDS::u32 (melonDS::SoftRenderer::*)[DevSnapSoftBuffer];friend type dev_rows_member(DevSnapDepth);};
+struct DevSnapAttr {using type=melonDS::u32 (melonDS::SoftRenderer::*)[DevSnapSoftBuffer];friend type dev_rows_member(DevSnapAttr);};
+struct DevSnapShadow {using type=bool melonDS::SoftRenderer::*;friend type dev_rows_member(DevSnapShadow);};
+struct DevSnapIdentical {using type=bool melonDS::SoftRenderer::*;friend type dev_rows_member(DevSnapIdentical);};
+struct DevSnapRendering {using type=std::atomic_bool melonDS::SoftRenderer::*;friend type dev_rows_member(DevSnapRendering);};
+template struct DevRowsAccess<DevSnapColor,&melonDS::SoftRenderer::ColorBuffer>;
+template struct DevRowsAccess<DevSnapDepth,&melonDS::SoftRenderer::DepthBuffer>;
+template struct DevRowsAccess<DevSnapAttr,&melonDS::SoftRenderer::AttrBuffer>;
+template struct DevRowsAccess<DevSnapShadow,&melonDS::SoftRenderer::PrevIsShadowMask>;
+template struct DevRowsAccess<DevSnapIdentical,&melonDS::SoftRenderer::FrameIdentical>;
+template struct DevRowsAccess<DevSnapRendering,&melonDS::SoftRenderer::RenderThreadRendering>;
+}
+// Waits until no 3D frame is being drawn; returns the RenderDone tokens left for VCount144.
+static unsigned snapshot_quiesce(melonDS::SoftRenderer& soft){
+    (void)finished_row(soft,191); // every row of the current frame is finished
+    const std::atomic_bool& rendering=soft.*dev_rows_member(DevSnapRendering{});
+    while(rendering.load(std::memory_order_acquire))std::this_thread::yield(); // RenderDone is posted before this clears
+    melonDS::Platform::Semaphore* const done=soft.*dev_rows_member(DevRowsRenderDone{});
+    std::lock_guard lock(done->mutex);return done->count;
+}
+extern "C" void dev_geometry_snapshot(DevSnap* snap){
+    auto& gpu=device();auto& soft=soft_renderer();
+    unsigned done_tokens=snapshot_quiesce(soft);
+    DEV_SNAP(snap,done_tokens);
+    DEV_SNAP(snap,irq_level);DEV_SNAP(snap,fifo_stalled);DEV_SNAP(snap,power);
+    DEV_SNAP(snap,texture_generation);DEV_SNAP(snap,palette_generation);DEV_SNAP(snap,early_started);
+    DEV_SNAP(snap,early_frames);DEV_SNAP(snap,early_kept);DEV_SNAP(snap,early_same);DEV_SNAP(snap,early_rerendered);
+    DEV_SNAP(snap,machine->ARM9Timestamp);
+    unsigned width=gpu.GetRenderWidth();DEV_SNAP(snap,width);
+    if(width!=gpu.GetRenderWidth())dev_snap_fail(snap,"snapshot: 3D render width differs (use the same IVALICE_DEV_WIDE setting)");
+    const void* loaded=nullptr;
+    if(dev_snap_saving(snap)){
+        melonDS::Savestate state;if(state.Error)dev_snap_fail(snap,"snapshot: 3D state buffer");
+        gpu.DoSavestate(&state); // resets the worker's semaphores; RenderDone is given back below
+        state.Finish();if(state.Error || !state.Length())dev_snap_fail(snap,"snapshot: 3D serialize failed");
+        dev_snap_vblob(snap,"gpu3d.melonds",state.Buffer(),state.Length(),&loaded);
+    }else{
+        const size_t size=dev_snap_vblob(snap,"gpu3d.melonds",nullptr,0,&loaded);
+        std::vector<uint8_t> bytes(static_cast<const uint8_t*>(loaded),static_cast<const uint8_t*>(loaded)+size);
+        melonDS::Savestate state(bytes.data(),static_cast<melonDS::u32>(bytes.size()),false);
+        if(state.Error)dev_snap_fail(snap,"snapshot: 3D stream invalid");
+        gpu.DoSavestate(&state);if(state.Error)dev_snap_fail(snap,"snapshot: 3D section corrupt");
+    }
+    DEV_SNAP(snap,gpu.CycleCount);DEV_SNAP(snap,gpu.VertexPipeline);DEV_SNAP(snap,gpu.NormalPipeline);
+    DEV_SNAP(snap,gpu.PolygonPipeline);DEV_SNAP(snap,gpu.VertexSlotCounter);DEV_SNAP(snap,gpu.VertexSlotsFree);
+    DEV_SNAP(snap,gpu.ClipMatrix);DEV_SNAP(snap,gpu.ClipMatrixDirty);DEV_SNAP(snap,gpu.SpecRecip);
+    DEV_SNAP(snap,gpu.ProjMatrixStackPointer);DEV_SNAP(snap,gpu.PosMatrixStackPointer);DEV_SNAP(snap,gpu.TexMatrixStackPointer);
+    DEV_SNAP(snap,gpu.RenderFrameIdentical);DEV_SNAP(snap,gpu.AbortFrame);DEV_SNAP(snap,gpu.Timestamp);
+    auto& flat=machine->GPU;
+    DEV_SNAP(snap,flat.VRAMFlat_Texture);DEV_SNAP(snap,flat.VRAMFlat_TexPal);
+    DEV_SNAP(snap,flat.TextureViewVersion);DEV_SNAP(snap,flat.TexPalViewVersion);DEV_SNAP(snap,flat.FrozenTextureViews);
+    dev_snap_blob(snap,"soft.color",soft.*dev_rows_member(DevSnapColor{}),sizeof(melonDS::u32)*DevSnapSoftBuffer);
+    dev_snap_blob(snap,"soft.depth",soft.*dev_rows_member(DevSnapDepth{}),sizeof(melonDS::u32)*DevSnapSoftBuffer);
+    dev_snap_blob(snap,"soft.attr",soft.*dev_rows_member(DevSnapAttr{}),sizeof(melonDS::u32)*DevSnapSoftBuffer);
+    dev_snap_blob(snap,"soft.prev_shadow",&(soft.*dev_rows_member(DevSnapShadow{})),sizeof(bool));
+    dev_snap_blob(snap,"soft.frame_identical",&(soft.*dev_rows_member(DevSnapIdentical{})),sizeof(bool));
+    // DoSavestate reset the worker's semaphores: give back the finished frame VCount144 collects.
+    std::atomic_int& rows=soft.*dev_rows_member(DevRowsProgress{});rows.store(192,std::memory_order_release);
+    melonDS::Platform::Semaphore* const done=soft.*dev_rows_member(DevRowsRenderDone{});
+    melonDS::Platform::Semaphore_Reset(done);if(done_tokens)melonDS::Platform::Semaphore_Post(done,static_cast<int>(done_tokens));
 }
 extern "C" void dev_geometry_frame(){auto& gpu=device();if(gpu.AbortFrame){gpu.RestartFrame(machine->GPU);gpu.AbortFrame=false;}}
 // Widescreen: the vendored renderer renders RenderWidth pixels (its own

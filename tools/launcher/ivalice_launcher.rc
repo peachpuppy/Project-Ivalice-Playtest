@@ -1,0 +1,55 @@
+/* Windows resources for the playtest programs: icon, version details and (launchers only)
+ * a standard manifest. Programs with these filled in look ordinary to Windows and to
+ * antivirus tools; blank, unknown programs are more often flagged by mistake.
+ *   launchers:  windres [-DIVALICE_STANDARD] ivalice_launcher.rc -O coff -o launcher.res
+ *   game:       windres -DIVALICE_GAME ivalice_launcher.rc -O coff -o game.res
+ * Copyright (C) 2026 Project Ivalice contributors. SPDX-License-Identifier: GPL-3.0-or-later */
+#include <winver.h>
+#include "ivalice_version.h"
+
+#if defined(IVALICE_GAME)
+#define IVALICE_DESCRIPTION "Project Ivalice game (built on this PC from your own game file)"
+#define IVALICE_ORIGINAL "ivalice_dev_boot.exe"
+#elif defined(IVALICE_STANDARD)
+#define IVALICE_DESCRIPTION "Project Ivalice launcher (Standard: two screens)"
+#define IVALICE_ORIGINAL "Project Ivalice (Standard).exe"
+#else
+#define IVALICE_DESCRIPTION "Project Ivalice launcher (Widescreen: one 16:9 screen)"
+#define IVALICE_ORIGINAL "Project Ivalice (Widescreen).exe"
+#endif
+
+1 ICON "ivalice.ico"
+
+#if !defined(IVALICE_GAME)
+1 24 "ivalice_launcher.manifest"
+#endif
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION IVALICE_VERSION_NUMBERS
+PRODUCTVERSION IVALICE_VERSION_NUMBERS
+FILEFLAGSMASK 0x3F
+FILEFLAGS 0x0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0x0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Project Ivalice contributors"
+            VALUE "FileDescription", IVALICE_DESCRIPTION
+            VALUE "FileVersion", IVALICE_VERSION_TEXT
+            VALUE "InternalName", "Project Ivalice"
+            VALUE "LegalCopyright", "Project Ivalice contributors, GPL-3.0-or-later. Unofficial fan project."
+            VALUE "OriginalFilename", IVALICE_ORIGINAL
+            VALUE "ProductName", "Project Ivalice"
+            VALUE "ProductVersion", IVALICE_VERSION_TEXT
+            VALUE "Comments", "Open source: https://github.com/peachpuppy/Project-Ivalice-Playtest"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

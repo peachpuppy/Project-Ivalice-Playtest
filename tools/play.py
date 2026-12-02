@@ -5,12 +5,16 @@ usage: play.py --build DIR [--version widescreen|standard] [--saves DIR] [--cont
 Your save lives in your own user folder (see --saves). Every session plays on a
 scratch copy; after the window is closed normally and the game wrote a new save,
 the old save is moved to backups/ (newest 20 kept) and the new one becomes current.
+If a session ends without this step (the console window was closed, the PC lost
+power, ...), the next start takes over that session's save, provided it started
+from the save that is still current.
 
 Buttons can be changed in controls.ini in the same user folder. It is written,
 fully commented, on the first run; delete it to get the defaults back.
 """
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -20,10 +24,11 @@ import time
 
 HERE = Path(__file__).resolve().parent
 RUNNER = HERE / 'run_dev_boot.py'
-SESSION_SECONDS = 10800  # the runner's own upper limit: sessions end after 3 hours
 KEEP_BACKUPS = 20
 KEEP_RUNS = 5
 SAVE_BYTES = 65536
+RECOVERED_NOTICE = ("Your last session didn't close normally. "
+                    "The save it made was kept (the older one is in backups).")
 
 # Native speed-ups of build 966; every one is checked against the reference
 # interpreter (same instruction counts, screens and save bytes).
@@ -46,6 +51,7 @@ WIDESCREEN = {
 CONTROLS = ('Arrows: D-pad | Z or A: DS A (confirm) | X or B: DS B (back)\n'
             'S: DS X | Y: DS Y | Enter: Start | Shift: Select | Q / W: L / R\n'
             'A connected gamepad also works.\n'
+            'F5: save state | F8: load state (also in the State menu; they never change your in-game save)\n'
             'Hold Tab: fast-forward | Hold Esc (1.5 s) or close the window: end the session\n'
             'Always save in the game before closing; only the game\'s own save is kept.')
 
@@ -75,6 +81,12 @@ DEFAULT_CONTROLS_INI = """\
 #   Shift, Ctrl, Insert, Delete, Home, End, PageUp, PageDown, Num0-Num9,
 #   Comma, Period, Slash, Semicolon, Quote, LeftBracket, RightBracket,
 #   Minus, Equals, Backslash, Backquote
+# Save states (keyboard only; the game window's State menu also works):
+#   SaveState = F5
+#   LoadState = F8
+# Remove the '#' and change the key to rebind; "none" turns the key off.
+# Loading a state never changes your in-game save.
+#
 #   Kept for the game window (cannot be used here): Esc (hold to quit),
 #   Tab (fast-forward), I (top screen), J (objective panel), F2, F11,
 #   F10 and Alt.
@@ -157,6 +169,89 @@ def prune(folder, keep):
         shutil.rmtree(old) if old.is_dir() else old.unlink()
 
 
+def replace_current(saves, current, source):
+    """Make SOURCE the current save: the old one goes to backups/ (newest KEEP_BACKUPS kept),
+    and the new file is written beside current.bin first and then renamed over it, so
+    current.bin is never a partly written file."""
+    backups = saves / 'backups'
+    backups.mkdir(parents=True, exist_ok=True)
+    if current.is_file():
+        shutil.copy2(current, backups / ('save-' + time.strftime('%Y%m%d-%H%M%S') + '.bin'))
+        prune(backups, KEEP_BACKUPS)
+    tmp = current.with_suffix('.tmp')
+    shutil.copy2(source, tmp)
+    os.replace(tmp, current)
+
+
+# Session markers: build/DevBoot/startup-*/session-STAMP.json is written before the game
+# starts and removed once finish() has handled the run-STAMP folder. A marker that is still
+# there at the next start means that session ended without finish() (console window closed,
+# process tree killed, power loss).
+def marker_path(package, out):
+    return package / ('session-' + out.name[len('run-'):] + '.json')
+
+
+def write_marker(package, out, current):
+    data = {'run': out.name, 'pid': os.getpid(), 'started': time.strftime('%Y-%m-%d %H:%M:%S'),
+            'source_sha256': digest(current) if current.is_file() else None}
+    path = marker_path(package, out)
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(data), encoding='utf-8')
+    os.replace(tmp, path)
+    return path
+
+
+def still_running(pid):
+    """True when that launcher process is still alive (then its session is not abandoned)."""
+    if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
+        return False
+    if os.name == 'nt':
+        import ctypes
+        kernel = ctypes.windll.kernel32
+        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        ok = kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+        kernel.CloseHandle(handle)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def recover(package, saves, current, apply=True):
+    """Take over the save of the newest session that ended without finish(), when it started
+    from the save that is still current and it holds a different, complete 64 KiB save.
+    Returns a message for the player, or None."""
+    now = digest(current) if current.is_file() else None
+    for path in sorted(package.glob('session-*.json'), reverse=True):
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+            run = package / str(data['run'])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if still_running(data.get('pid')):
+            continue  # another window of the game is open right now
+        produced = run / 'save-memory.bin'
+        if data.get('source_sha256') != now or not produced.is_file():
+            continue  # started from another save: never take it over
+        save = produced.read_bytes()
+        if len(save) != SAVE_BYTES or save == bytes([255]) * SAVE_BYTES or hashlib.sha256(save).hexdigest() == now:
+            if apply:
+                path.unlink()  # nothing new was saved in that session
+            continue
+        if not apply:
+            return 'A session that did not close normally (%s) has newer progress; it will be kept.' % run.name
+        replace_current(saves, current, produced)
+        path.unlink()
+        return ('Your last session (%s) did not close normally; the progress it saved was kept '
+                '(the save before it is in backups/).' % run.name)
+    return None
+
+
 def plan(args):
     build = args.build.resolve()
     exe = find_exe(build)
@@ -166,7 +261,7 @@ def plan(args):
     stamp = time.strftime('%Y%m%d-%H%M%S')
     out = package / ('run-' + stamp)
     command = [sys.executable, '-B', str(RUNNER), '--exe', str(exe), '--out', str(out),
-               '--seconds', str(SESSION_SECONDS), '--window', '--window-audio', '--save-scratch',
+               '--player-session', '--window', '--window-audio', '--save-scratch',
                '--native-index', 'direct', '--private-root', str(package.parent), '--no-retention']
     if current.is_file():
         if current.stat().st_size != SAVE_BYTES:
@@ -208,14 +303,7 @@ def finish(p, code):
     if p['current'].is_file() and digest(p['current']) == digest(produced):
         print('Session finished; the save did not change.')
         return 0
-    backups = p['saves'] / 'backups'
-    backups.mkdir(parents=True, exist_ok=True)
-    if p['current'].is_file():
-        shutil.copy2(p['current'], backups / ('save-' + time.strftime('%Y%m%d-%H%M%S') + '.bin'))
-        prune(backups, KEEP_BACKUPS)
-    tmp = p['current'].with_suffix('.tmp')
-    shutil.copy2(produced, tmp)
-    os.replace(tmp, p['current'])
+    replace_current(p['saves'], p['current'], produced)
     print('Saved progress kept for next time (previous save is in backups/).')
     return 0
 
@@ -230,7 +318,17 @@ def main(argv=None):
     ap.add_argument('--check', action='store_true', help='show what would run, without starting the game')
     args = ap.parse_args(argv)
     try:
+        # Before anything else: keep the progress of a session that did not close normally.
+        package = find_exe(args.build.resolve()).parent.parent
+        saves = (args.saves or data_home() / 'saves').resolve()
+        recovered = recover(package, saves, saves / 'current.bin', apply=not args.check)
+        if recovered:
+            print(recovered)
         p = plan(args)
+        p['env'].pop('IVALICE_DEV_START_NOTICE', None)
+        if recovered and not args.check:
+            # Also shown for a few seconds in the game window, like "State saved".
+            p['env']['IVALICE_DEV_START_NOTICE'] = RECOVERED_NOTICE
     except (OSError, ValueError) as error:
         print('Cannot start: ' + str(error), file=sys.stderr)
         return 1
@@ -247,15 +345,21 @@ def main(argv=None):
     old_runs = sorted(p['package'].glob('run-*'))
     for old in old_runs[:-KEEP_RUNS] if len(old_runs) > KEEP_RUNS else []:
         shutil.rmtree(old)
+    for old in p['package'].glob('session-*.json'):  # markers of run folders removed above
+        if not (p['package'] / ('run-' + old.stem[len('session-'):])).is_dir():
+            old.unlink()
     staged = p['package'] / ('save-in-' + p['out'].name[len('run-'):] + '.bin')
     if p['current'].is_file():
         shutil.copy2(p['current'], staged)
+    marker = write_marker(p['package'], p['out'], p['current'])
     try:
         code = subprocess.run(p['command'], env=p['env'], check=False).returncode
     finally:
         if staged.is_file():
             staged.unlink()
-    return finish(p, code)
+    result = finish(p, code)
+    marker.unlink()  # only after finish() handled the save; otherwise the next start does
+    return result
 
 
 if __name__ == '__main__':

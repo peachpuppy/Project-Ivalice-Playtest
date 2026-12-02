@@ -81,7 +81,7 @@ int main(){
         const std::vector<Card> dialogue={{36,18,254,81},{223,0,254,19},{215,0,222,19},{223,20,254,51},{207,20,222,51},
                                           {191,36,206,51},{223,52,254,67},{191,52,222,67},{175,60,190,75},{191,68,222,75},{223,68,254,75}};
         run({dialogue},all,r);
-        for(size_t i=0;i<all.size();++i)CHECK(r.dx[i]==43 && !r.bar[i]);
+        for(size_t i=0;i<all.size();++i)CHECK(r.dx[i]==44 && !r.bar[i]); // v0.4: ends at 254, flush with the widened edge
         CHECK(!dev_ui::bar_core({36,18,254,81}) && dev_ui::bar_core({6,12,248,17}) && dev_ui::bar_core({44,64,282,127}) && dev_ui::bar_core({-43,88,298,95}));
     }
     // Pub quest notice (966-73 dump, frame 16900): the "Available" tab at the top-left
@@ -93,6 +93,34 @@ int main(){
         run({notice},all,r);
         for(size_t i=0;i<all.size();++i)CHECK(r.dx[i]==0);
         CHECK(r.bar[1]);
+    }
+    // Intro law banner at rest (966-79 dump, frame 20440): bar core 44..282 with its left
+    // slices 28..43 and -4..27 (same texture), the Judge medallion -6..46 over its end,
+    // the FORBIDDEN header, and the description box below (26..228, sides 20..25 and
+    // 229..234, bottom 26..228 x 160..165) with its text. Nothing moves: the banner and its
+    // box stay one composition (before: medallion, box sides, bottom and text went 43 px
+    // left while the box's top and middle stayed).
+    {
+        auto t=[](Card c,uint32_t tex){c.tex=tex;return c;};
+        const std::vector<Card> law={t({44,64,282,127},7),t({28,64,43,127},7),t({-4,64,27,127},7),t({-6,33,46,137},9),
+                                     t({38,62,164,77},11),t({20,110,25,115},5),t({26,110,228,115},5),t({229,110,234,115},5),
+                                     t({20,116,25,159},5),t({26,116,228,159},5),t({229,116,234,159},5),t({26,160,228,165},5),
+                                     t({28,114,43,129},13),t({46,114,61,129},13)};
+        run({law},all,r);
+        for(size_t i=0;i<all.size();++i)CHECK(r.dx[i]==0);
+        CHECK(r.bar[1] && r.bar[2] && r.bar[3]);
+        // v0.4: the medallion pulses; at its smallest (Pearls in the Deep, 966-59 dumps 9060/9090:
+        // 1..39 x 46..124) it still belongs to the bar, so nothing jumps.
+        for(const Card m:{Card{1,46,39,124},Card{0,45,40,125},Card{-10,24,50,146}}){
+            std::vector<Card> pulse=law;pulse[3]=t(m,9);
+            run({pulse},all,r);
+            for(size_t i=0;i<all.size();++i)CHECK(r.dx[i]==0);
+            CHECK(r.bar[3]);
+        }
+        // Without texture identity (older callers) the slices are not joined: as before.
+        std::vector<Card> plain=law;for(auto& c:plain)c.tex=0;
+        run({plain},all,r);
+        CHECK(r.dx[3]==-43);
     }
     // Area map frame (961-82 dump, frame 6299; middle coordinates).
     {
@@ -125,6 +153,113 @@ int main(){
         run({header_bar,height_card},all,r); // the Attack header does not follow the height card (not touching its end)
         for(size_t i=0;i<header_bar.size();++i)CHECK(r.follow[i]==0);
     }
+    // v0.4 area map badge: badge pieces (depth 4.0-4.1M, top left) move with the frame corner;
+    // map drawings (4.12M+) and markers (3.2-3.8M) do not.
+    {
+        CHECK(dev_ui::region_badge({-27,0,36,39},4048384) && dev_ui::region_badge({55,0,70,14},4009472) && dev_ui::region_badge({-2,0,39,43},4068864));
+        CHECK(!dev_ui::region_badge({60,6,298,191},4120064) && !dev_ui::region_badge({92,45,107,75},3585536) && !dev_ui::region_badge({0,0,43,46},8297984));
+        CHECK(!dev_ui::region_badge({8,50,20,70},4040000)); // below the badge
+        CHECK(dev_ui::region_name_letter({90,0,105,15},4009472) && dev_ui::region_name_letter({6,0,21,14},4011520)); // a long name's tail too
+        CHECK(!dev_ui::region_name_letter({92,45,107,75},3585536) && !dev_ui::region_name_letter({8,16,19,39},4042240));
+    }
+    // v0.4 location panel: real cell origins (966-93 dumps; spaces from the DS text).
+    {
+        using G=dev_ui::PanelGlyph;
+        const std::vector<G> nazan={{38,138,false},{44,138,false},{49,138,false},{51,138,false},{55,138,true},{59,138,false},{63,138,false},{67,138,false},{72,138,false},{74,138,false},{76,138,true},{80,138,false},{82,138,false},{87,138,false},{92,138,false},{97,138,false},{101,138,true},{105,138,false},{111,138,false},{116,138,false},{120,138,false},{124,138,true},{128,138,false},{131,138,false},{136,138,true},{140,138,false},{146,138,false},{150,138,false},{155,138,false},{161,138,false},{166,138,false},{168,138,false},{173,138,false},{178,138,true},{182,138,false},{187,138,false},{192,138,false},{197,138,false},{201,138,false},{38,151,false},{43,151,false},{49,151,false},{54,151,false},{59,151,false},{64,151,false},{66,151,false},{71,151,false},{75,151,false},{79,151,true},{83,151,false},{88,151,false},{93,151,false},{97,151,false},{102,151,true},{106,151,false},{111,151,false},{115,151,false},{120,151,false},{125,151,true},{128,151,false},{130,151,false},{134,151,true},{138,151,false},{142,151,false},{147,151,true},{151,151,false},{155,151,false},{159,151,false},{164,151,false},{168,151,false},{172,151,false},{174,151,false},{178,151,true},{182,151,false},{188,151,false},{193,151,false},{198,151,false},{200,151,false},{204,151,false},{206,151,false},{210,151,false},{215,151,true},{219,151,false},{223,151,false},{227,151,false},{232,151,false},{38,164,false},{42,164,false},{47,164,false},{52,164,true},{56,164,false},{62,164,false},{64,164,false},{69,164,false},{74,164,false},{78,164,false}};
+        const std::vector<G> nazan_name={{98,124,false},{104,124,false},{108,124,false},{113,124,false},{119,124,false},{124,124,false},{126,124,false},{130,124,false},{135,124,false},{139,124,false},{145,124,false},{149,124,false},{154,124,false},{156,124,false}};
+        const std::vector<G> larva={{38,138,false},{43,138,false},{48,138,false},{53,138,false},{57,138,false},{59,138,false},{63,138,true},{67,138,false},{69,138,false},{74,138,true},{78,138,false},{82,138,false},{87,138,false},{92,138,true},{96,138,false},{101,138,false},{106,138,false},{111,138,false},{38,151,false},{43,151,false},{48,151,true},{52,151,false},{57,151,false},{59,151,false},{64,151,false},{69,151,false},{74,151,true},{78,151,false},{83,151,false},{88,151,false},{93,151,false},{97,151,false},{99,151,true},{103,151,false},{108,151,false},{113,151,false},{118,151,false},{122,151,false},{124,151,false},{128,151,false},{133,151,true},{137,151,false},{139,151,false},{144,151,true},{148,151,false},{152,151,false},{157,151,false},{162,151,true},{166,151,false},{170,151,false},{175,151,false},{181,151,false},{186,151,false},{190,151,false},{195,151,false},{200,151,false},{205,151,false},{38,164,false},{43,164,false},{48,164,false},{53,164,false},{57,164,false},{62,164,false},{66,164,false},{68,164,false},{70,164,false},{72,164,false},{77,164,false},{82,164,false},{87,164,true},{91,164,false},{97,164,false},{102,164,false},{106,164,false},{110,164,false},{115,164,true},{119,164,false},{124,164,false},{128,164,false},{132,164,true},{136,164,false},{140,164,false},{145,164,false},{149,164,true},{153,164,false},{159,164,false},{164,164,false},{169,164,false},{173,164,false},{177,164,false},{182,164,false},{186,164,false},{190,164,false}};
+        const std::vector<G> larva_name={{106,124,false},{111,124,false},{116,124,false},{120,124,false},{126,124,false},{130,124,false},{134,124,false},{139,124,false},{144,124,false}};
+        std::array<std::array<int,2>,128> no{},do_{};
+        // Tramdine Trail: name + 2 rewrapped lines = the DS's 3 rows; no growth.
+        const dev_ui::PanelFlow a=dev_ui::flow_panel(nazan_name.data(),14,nazan.data(),static_cast<int>(nazan.size()),-5,283,137,no,do_);
+        CHECK(a.rows==3 && a.grow==0);
+        CHECK(no[0][0]==-5 && no[0][1]==138 && no[13][0]==-5+58 && no[13][1]==138);   // name at the text origin, first row
+        CHECK(do_[0][0]==-5 && do_[0][1]==151);                                     // "This" starts row 1
+        for(size_t i=0;i<nazan.size();++i)CHECK(do_[i][1]==151 || do_[i][1]==164);    // two rows
+        for(size_t i=0;i<nazan.size();++i)if(!nazan[i].space)CHECK(do_[i][0]+5<=283+5 && do_[i][0]>=-5);
+        // Letters inside a word keep their DS spacing; "Smugglers" ends line 1 (it fits now).
+        CHECK(do_[40][0]-do_[39][0]==43-38 && do_[39][1]==151);
+        // A line-ending "." measured from its ink (advance 2): one normal space after it, not a wide gap.
+        {
+            std::vector<G> m=nazan;m[38].adv=2;
+            dev_ui::flow_panel(nazan_name.data(),14,m.data(),static_cast<int>(m.size()),-5,283,137,no,do_);
+            CHECK(do_[39][0]-do_[38][0]==2+4 && do_[39][1]==do_[38][1]);
+        }
+        // Larva Den: the quest title "Pearls in the Deep" (the game's own first line) joins the
+        // location on row 0 after a separator; the rest rewraps to two rows: the DS height.
+        const dev_ui::PanelFlow b=dev_ui::flow_panel(larva_name.data(),9,larva.data(),static_cast<int>(larva.size()),-5,283,137,no,do_);
+        CHECK(b.rows==3 && b.grow==0 && b.sep);
+        CHECK(no[0][0]==-5 && no[0][1]==138);
+        const int name_end=-5+(144-106)+5;                 // last name cell + its advance
+        CHECK(b.sep_x==name_end+4 && b.sep_y==138);
+        CHECK(do_[0][0]==name_end+4+dev_ui::panel_sep_w+4 && do_[0][1]==138 && do_[17][1]==138);
+        CHECK(do_[18][0]==-5 && do_[18][1]==151);          // "Go" starts row 1 (the game's own break)
+        CHECK(do_[larva.size()-1][1]==164);                // "monsters!" ends row 2
+        // A first line ending in a sentence mark ("...ground.") is not a quest title: no separator.
+        {
+            std::vector<G> m=larva;m[17].mark=true;
+            const dev_ui::PanelFlow q=dev_ui::flow_panel(larva_name.data(),9,m.data(),static_cast<int>(m.size()),-5,283,137,no,do_);
+            CHECK(!q.sep && q.grow==1 && do_[0][0]==-5 && do_[0][1]==q.sep_y+13); // title on its own row; the panel grows one row
+        }
+        // Tramdine Trail has no title (its first line runs on): no separator.
+        CHECK(!a.sep);
+        // A title too long for the name row goes on its own row (no separator).
+        const dev_ui::PanelFlow t=dev_ui::flow_panel(larva_name.data(),9,larva.data(),static_cast<int>(larva.size()),-5,120,137,no,do_);
+        CHECK(!t.sep && do_[0][1]==t.sep_y+13);
+        // Same text in a narrower area (4:3-like width) wraps more and grows more; the name always row 0.
+        const dev_ui::PanelFlow c=dev_ui::flow_panel(larva_name.data(),9,larva.data(),static_cast<int>(larva.size()),38,240,137,no,do_);
+        CHECK(c.rows>=3 && no[0][0]==38);
+        // No text: nothing grows.
+        const dev_ui::PanelFlow e=dev_ui::flow_panel<128>(nullptr,0,nullptr,0,-5,283,137,no,do_);
+        CHECK(e.rows==0 && e.grow==0);
+        // v0.4 next: a very narrow area (long text for its width) grows past 2 rows, up to the cap,
+        // and every row stays inside the grown panel (none below the screen's bottom).
+        const dev_ui::PanelFlow tall=dev_ui::flow_panel(larva_name.data(),9,larva.data(),static_cast<int>(larva.size()),38,110,137,no,do_);
+        CHECK(tall.grow>2 && tall.grow<=dev_ui::panel_grow_max);
+        for(size_t i=0;i<larva.size();++i)if(!larva[i].space)CHECK(do_[i][1]+16<=192 || tall.rows>dev_ui::panel_rows_ds+dev_ui::panel_grow_max);
+    }
+    // v0.4 next: the grown panel's copies (dev_ui::panel_copies). The DS panel is 55 rows (137..191).
+    {
+        constexpr int height=55;
+        for(int rows=1;rows<=dev_ui::panel_grow_max;++rows){
+            const int grow=rows*dev_ui::panel_line_pitch;
+            std::array<dev_ui::PanelCopy,dev_ui::panel_copies_max> c{};
+            const int n=dev_ui::panel_copies(height,grow,c.data());
+            CHECK(n>=1);
+            // They tile the rows below the original's split exactly, down to the grown bottom.
+            int y=dev_ui::panel_split;
+            for(int j=0;j<n;++j){CHECK(c[static_cast<size_t>(j)].y==y && c[static_cast<size_t>(j)].h>0);y+=c[static_cast<size_t>(j)].h;}
+            CHECK(y==height+grow);
+            // Only plain middle rows are repeated; the last copy ends with the panel's own bottom rows.
+            for(int j=0;j+1<n;++j)CHECK(c[static_cast<size_t>(j)].tex==dev_ui::panel_plain_from &&
+                                        c[static_cast<size_t>(j)].tex+c[static_cast<size_t>(j)].h<=dev_ui::panel_split);
+            CHECK(c[static_cast<size_t>(n-1)].tex>=dev_ui::panel_plain_from && c[static_cast<size_t>(n-1)].tex+c[static_cast<size_t>(n-1)].h==height);
+            // Up to 2 rows: the single copy of v0.4.0 (texture from split-grow, at the split).
+            if(rows<=2)CHECK(n==1 && c[0].tex==dev_ui::panel_split-grow && c[0].y==dev_ui::panel_split);
+        }
+        std::array<dev_ui::PanelCopy,dev_ui::panel_copies_max> c{};
+        CHECK(dev_ui::panel_copies(height,0,c.data())==0);
+    }
+    // 16:9 cell boxes -> DS origins (966-64 dumps, frame 4100, "Galerria Highroad"): the 16:9
+    // box, the DS origin from the 4:3 run. "H" 128..142 is DS 128; "i" 133..148 is DS 134
+    // (it was 1 px too close to the "H" and hid under its outline); cells left of the centre exact.
+    {
+        CHECK(dev_ui::ds_cell_left(92,107)==92 && dev_ui::ds_cell_left(113,127)==113 && dev_ui::ds_cell_left(119,133)==119);
+        CHECK(dev_ui::ds_cell_left(128,142)==128 && dev_ui::ds_cell_left(133,148)==134 && dev_ui::ds_cell_left(135,150)==136);
+        CHECK(dev_ui::ds_cell_left(159,174)==160 && dev_ui::ds_cell_left(128,143)==129);
+        // Every DS origin 0..240 comes back from the box the 16:9 renderer draws (edges > 128 one px left).
+        for(int ds=0;ds<=240;++ds){const int lx=ds>128?ds-1:ds,rx=ds+16>128?ds+15:ds+16;CHECK(dev_ui::ds_cell_left(lx,rx-1)==ds);}
+    }
+    // v0.4 region overworld camera limit (966-61 dumps): art edge at middle -3 (frame 5700), 0 (6560),
+    // -61 (6600, the camera scrolled east): the scene moves 40, 43, 0 px left; continuous in between.
+    {
+        CHECK(dev_ui::overworld_shift(-3,43)==-40 && dev_ui::overworld_shift(0,43)==-43 && dev_ui::overworld_shift(-61,43)==0);
+        CHECK(dev_ui::overworld_shift(-43,43)==0 && dev_ui::overworld_shift(-42,43)==-1 && dev_ui::overworld_shift(20,43)==-43);
+        for(int a=-80;a<40;++a)CHECK(std::abs(dev_ui::overworld_shift(a+1,43)-dev_ui::overworld_shift(a,43))<=1); // nothing jumps
+        CHECK(dev_ui::ribbon_next_block(0)==44 && dev_ui::ribbon_next_block(44)==104 && dev_ui::ribbon_next_block(104)==148);
+        CHECK(dev_ui::ribbon_next_block(148)==-1 && dev_ui::ribbon_next_block(7)==-1);
+    }
+    std::puts("dev_ui_shift: area map badge and location panel PASS");
     std::puts("dev_ui_shift: area map frame pieces PASS");
     std::puts("dev_ui_shift: bar ends reach the widened edge PASS");
     std::puts("dev_ui_shift: tile pointer stays over its tile PASS");

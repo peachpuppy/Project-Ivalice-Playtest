@@ -2,6 +2,7 @@
  * Declared virtual64KiB EEPROM. Coarse1ms program cycle, serial clocks in
  * dev_card. EEPROM page writes wrap at128B; /WP is held high. */
 #include "dev_save.h"
+#include "dev_snapshot.h"
 #include "cart_backup.h"
 #include <array>
 #include <cstdio>
@@ -133,3 +134,47 @@ extern "C" DevSave* dev_save_create_run(){
 }
 extern "C" DevCardSerial dev_save_interface(DevSave* s){return {s,advance,transfer,release};}
 extern "C" void dev_save_destroy(DevSave* s){delete s;}
+// Developer snapshots (dev_snapshot.h): the chip, the transfer in progress and the bytes of
+// the run's save file. The file can lag the chip by one pending 128-byte page program, so
+// its bytes are kept separately and written back as they were.
+extern "C" int dev_save_owns(DevCardSerial serial){return serial.advance==advance && serial.context!=nullptr;}
+// The walk. `file` is the live run's save file (or null); on load, `restore_file` writes the
+// stored file bytes back into it.
+static void walk_save(DevSave* s,DevSnap* snap,FILE* file,bool restore_file){
+    DEV_SNAP(snap,s->chip.config);
+    if(s->chip.sram.size()!=65536)dev_snap_fail(snap,"snapshot: save chip size");
+    dev_snap_blob(snap,"save.sram",s->chip.sram.data(),s->chip.sram.size());
+    DEV_SNAP(snap,s->chip.cmd);DEV_SNAP(snap,s->chip.status);DEV_SNAP(snap,s->chip.addr);DEV_SNAP(snap,s->chip.dirty);
+    DEV_SNAP(snap,s->time);DEV_SNAP(snap,s->deadline);DEV_SNAP(snap,s->position);DEV_SNAP(snap,s->command);DEV_SNAP(snap,s->pending);
+    DEV_SNAP(snap,s->page);DEV_SNAP(snap,s->pending_page);DEV_SNAP(snap,s->initial_status);DEV_SNAP(snap,s->pending_status);
+    DEV_SNAP(snap,s->ignored);DEV_SNAP(snap,s->had_data);
+    unsigned char has_file=file!=nullptr;DEV_SNAP(snap,has_file);
+    if(has_file!=(file!=nullptr))dev_snap_fail(snap,"snapshot: save file presence differs (use the same --save-scratch setting)");
+    if(!file)return;
+    std::array<uint8_t,65536> bytes{};
+    if(dev_snap_saving(snap)){
+        if(std::fflush(file) || std::fseek(file,0,SEEK_SET) || std::fread(bytes.data(),1,bytes.size(),file)!=bytes.size())
+            dev_snap_fail(snap,"snapshot: save file unreadable");
+    }
+    dev_snap_blob(snap,"save.file",bytes.data(),bytes.size());
+    if(!dev_snap_saving(snap) && restore_file &&
+       (std::fseek(file,0,SEEK_SET) || std::fwrite(bytes.data(),1,bytes.size(),file)!=bytes.size() || std::fflush(file)))
+        dev_snap_fail(snap,"snapshot: save file unwritable");
+}
+extern "C" void dev_save_snapshot(DevSave* s,DevSnap* snap){
+    if(dev_snap_saving(snap) || !snap->keep_save){walk_save(s,snap,s->file,true);return;}
+    // Player load (F8): the in-game save stays exactly as it is. The chip's 64 KiB and the
+    // session save file (which the launcher copies to current.bin at the end) are not
+    // replaced; the stored chip is read into a scratch copy and dropped. A page program
+    // still in progress is finished now, any transfer in progress is ended, and the chip's
+    // clock follows the restored machine.
+    DevSave scratch;scratch.chip.sram.assign(65536,0xff);
+    walk_save(&scratch,snap,s->file,false);
+    if(s->pending==1 && s->file){
+        if(std::fseek(s->file,s->pending_page,SEEK_SET) || std::fwrite(s->chip.sram.data()+s->pending_page,1,128,s->file)!=128 || std::fflush(s->file))
+            dev_snap_fail(snap,"snapshot: save file unwritable");
+    }
+    s->pending=0;s->chip.status&=static_cast<uint8_t>(~3u);
+    s->position=0;s->command=0;s->ignored=false;s->had_data=false;s->chip.cmd=0;s->chip.addr=0;
+    s->time=scratch.time;s->deadline=scratch.time;
+}

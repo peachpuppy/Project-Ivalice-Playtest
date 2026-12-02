@@ -13,7 +13,7 @@ If you received the **Project Ivalice Playtest** ZIP, you do not need anything o
 unzip it, run `Setup.cmd`, select your own game file, and play with
 `Project Ivalice (Widescreen).exe`, which Setup creates.
 It bundles a compiler, Python and the translator, downloads nothing, and builds the game
-on your PC from your own file (about 10-30 minutes). Its `README.txt` has the details.
+on your PC from your own file (about 5-15 minutes on most PCs, longer on older ones). Its `README.txt` has the details.
 
 The rest of this page builds from the repository instead (for developers).
 
@@ -33,9 +33,9 @@ The rest of this page builds from the repository instead (for developers).
 
 | Version | What it is |
 |---|---|
-| **Widescreen (recommended)** | One 16:9 screen with layouts redrawn for it: battles, towns, shops, menus, title. |
-| Standard | The original two 4:3 screens side by side, unchanged. |
-| SteamOS / Linux | The same game built for Linux, with a Steam "Gaming mode" shortcut. |
+| **Standard** | The original two 4:3 screens side by side, unchanged. The most polished way to play. |
+| Widescreen (work in progress) | One 16:9 screen with layouts redrawn for it: battles, towns, shops, menus. Some screens still rough. |
+| SteamOS / Linux | Experimental: the same game built for Linux by hand. Not tested for this release. |
 
 All three use the same save format, so you can switch between them.
 
@@ -117,8 +117,10 @@ Controls (keyboard, or any connected gamepad):
 
 **Saving:** save inside the game as you normally would, then close the window. Your save is kept
 in `%LOCALAPPDATA%\ProjectIvalice\saves\current.bin` (Linux: `~/.local/share/project-ivalice/saves/`).
-The previous 20 saves are kept in `backups/`. A session ends automatically after 3 hours, so save
-before then.
+The previous 20 saves are kept in `backups/` as `save-DATE-TIME.bin` (the date and time each one was
+replaced). A session has no time limit; it runs until you quit. If the game, its console window or
+the PC closes unexpectedly after the game said your data was saved, the next start keeps that save
+and says so.
 
 ## SteamOS / Linux
 

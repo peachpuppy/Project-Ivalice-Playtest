@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <climits>
+#include <cstdint>
 
 namespace dev_ui {
 
@@ -24,7 +25,9 @@ namespace dev_ui {
 // texture). It is drawn at HUD depth over its tile, never joins a group and never
 // moves: when it touched the height readout it was moved left with it by one side
 // width (961-60 report, Pearls Move frame 10720; polygon dump on 961-72).
-struct Card {int x0,y0,x1,y1;bool pointer=false;};
+// tex: the polygon's texture identity (0 = untextured or unknown), set by the caller;
+// slices of one bar share it.
+struct Card {int x0,y0,x1,y1;bool pointer=false;uint32_t tex=0;};
 constexpr int max_cards=256;
 constexpr int bar_core_width=192; // one polygon this wide is a bar's middle slice (cards are <= ~130)
 
@@ -57,7 +60,7 @@ inline void plan(const Card* cards,int n,int extra,Result& r){
     for(int k=0;k<n;++k){parent[static_cast<size_t>(k)]=k;r.bar[static_cast<size_t>(k)]=false;r.dx[static_cast<size_t>(k)]=0;}
     // 1. Bars: wide middle slices joined with their neighbours that lie inside
     //    the bar's rows (rows stacked into one band, caps, text on the bar).
-    std::array<Card,32> band{};int bands=0;
+    std::array<Card,32> band{};std::array<uint32_t,32> band_tex{};int bands=0;
     for(int k=0;k<n && bands<static_cast<int>(band.size());++k){
         const Card& c=cards[k];
         if(c.pointer || !bar_core(c))continue;
@@ -66,7 +69,25 @@ inline void plan(const Card* cards,int n,int extra,Result& r){
             Card& o=band[static_cast<size_t>(b)];
             o={std::min(o.x0,c.x0),std::min(o.y0,c.y0),std::max(o.x1,c.x1),std::max(o.y1,c.y1)};merged=true;
         }
-        if(!merged)band[static_cast<size_t>(bands++)]=c;
+        if(!merged){band_tex[static_cast<size_t>(bands)]=c.tex;band[static_cast<size_t>(bands++)]=c;}
+    }
+    // v0.4: slices that continue a bar inside its rows with the bar's own texture belong to
+    // it, step by step (the intro law banner's left end: slices 28..43 and -4..27 beside
+    // the core 44..282, 966-79 dump frame 20440). A different picture beside a bar (the
+    // area map preview plate) has its own texture and stays a card.
+    std::array<bool,max_cards> grown{};
+    for(bool changed=true;changed;){
+        changed=false;
+        for(int k=0;k<n;++k){
+            const Card& c=cards[k];
+            if(grown[static_cast<size_t>(k)] || c.pointer || !c.tex || bar_core(c))continue;
+            for(int b=0;b<bands;++b){
+                Card& o=band[static_cast<size_t>(b)];
+                if(band_tex[static_cast<size_t>(b)]!=c.tex || c.y0<o.y0 || c.y1>o.y1 || c.x0>o.x1+2 || o.x0>c.x1+2)continue;
+                grown[static_cast<size_t>(k)]=true;changed=true;
+                o.x0=std::min(o.x0,c.x0);o.x1=std::max(o.x1,c.x1);break;
+            }
+        }
     }
     for(int k=0;k<n;++k){
         const Card& c=cards[k];
@@ -81,10 +102,14 @@ inline void plan(const Card* cards,int n,int extra,Result& r){
             }
             // v0.3: a tab the bar runs through (Pub quest notice, 966-73 dump frame 16900:
             // "Available" tab 0..87 x 0..14 over the header 7..247 x 7..12) belongs to the
-            // bar's page; moved alone it split the notice. Overlap >= 40 px across and
+            // bar's page; moved alone it split the notice. Overlap >= 32 px across and
             // shared rows; Back over the Attack header's end overlaps 26 px and still moves.
+            // v0.4 (owner, Pearls in the Deep law banner jitter): the Judge medallion pulses
+            // 39..61 px wide over the bar's left end (966-59 dumps, frames 9006-9118, every ~30
+            // frames); with >= 40 its 39-px frames left the bar, joined the law box and moved
+            // 43 px, so the whole composition jumped back and forth.
             const int ox=std::min(c.x1,o.x1)-std::max(c.x0,o.x0)+1;
-            if(c.y0<=o.y1 && o.y0<=c.y1 && ox>=40){r.bar[static_cast<size_t>(k)]=true;break;}
+            if(c.y0<=o.y1 && o.y0<=c.y1 && ox>=32){r.bar[static_cast<size_t>(k)]=true;break;}
         }
     }
     // 2. Everything else: groups of touching cards.
@@ -103,7 +128,12 @@ inline void plan(const Card* cards,int n,int extra,Result& r){
         const bool left=g.x0<=3,right=g.x1>=252;
         // Full width or not at an edge (cursor, preview) stays. Outward by the
         // side width: the game's own inset to the (widened) edge is kept.
-        if(left!=right)r.dx[static_cast<size_t>(k)]=left?-extra:extra;
+        // v0.4 (owner backlog 2): the DS leaves its last column (255) uncovered, so a group
+        // ending at 254 moved by the side width stopped one pixel short of the widened edge
+        // and the scenery showed beside a dialogue box's top and bottom right corners
+        // (966-80 Graszton inn, column 341). Such a group moves one pixel further; nothing
+        // is stretched. The left edge has no such column.
+        if(left!=right)r.dx[static_cast<size_t>(k)]=left?-extra:extra+(g.x1==254?1:0);
     }
     // ws6: a bar's end that touches a card moving outward follows it (area map info
     // strip beside the moved preview picture; 961-84 left a gap between them).
@@ -173,6 +203,167 @@ inline int frame_vertex_x(FramePiece k,int x,int left_end,int right_end,int extr
     default: return x;
     }
 }
+// ---- area map badge and location panel (v0.4, owner brief 2026-11-30) ----
+// Region badge: the round region picture and the region name at the top left are
+// drawn at depth ~4.0-4.1M (Nazan 966-93 frame 4000, Galerria frame 6300): two
+// backing discs (one already runs past the old left edge, to x -27), the picture,
+// and the name's letters. In 16:9 the frame's corner moves to the new edge, so the
+// badge moves with it by the same amount: corner, disc and name keep the DS's own
+// proportions and only one badge is ever drawn. Map drawings and destination
+// markers are at other depths (3.2-3.8M, >= 4.12M) or lower on the screen.
+constexpr int32_t badge_depth_min=4000000,badge_depth_max=4100000;
+// Owner (v0.4): the ring whole, 2 px inside the 16:9 edge; the region name beside it
+// (gap after the ring) and below the frame's 6-px top bar (drop).
+constexpr int badge_inset=2,badge_name_gap=3,badge_name_drop=4;
+inline bool region_badge(const Card& c,int32_t z){
+    return z>=badge_depth_min && z<badge_depth_max && c.y1<=47 && c.x0<=80;
+}
+// A letter of the region name (top row, badge depth), at any x.
+inline bool region_name_letter(const Card& c,int32_t z){
+    return z>=badge_depth_min && z<badge_depth_max && c.y0<=1 && c.y1<=16;
+}
+// Location panel (bottom): the game draws a picture at the left (32x48), a
+// parchment panel from row 137 to the bottom, and above it a separate dark strip
+// with the location name centred; the description is drawn one 16x16 cell per
+// character (spaces too) in rows 13 px apart. In 16:9 (owner): the picture at the
+// bottom left, the name above the description right of it, no separate strip;
+// the description rewraps across the wider panel at the game's own spacing; the
+// panel keeps the DS height while the text fits (3 text rows: name + 2 lines; the
+// picture needs that height) and grows upward one row at a time for longer text.
+constexpr int panel_line_pitch=13,panel_rows_ds=3,panel_cell=16;
+// The panel grows at most this many rows (its pieces are split at row panel_split; the
+// rows repeated below the split are the plain parchment of the panel's middle, texture rows
+// panel_plain_from .. panel_split). v0.4 next: up to 6 rows (the top then stays at DS row 59,
+// under the map's top frame); before, 2 (one copy), and longer text ran off the bottom.
+constexpr int panel_grow_max=6,panel_split=40,panel_plain_from=14;
+// How the grown panel is drawn without stretching: the original keeps texture rows 0..split at
+// the new top; copies fill the rest. `height`: the DS panel's rows (top to bottom), `grow`: the
+// added rows in px. Each copy: `y` rows below the new top, texture from row `tex`, `h` rows.
+// The last copy always ends with the panel's own bottom rows; the copies before it repeat the
+// plain middle. Up to 26 px (2 rows) this is the single copy of v0.4.0. Returns the count.
+struct PanelCopy {int y=0,tex=0,h=0;};
+constexpr int panel_copies_max=4;
+inline int panel_copies(int height,int grow,PanelCopy* out){
+    if(grow<=0 || height<=panel_split)return 0;
+    const int plain=panel_split-panel_plain_from;
+    const int last_tex=grow<=plain?panel_split-grow:panel_plain_from;
+    const int last_y=grow+last_tex;                       // its rows end at height+grow
+    int n=0,y=panel_split;
+    while(y<last_y && n<panel_copies_max-1){const int h=std::min(plain,last_y-y);out[n++]={y,panel_plain_from,h};y+=h;}
+    if(y<last_y)return 0;                                 // too tall: the caller keeps the DS panel
+    out[n++]={last_y,last_tex,height-last_tex};
+    return n;
+}
+// `adv`: the glyph's advance when it ends a line (from its ink; 0 = unknown).
+// `mark`: a narrow line-ending mark (ink at most 3 columns with its shadow: . ! , ' etc.); a quest title never ends with one.
+struct PanelGlyph {int x=0,y=0;bool space=false;int adv=0;bool mark=false;};
+// A character cell's DS origin from its box in the 16:9 picture (middle-256 x, x1 inclusive).
+// The 16:9 renderer puts every edge right of the screen centre (DS x > 128) one pixel left
+// of its DS place; edges at or left of 128 are exact (966-64 dumps, frame 4100, Rupie
+// Mountains: all 107 panel cells, both runs). So a cell crossing the centre arrives 15 px
+// wide, and a narrow letter after it ("i", "l") was hidden under its neighbour's outline
+// once the panel was re-laid ("Galerria Hghroad", "without re'ent", v0.4.0 rc checks).
+// DS cells are panel_cell (16) wide: a box starting at 128 is the DS 128 cell when 15 wide, else DS 129.
+inline int ds_cell_left(int x0,int x1){
+    return x0<128 || (x0==128 && x1-x0+1<panel_cell)?x0:x0+1;
+}
+// Text rows used; rows the panel grows by (x panel_line_pitch px); the separator dot
+// between the location and a quest title on one line (sep: its x and its row's cell top).
+struct PanelFlow {int rows=0,grow=0;bool sep=false;int sep_x=0,sep_y=0;};
+constexpr int panel_sep_w=2,panel_sep_dy=7; // the separator dot's size and its row below the cell top
+// `name` / `desc`: cell origins in the game's order (middle-256 coordinates). The
+// game breaks lines itself; a break is kept (a title line such as "Pearls in the
+// Deep") when the next word would still have fitted on the DS line. `origin_x` /
+// `right_x`: the new text area (cells start at origin_x, ink stays left of right_x).
+// `top`: the panel's top row on the DS. Writes the new cell origins.
+template<size_t N>
+inline PanelFlow flow_panel(const PanelGlyph* name,int name_n,const PanelGlyph* desc,int desc_n,int origin_x,int right_x,int top,
+                            std::array<std::array<int,2>,N>& name_out,std::array<std::array<int,2>,N>& desc_out){
+    PanelFlow f;
+    constexpr int last_advance=5; // a glyph's advance when the next one is not on its line
+    auto advance=[&](const PanelGlyph* g,int n,int i){return i+1<n && g[i+1].y==g[i].y?g[i+1].x-g[i].x:g[i].adv>0?g[i].adv:last_advance;};
+    // The DS line width: the furthest any description line reaches.
+    int ds_right=0;for(int i=0;i<desc_n;++i)if(!desc[i].space)ds_right=std::max(ds_right,desc[i].x+advance(desc,desc_n,i));
+    // Words (runs of non-space glyphs) with a hard break before them or not.
+    struct Word {int first=0,last=0;bool hard=false;};
+    std::array<Word,N> words{};int wn=0;int space_adv=4;
+    for(int i=0;i<desc_n;){
+        if(desc[i].space){space_adv=advance(desc,desc_n,i);++i;continue;}
+        int j=i;while(j+1<desc_n && !desc[j+1].space && desc[j+1].y==desc[i].y)++j;
+        if(wn<static_cast<int>(N))words[static_cast<size_t>(wn++)]={i,j,false};
+        i=j+1;
+    }
+    auto width=[&](const Word& w){return desc[w.last].x-desc[w.first].x+advance(desc,desc_n,w.last);};
+    for(int k=1;k<wn;++k){
+        const Word& prev=words[static_cast<size_t>(k-1)];Word& w=words[static_cast<size_t>(k)];
+        if(desc[w.first].y==desc[prev.last].y)continue;
+        const int end=desc[prev.last].x+advance(desc,desc_n,prev.last);
+        w.hard=end+space_adv+width(w)<=ds_right; // the game broke a line that still had room
+    }
+    // A quest title: the game's first line, ended by a hard break (e.g. "Pearls in the
+    // Deep"). It joins the location on row 0 after a separator when it fits there
+    // (owner: "Larva Den · Pearls in the Deep").
+    int title_words=0;
+    if(name_n>0)for(int k=1;k<wn;++k){
+        if(desc[words[static_cast<size_t>(k)].first].y!=desc[words[0].first].y){
+            if(words[static_cast<size_t>(k)].hard && !desc[words[static_cast<size_t>(k-1)].last].mark)title_words=k;break;}
+    }
+    int name_end=origin_x;
+    if(name_n>0)name_end=origin_x+name[name_n-1].x-name[0].x+advance(name,name_n,name_n-1);
+    int title_w=0;
+    if(title_words)title_w=desc[words[static_cast<size_t>(title_words-1)].last].x-desc[words[0].first].x+advance(desc,desc_n,words[static_cast<size_t>(title_words-1)].last);
+    const int title_x=name_end+space_adv+panel_sep_w+space_adv;
+    const bool title_on_name=title_words>0 && title_x+title_w<=right_x;
+    // Place: row 0 is the name (and the title when it fits), description rows follow.
+    int row=name_n>0?1:0,x=origin_x;
+    if(title_on_name){row=0;x=title_x;f.sep=true;f.sep_x=name_end+space_adv;}
+    for(int k=0;k<wn;++k){
+        const Word& w=words[static_cast<size_t>(k)];
+        const int ww=width(w);
+        const bool start=x==origin_x;
+        if(title_on_name && k==title_words){++row;x=origin_x;}
+        else if(!start && (w.hard || x+ww>right_x)){++row;x=origin_x;}
+        for(int i=w.first;i<=w.last;++i)
+            if(i<static_cast<int>(N))desc_out[static_cast<size_t>(i)]={x+desc[i].x-desc[w.first].x,row};
+        x+=ww+space_adv;
+    }
+    // Spaces: parked on their word's row at its end (they draw nothing).
+    for(int i=0;i<desc_n && i<static_cast<int>(N);++i)if(desc[i].space){
+        int r=row,px=x;
+        for(int j=i-1;j>=0;--j)if(!desc[j].space){r=desc_out[static_cast<size_t>(j)][1];px=desc_out[static_cast<size_t>(j)][0]+advance(desc,desc_n,j);break;}
+        desc_out[static_cast<size_t>(i)]={px,r};
+    }
+    f.rows=wn>0?row+1:(name_n>0?1:0);
+    f.grow=std::min(panel_grow_max,std::max(0,f.rows-panel_rows_ds));
+    const int new_top=top-f.grow*panel_line_pitch;
+    auto y_of=[&](int r){return new_top+1+r*panel_line_pitch;};
+    for(int i=0;i<desc_n && i<static_cast<int>(N);++i)desc_out[static_cast<size_t>(i)][1]=y_of(desc_out[static_cast<size_t>(i)][1]);
+    for(int i=0;i<name_n && i<static_cast<int>(N);++i)name_out[static_cast<size_t>(i)]={origin_x+name[i].x-name[0].x,y_of(0)};
+    f.sep_y=y_of(0);
+    return f;
+}
+
+// ---- region overworld: 16:9 camera limit (v0.4, owner/lead 2026-11-30) ----
+// The zoomed-out map is one textured quad at 1 texel per pixel whose texture column 0
+// is the art's west edge (966-61 dumps, frames 5700/6560/6600). The game's camera stops
+// with that edge on the old 4:3 left edge, so 16:9 showed a flat strip there. While the
+// edge is inside the 16:9 view the whole map scene (map, ribbon, highlights, player,
+// markers, labels) moves left by that much, at most `extra`; as the game's camera scrolls
+// east the edge leaves the view and the shift falls to 0 continuously (nothing jumps).
+// `art_left`: the art's west edge in middle-256 coordinates (vertex x minus u/16).
+inline int overworld_shift(int art_left,int extra){
+    return art_left>-extra?-std::min(extra,art_left+extra):0;
+}
+// The bottom ribbon is drawn in 104-px segments, each from its own texture block (rows
+// start 0, 44, 104, 148; u 408..512): the block after a given one (-1 = none known).
+constexpr int ribbon_block_rows[4]={0,44,104,148};
+inline int ribbon_next_block(int t_start){
+    for(int k=0;k+1<4;++k)if(ribbon_block_rows[k]==t_start)return ribbon_block_rows[k+1];
+    return -1;
+}
+// Runtime-to-window group tag: a scene group (taps pass through, mapped back by dx).
+constexpr int scene_group_tag=1<<16;
+
 // Group box of card k's group (for the click map).
 inline Card group_box(const Card* cards,int n,const Result& r,int root){
     Card g{INT_MAX,INT_MAX,INT_MIN,INT_MIN};

@@ -54,7 +54,7 @@ struct LightRow {
     int32_t ref_x=0,ref_y=0;
     int16_t pa=0,pc=0;
     bool valid=false;
-    bool supported() const {
+    static bool layout(uint32_t display,uint16_t blend,uint16_t alpha,uint16_t master,uint16_t bg){
         // Engine A mode 5 with 3D BG0 and an extended BG3 blended over it.
         // Windowed, mosaiced, ext-palette and master-bright scenes need their
         // own validation. They are outside this specific cast.
@@ -62,6 +62,14 @@ struct LightRow {
         constexpr unsigned bitmap_bits=0xe0c4, indexed_128=0x0080;
         return (display&layout_bits)==extended_bg3_over_3d && blend==0x0148u &&
                (bg&bitmap_bits)==indexed_128 && master==0 && ((alpha>>8)&31u)==16u;
+    }
+    bool supported() const { return layout(display,blend,alpha,master,bg); }
+    // v0.4: the same light layout without the Gravity Flux quads (Sleep's tint, Veis
+    // record 18900-19110: BG3 over 3D, BLDCNT 0x0148, EVA 0..16, EVB 16).
+    static bool layout_now(){
+        return layout(nds_gpu2d_read(0x04000000,4),static_cast<uint16_t>(nds_gpu2d_read(0x04000050,2)),
+                      static_cast<uint16_t>(nds_gpu2d_read(0x04000052,2)),static_cast<uint16_t>(nds_gpu2d_read(0x0400006c,2)),
+                      static_cast<uint16_t>(nds_gpu2d_read(0x0400000e,2)));
     }
     void capture(SpellLight& transform,unsigned width,bool trace){
         display=nds_gpu2d_read(0x04000000,4);

@@ -1,7 +1,7 @@
 #pragma once
 /* Original Windows "Controls" window for the development viewer (Settings >
  * Controls...). Lists the 12 DS buttons with their keyboard keys and gamepad
- * buttons. Click a box, then press the new key or pad button: the change
+ * buttons, then the two save-state keys (keyboard only). Click a box, then press the new key or pad button: the change
  * applies at once. Ctrl+click adds a key/button instead of replacing. Reset
  * to defaults restores the built-in map; Save writes the controls file named
  * by IVALICE_DEV_CONTROLS, keeping its comments (viewer_controls::save_file).
@@ -99,7 +99,7 @@ public:
         }
         const int k=find_key_vk(vk);
         if(k<0){set_status(dialog,L"That key cannot be used. Press another key, or Esc to cancel.");return true;}
-        const unsigned bit=static_cast<unsigned>(s->capture_row);
+        const unsigned bit=display_bit(s->capture_row); // rows are drawn in reading order, not bit order
         const uint32_t moved=s->host.map->set_key(bit,k,s->capture_add);
         finish(dialog,bit,widen(key_names()[static_cast<size_t>(k)].name),moved);
         return true;
@@ -114,15 +114,16 @@ public:
         }
         const char* name=pad_name(pad_bit);
         if(!name){set_status(dialog,L"That button cannot be used. Press another, or Esc to cancel.");return;}
-        const unsigned bit=static_cast<unsigned>(s->capture_row);
+        const unsigned bit=display_bit(s->capture_row);
         const uint32_t moved=s->host.map->set_pad(bit,pad_bit,s->capture_add);
         finish(dialog,bit,widen(name),moved);
     }
     static void begin(HWND dialog,int row,int col,bool add){
-        State* s=state(dialog);if(!s || row<0 || row>=12 || (col!=1 && col!=2))return;
+        State* s=state(dialog);if(!s || row<0 || row>=static_cast<int>(KEY_ROWS) || (col!=1 && col!=2))return;
+        if(col==2 && row>=12){set_status(dialog,L"Save states use keyboard keys only (the State menu also works).");return;}
         s->capture_row=row;s->capture_col=col;s->capture_add=add;
         if(col==2 && s->host.pads){s->host.pads->poll(true);s->pad_baseline=s->host.pads->physical();}
-        set_status(dialog,std::wstring(col==1?L"Press a key":L"Press a gamepad button")+L" for DS "+widen(ds_name(display_bit(row)))+
+        set_status(dialog,std::wstring(col==1?L"Press a key":L"Press a gamepad button")+L" for "+widen(row_label(display_bit(row)))+
                    (add?L" (adding)":L"")+L". Esc cancels.");
         SetFocus(dialog);
     }
@@ -143,14 +144,15 @@ public:
         return true;
     }
 
-    // Rows in reading order (DS bit numbers): A B X Y L R Start Select Up Down Left Right.
+    // Rows in reading order (DS bit numbers): A B X Y L R Start Select Up Down Left Right,
+    // then Save state and Load state (rows 12 and 13 of Map::keys).
     static unsigned display_bit(int row){
-        static const unsigned order[12]={0,1,10,11,9,8,3,2,6,7,5,4};
-        return order[row<0?0:row>11?11:row];
+        static const unsigned order[KEY_ROWS]={0,1,10,11,9,8,3,2,6,7,5,4,ROW_SAVE_STATE,ROW_LOAD_STATE};
+        return order[row<0?0:row>=static_cast<int>(KEY_ROWS)?KEY_ROWS-1:row];
     }
 
 private:
-    static constexpr int width=560,height=486,top=74,row_h=26,col0=16,col1=130,col2=350,col_w1=212,col_w2=194;
+    static constexpr int width=560,height=486+2*26,top=74,row_h=26,col0=16,col1=130,col2=350,col_w1=212,col_w2=194;
     static void apply(State* s){if(s->host.apply)s->host.apply(s->host.context);}
     static void set_status(HWND dialog,const std::wstring& text){
         State* s=state(dialog);if(!s)return;s->status=text;InvalidateRect(dialog,nullptr,TRUE);
@@ -161,8 +163,8 @@ private:
     static void finish(HWND dialog,unsigned bit,const std::wstring& what,uint32_t moved){
         State* s=state(dialog);
         apply(s);s->capture_row=-1;
-        std::wstring text=L"DS "+widen(ds_name(bit))+L": "+what+L".";
-        for(unsigned other=0;other<12;++other)if(moved&(1u<<other))text+=L" Removed from DS "+widen(ds_name(other))+L".";
+        std::wstring text=widen(row_label(bit))+L": "+what+L".";
+        for(unsigned other=0;other<KEY_ROWS;++other)if(moved&(1u<<other))text+=L" Removed from "+widen(row_label(other))+L".";
         if(!s->host.path.empty())text+=L" Not saved yet.";
         set_status(dialog,text);
     }
@@ -183,12 +185,16 @@ private:
         SelectObject(dc,s->bold);
         const wchar_t* heads[3]={L"DS button",L"Keyboard",L"Gamepad"};
         for(int col=0;col<3;++col){RECT r=cell(s,-1,col);r.top+=s->px(4);DrawTextW(dc,heads[col],-1,&r,DT_SINGLELINE|DT_VCENTER);}
-        for(int row=0;row<12;++row){
+        for(int row=0;row<static_cast<int>(KEY_ROWS);++row){
             const unsigned bit=display_bit(row);
             SelectObject(dc,s->bold);
-            RECT name=cell(s,row,0);DrawTextW(dc,widen(ds_name(bit)).c_str(),-1,&name,DT_SINGLELINE|DT_VCENTER);
+            RECT name=cell(s,row,0);DrawTextW(dc,widen(bit<12?std::string(ds_name(bit)):row_label(bit)).c_str(),-1,&name,DT_SINGLELINE|DT_VCENTER);
             SelectObject(dc,s->font);
-            for(int col=1;col<3;++col){
+            if(bit>=12){ // save states: keyboard only
+                RECT note=cell(s,row,2);note.left+=s->px(6);SetTextColor(dc,GetSysColor(COLOR_GRAYTEXT));
+                DrawTextW(dc,L"(keyboard only)",-1,&note,DT_SINGLELINE|DT_VCENTER);
+            }
+            for(int col=1;col<(bit>=12?2:3);++col){
                 RECT box=cell(s,row,col);
                 const bool active=s->capture_row==row && s->capture_col==col;
                 HBRUSH fill=CreateSolidBrush(active?RGB(250,236,196):GetSysColor(COLOR_WINDOW));
@@ -202,7 +208,7 @@ private:
                 DrawTextW(dc,value.c_str(),-1,&text,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
             }
         }
-        RECT status{s->px(16),s->px(top+12*row_h+4),client.right-s->px(16),s->px(top+12*row_h+44)};
+        RECT status{s->px(16),s->px(top+static_cast<int>(KEY_ROWS)*row_h+4),client.right-s->px(16),s->px(top+static_cast<int>(KEY_ROWS)*row_h+44)};
         const std::wstring note=s->status.empty()
             ?(s->host.path.empty()?std::wstring(L"No controls file is set (IVALICE_DEV_CONTROLS), so changes last until the game closes."):std::wstring())
             :s->status;
@@ -280,7 +286,7 @@ private:
         }
         case WM_LBUTTONDOWN:{
             const POINT at{static_cast<short>(LOWORD(l)),static_cast<short>(HIWORD(l))};
-            for(int row=0;row<12;++row)for(int col=1;col<3;++col){
+            for(int row=0;row<static_cast<int>(KEY_ROWS);++row)for(int col=1;col<(row>=12?2:3);++col){
                 const RECT box=cell(s,row,col);
                 if(PtInRect(&box,at)){begin(dialog,row,col,(w&MK_CONTROL)!=0);InvalidateRect(dialog,nullptr,TRUE);return 0;}
             }

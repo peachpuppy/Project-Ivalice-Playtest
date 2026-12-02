@@ -6,6 +6,9 @@ extern "C" {
 #include "dev_sound.h"
 }
 #include "spu.h"
+#include "savestate.h"
+#include "dev_snapshot.h"
+#include <string>
 static DevSound shadow;
 static uint64_t system_time;
 static unsigned cpu_index(int cpu){
@@ -54,6 +57,17 @@ void dev_audio_time(uint64_t ticks){
         uint64_t next=ticks-system_time>4194304u?system_time+4194304u:ticks;
         nds_tick_spu(next);system_time=next;
     }
+}
+// Developer snapshots (dev_snapshot.h): the register shadow, the shared sound clock and the
+// pinned mixer's own channel/capture state (its savestate export). The host output ring is
+// presentation only and starts empty.
+extern "C" void dev_audio_snapshot(DevSnap* snap){
+    DEV_SNAP(snap,shadow);DEV_SNAP(snap,system_time);
+    NdsSpuSaveState spu{};
+    if(dev_snap_saving(snap) && !spu_savestate_export(&spu))dev_snap_fail(snap,"snapshot: sound export failed");
+    DEV_SNAP(snap,spu);
+    std::string error;
+    if(!dev_snap_saving(snap) && !spu_savestate_import(spu,&error))dev_snap_fail(snap,"snapshot: sound import failed");
 }
 uint64_t dev_audio_frames(){return nds_spu_debug_output_produced();}
 unsigned dev_audio_output(int16_t* stereo,unsigned frames){return nds_spu_read_output(stereo,frames);}

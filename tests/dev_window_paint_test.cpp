@@ -244,12 +244,26 @@ static void check_menu_and_controls(){
     uint32_t stick=0;CHECK(viewer_pad::xinput_to_ds(0,0,0,stick,window.controls.pad,200,0)==DEV_BUTTON_B); // the live pad map changed
     // Esc during a capture cancels it; Save writes the file; it reads back the same.
     Dialog::begin(dialog,2,1,false);SendMessageW(dialog,WM_KEYDOWN,VK_ESCAPE,0);CHECK(s->capture_row<0 && IsWindow(dialog));
+    // Row 2 is DS X (rows are in reading order, not bit order): its key goes to X, not Select.
+    Dialog::begin(dialog,2,1,false);SendMessageW(dialog,WM_KEYDOWN,'V',0);
+    CHECK(s->capture_row<0 && window.keys['V']==DEV_BUTTON_X);
+    // Save-state row: F6 replaces F5 at once; its gamepad box is refused.
+    Dialog::begin(dialog,12,1,false);SendMessageW(dialog,WM_KEYDOWN,VK_F6,0);
+    CHECK(window.actions[VK_F6]==1 && window.actions[VK_F5]==0 && window.actions[VK_F8]==2);
+    Dialog::begin(dialog,12,2,false);CHECK(s->capture_row<0);
     CHECK(Dialog::save(dialog) && !s->dirty());
     std::string text;CHECK(viewer_controls::read_file(window.controls_path,text));
     CHECK(viewer_controls::parse(text).errors.empty() && viewer_controls::parse(text).map==window.controls);
     // Reset to defaults: applies at once (unsaved until Save).
     SendMessageW(dialog,WM_COMMAND,Dialog::ID_RESET,0);
     CHECK(window.controls==viewer_controls::Map{} && window.keys==viewer_controls::Map{}.win32_table() && s->dirty());
+    CHECK(window.actions==viewer_controls::Map{}.win32_actions());
+    // F5 in the game window asks for a save state once; F8 for a load; the answer shows as a notice.
+    SendMessageW(handle,WM_KEYDOWN,VK_F5,0);
+    CHECK(dev_window_take_state_request(&window)==1 && dev_window_take_state_request(&window)==0);
+    SendMessageW(handle,WM_KEYDOWN,VK_F8,0);CHECK(dev_window_take_state_request(&window)==2);
+    SendMessageW(handle,WM_KEYDOWN,VK_F8,1L<<30);CHECK(dev_window_take_state_request(&window)==0); // key repeat
+    dev_window_notice(&window,"State saved");CHECK(window.notice==L"State saved");
     CHECK(DestroyWindow(dialog));
     std::filesystem::remove(file,ignore);
     // File > Quit ends the session the same way as closing the window.

@@ -1,7 +1,7 @@
 """Developer tool: turn a working clang/MinGW CMake+Ninja build of the game into a portable build plan.
 
 usage: export_build_plan.py --build B --repo R --package P --upstream U --toolchain T --out PLAN.json [--cpu0-parts N]
-       export_build_plan.py --from-plan OLD.json --cpu0-parts N --out PLAN.json   (rewrite an existing plan)
+       export_build_plan.py --from-plan OLD.json [--cpu0-parts N] [--no-auto-import] --out PLAN.json   (rewrite an existing plan)
 
 The plan is what tools/build_game_portable.py replays on a player's PC without CMake, Ninja or
 Visual Studio. It holds only file names, compiler flags and placeholders ({repo}, {package},
@@ -103,6 +103,23 @@ def split_cpu0_jobs(plan, count):
     return plan
 
 
+NO_AUTO_IMPORT = '-fno-auto-import'
+
+
+def add_no_auto_import(plan):
+    """Every clang compile step gets -fno-auto-import (cmake/DevBoot.cmake adds it to MinGW clang
+    builds, so a fresh ninja export already has it): globals of the executable are reached directly
+    instead of through MinGW auto-import pointers. Steps that have it are left as they are."""
+    n = 0
+    for job in plan['compile']:
+        a = job['argv']
+        if a[0].endswith(('/clang.exe', '/clang++.exe')) and NO_AUTO_IMPORT not in a:
+            a.insert(1, NO_AUTO_IMPORT)
+            n += 1
+    print('%s added to %d of %d compile steps' % (NO_AUTO_IMPORT, n, len(plan['compile'])))
+    return plan
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     for k in ('build', 'repo', 'package', 'upstream', 'toolchain'):
@@ -112,7 +129,9 @@ def main():
     ap.add_argument('--cpu0-parts', type=int, default=0,
                     help='compile authored_cpu0.c as this many parts (tools/split_cpu0_body.py); 0 = one file')
     ap.add_argument('--from-plan', type=Path,
-                    help='rewrite this existing plan (only --cpu0-parts applies) instead of reading a ninja build')
+                    help='rewrite this existing plan (--cpu0-parts, --no-auto-import) instead of reading a ninja build')
+    ap.add_argument('--no-auto-import', action='store_true',
+                    help='with --from-plan: add ' + NO_AUTO_IMPORT + ' to every clang compile step (see add_no_auto_import)')
     a = ap.parse_args()
     if a.from_plan:
         plan = json.loads(a.from_plan.read_text(encoding='utf-8'))
@@ -120,6 +139,8 @@ def main():
             raise SystemExit('unsupported build plan format')
         if a.cpu0_parts:
             split_cpu0_jobs(plan, a.cpu0_parts)
+        if a.no_auto_import:
+            add_no_auto_import(plan)
         write_plan(plan, a.out)
         return
     missing = [k for k in ('build', 'repo', 'package', 'upstream', 'toolchain') if getattr(a, k) is None]

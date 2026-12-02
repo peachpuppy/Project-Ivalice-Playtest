@@ -128,7 +128,21 @@ def main(argv=None):
     say('linking')
     rsp = build / 'link.rsp'
     rsp.write_text('\n'.join('"%s"' % fill(x) if ' ' in fill(x) else fill(x) for x in plan['link']['rsp']) + '\n')
-    r = run([fill(x) for x in plan['link']['argv']], cwd=str(build))
+    link = [fill(x) for x in plan['link']['argv']]
+    # Windows: give the program an icon and version details (Properties > Details) and leave
+    # out the link timestamp. Blank, never-seen programs are more often flagged by mistake by
+    # antivirus tools. Resources only: the game code and its behaviour are unchanged.
+    rc = Path(fill('{repo}/tools/launcher/ivalice_launcher.rc'))
+    if os.name == 'nt' and rc.is_file():
+        if not (rc.parent / 'ivalice.ico').is_file():  # drawn here; no image file is kept in the repo
+            run([sys.executable, '-B', str(rc.parent / 'make_icon.py')])
+        res = build / 'ivalice_game.res'
+        r = run([fill('{toolchain}/bin/windres.exe'), '-DIVALICE_GAME', str(rc), '-O', 'coff', '-o', str(res)],
+                cwd=str(rc.parent))
+        if r.returncode:
+            raise SystemExit('resource step failed:\n' + r.stdout[-3000:] + r.stderr[-3000:])
+        link[-2:-2] = [str(res), '-Wl,--no-insert-timestamp']
+    r = run(link, cwd=str(build))
     if r.returncode:
         raise SystemExit('link failed:\n' + r.stdout[-3000:] + r.stderr[-3000:])
     exe = build / plan['target']

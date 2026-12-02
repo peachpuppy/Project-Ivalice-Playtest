@@ -53,6 +53,10 @@ int dev_geometry_backdrop_enabled(void);
  * terrain (polygons at 13.7M .. backdrop depth) or the area map's frame
  * (dev_ui::frame_border on both sides), which shift_ui then moves outward. */
 unsigned dev_geometry_wide_scene(void);
+/* v0.4: screen cards at least 64 px wide (dialogue boxes, banners) in the list just swapped in. */
+unsigned dev_geometry_stage_cards(void);
+/* v0.4: the list just swapped in had a whole-screen layer widened (intro shaft); its BG3 light may extend too. */
+int dev_geometry_screen_layer_active(void);
 void dev_geometry_backdrop_ids(uint64_t* opaque,uint64_t* translucent,uint32_t* clear_id);
 void dev_geometry_backdrop_report(void);
 const uint32_t* dev_geometry_wide_attributes(int);

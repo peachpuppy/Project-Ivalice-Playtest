@@ -2,6 +2,13 @@
 if(MINGW)
   # Portable clang/MinGW player build: same Windows 10 API level the MSVC SDK defaults to.
   add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00)
+  if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+    # Reach globals defined in the executable directly instead of through MinGW auto-import
+    # pointers (.refptr loads, about 1 in 10 instructions of region code). Same program meaning;
+    # whole runs 1.4-3.5% faster (docs/DEV_LOG_SPEED_971_20261130.md). The executable imports no
+    # data from DLLs, which is the only case auto-import exists for. MSVC and Linux are unaffected.
+    add_compile_options(-fno-auto-import)
+  endif()
 endif()
 # No translator checkout, generated bank or private input is needed here.
 add_library(dev_perf STATIC runtime/dev_perf.cpp)
@@ -49,6 +56,7 @@ if(BUILD_TESTING)
   add_test(NAME arm7_copy_command_table COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_arm7_copy_command_table.py")
   add_test(NAME native_index_option COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_index_option.py")
   add_test(NAME dev_audio_options COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dev_audio_options.py")
+  add_test(NAME player_session_option COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_player_session_option.py")
   add_test(NAME dev_audio_source COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dev_audio_source.py")
   add_test(NAME dev_video_source COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dev_video_source.py")
   add_test(NAME dev_soft3d_source COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dev_soft3d_source.py")
@@ -412,6 +420,7 @@ if(IVALICE_BUILD_DEV_BOOT)
   target_sources(ivalice_dev_boot PRIVATE runtime/dev_native_adpcm.c runtime/dev_native_scan.c)
   target_sources(ivalice_dev_boot PRIVATE runtime/dev_bios_sound.c)
   target_sources(ivalice_dev_boot PRIVATE runtime/dev_input_replay.c runtime/dev_step.cpp)
+  target_sources(ivalice_dev_boot PRIVATE runtime/dev_snapshot_video.cpp) # developer save states (docs/DEV_SNAPSHOTS.md)
   target_link_libraries(ivalice_dev_boot PRIVATE dev_perf)
   if(UNIX)
     target_link_libraries(ivalice_dev_boot PRIVATE m)

@@ -1,3 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later AND MIT
+# Project Ivalice: stage reviewed edits to the pinned ndsrecomp sound mixer (runner/src/spu.cpp) in the build tree only.
+# The byte strings below quote short unchanged lines of spu.cpp so each edit lands in the right place.
+# Those quoted lines come from ndsrecomp at 54967a4e26bcd6ad46445d51bab3214decc3fd59, Copyright (c) 2026
+# Matthew Stanley, MIT License (upstream LICENSE-MIT; full text in docs/THIRD_PARTY_NOTICES.md).
+# The edits and this script: Copyright (C) 2026 Project Ivalice contributors, GPL-3.0-or-later (see LICENSE).
+# The pinned checkout is not changed and spu.cpp is not copied into this repository.
 """Stage the reviewed adjustments to the pinned MIT runner mixer in the build tree."""
 import argparse
 import hashlib

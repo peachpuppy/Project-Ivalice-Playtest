@@ -55,3 +55,6 @@ CMakeUserPresets.json
 
 # Local rollback/history snapshots are not publication artifacts.
 docs/preimages/
+
+# Program icon, drawn at build time by tools/launcher/make_icon.py
+tools/launcher/ivalice.ico

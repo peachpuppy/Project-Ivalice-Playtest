@@ -9,7 +9,10 @@
 namespace dev_wide_effect {
 
 // The spell uses two orthographic, scrolling, repeat-textured quads. Its centre
-// interpolates 1792 or 1433 texture units across 255 pixels. Expanding the
+// interpolates 1792 or 1433 texture units across 255 pixels (Gravity Flux). v0.4 next: other
+// spells draw the same pair with other spans (Veis record 26550, a red field: 1536 x 1153 far,
+// 1485 x 1115 near), so any positive axis-aligned span is accepted; the strips continue each
+// quad at its own slope. Expanding the
 // original rectangle would change its texel rounding. Render detached strips
 // beside each original in the same draw order, with the original alpha/depth.
 class SpellWings {
@@ -42,8 +45,7 @@ class SpellWings {
         const int height = uv(1,1) - uv(0,1);
         if (uv(0,0) != uv(1,0) || uv(2,0) != uv(3,0) ||
             uv(0,1) != uv(3,1) || uv(1,1) != uv(2,1) ||
-            uv(3,0) - uv(0,0) != (kind == 0 ? 1792 : 1433) ||
-            (kind == 0 ? height != 1345 : height != 1075 && height != 1076)) return -1;
+            uv(3,0) - uv(0,0) <= 0 || height <= 0) return -1;
         return kind;
     }
 
@@ -76,6 +78,26 @@ public:
         static const bool on = [] { const char* p = std::getenv("IVALICE_DEV_WIDE_EFFECTS");
                                    return p && p[0] == '1' && p[1] == 0; }();
         return on;
+    }
+    // One of the spell's two layers (still at its DS place). The battle backdrop's
+    // whole-screen widening leaves these to the strips: stretching the far layer there
+    // changed it, so neither layer was matched and the near one stopped at the old
+    // edges (dust darker past them, v0.4.0 rc check gravity-12350).
+    static bool is_layer(const melonDS::Polygon& p, int left) { return layer(p, left) >= 0; }
+    // Both layers present once each, far before near, same texture (what install() strips); only
+    // then does the backdrop widening leave them alone.
+    static bool pair_present(const melonDS::GPU3D& gpu, int left) {
+        int index[2] = {-1, -1};
+        for (unsigned i = 0; i < gpu.RenderNumPolygons; ++i) {
+            const int kind = layer(*gpu.RenderPolygonRAM[i], left);
+            if (kind < 0) continue;
+            if (index[kind] >= 0) return false;
+            index[kind] = static_cast<int>(i);
+        }
+        if (index[0] < 0 || index[1] <= index[0]) return false;
+        const auto* a = gpu.RenderPolygonRAM[index[0]];
+        const auto* b = gpu.RenderPolygonRAM[index[1]];
+        return a->TexParam == b->TexParam && a->TexPalette == b->TexPalette;
     }
     unsigned guest_count(unsigned underlying) const { return original_count ? original_count : underlying; }
     unsigned long long widened_frames() const { return frames; }

@@ -27,6 +27,11 @@ int dev_window_wide_hud(const DevWindow*);
 /* Read-only view of ARM9 main RAM (0x02000000, 4 MiB) for presentation
  * panels that show game values (shop Buy details). The viewer never writes it. */
 void dev_window_guest_ram(DevWindow*,const uint8_t* main_ram);
+/* Player save states (F5 / F8 or the State menu): 0 none, 1 save, 2 load. Each
+ * request is returned once; the runtime acts on it between two game turns. */
+unsigned dev_window_take_state_request(DevWindow*);
+/* A short message over the play view (about 2.5 s), e.g. "State saved". */
+void dev_window_notice(DevWindow*,const char* text);
 void dev_window_destroy(DevWindow*);
 #ifdef __cplusplus
 }

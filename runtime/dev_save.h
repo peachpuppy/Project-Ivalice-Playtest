@@ -16,6 +16,8 @@ DevSave* dev_save_create_file_from(const char* source,const char* destination);
 DevSave* dev_save_create_run(void);
 DevCardSerial dev_save_interface(DevSave*);
 void dev_save_destroy(DevSave*);
+/* Developer snapshots: nonzero when the serial device is a DevSave (dev_snapshot.h). */
+int dev_save_owns(DevCardSerial);
 #ifdef __cplusplus
 }
 #endif

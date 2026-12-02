@@ -127,7 +127,72 @@ static void check_plan(){
     p=plan(1280,800,*t,false,false);CHECK(p.law.w==0); // then closes
     p=plan(1280,800,*t,false,true);CHECK(p.law.w>0 && inside(p.law,1280,800) && p.law.y>p.helm.y+p.helm.h-1);
     p=plan(1280,800,*t,true,true);CHECK(p.law.w==0 && p.base.info.w>0);  // whole top screen open: no second law panel
+    {   // v0.4 Judge card (owner option 2): at the battlefield's scale, right-aligned under the 19-px Judge
+        // button, below the height readout's rows, never over the turn queue; its home is known while
+        // closed (the window slides it away from there).
+        Plan c=plan(1280,800,*t,false,true);
+        CHECK(c.helm.w==ds_to_px(c,19) && std::abs(c.helm.x+c.helm.w-(c.anchor.x+c.anchor.w-ds_to_px(c,screen_w-helm_x-helm_size)))<=1);
+        CHECK(c.law.w==ds_to_px(c,law_card_w) && c.law.x>=c.anchor.x && c.law.x+c.law.w<=c.anchor.x+c.anchor.w && c.law.y>=c.helm.y+c.helm.h); // 4:3: wider than the room left of the button
+        const Plan cw=plan(1280,720,*t,false,true,342);                                        // 16:9: right-aligned under the button
+        CHECK(cw.wide.w>0 && cw.law.w==ds_to_px(cw,law_card_w) && cw.law.x+cw.law.w==cw.helm.x+cw.helm.w && cw.law.x>cw.anchor.x);
+        CHECK(c.law.y>=c.anchor.y+ds_to_px(c,13));                                            // the readout's rows stay clear
+        CHECK(!(c.queue_area.x<c.law.x+c.law.w && c.law.x<c.queue_area.x+c.queue_area.w &&
+                c.queue_area.y<c.law.y+c.law.h && c.law.y<c.queue_area.y+c.queue_area.h));    // the queue stays clear
+        Plan closed=plan(1280,800,*t,false,false);
+        CHECK(closed.law.w==0 && closed.law_home.w==c.law.w && closed.law_home.y==c.law.y);
+        // A queue reaching under the card: the card moves down below it.
+        Plan q=c;q.queue_area={q.law.x,q.law.y-4,40,30};place_law(q,true);
+        CHECK(q.law.y>=q.queue_area.y+q.queue_area.h && q.law.x==c.law.x);
+        // The slide: fully above the battlefield at step 0, home at the last step, always moving down, eased out.
+        const int home_y=c.law.y,top=c.anchor.y;
+        CHECK(law_slide_y(home_y,c.law.h,top,0)==top-c.law.h && law_slide_y(home_y,c.law.h,top,law_slide_frames)==home_y);
+        for(unsigned s=1;s<=law_slide_frames;++s)CHECK(law_slide_y(home_y,c.law.h,top,s)>law_slide_y(home_y,c.law.h,top,s-1));
+        CHECK(law_slide_y(home_y,c.law.h,top,1)-law_slide_y(home_y,c.law.h,top,0)>
+              law_slide_y(home_y,c.law.h,top,law_slide_frames)-law_slide_y(home_y,c.law.h,top,law_slide_frames-1));
+    }
+    {   // v0.4 (owner): inside a battle the 16:9 battlefield never moves or resizes when a page slides
+        // in (battle Unit Info and the like); the page slides over its right side instead.
+        Tracker b=*t;CHECK(b.battle_open);
+        const Plan before=plan(1280,720,b,false,false,342);
+        auto same=[](const Rect& x,const Rect& y){return x.x==y.x && x.y==y.y && x.w==y.w && x.h==y.h;};
+        b.page=Page::info;b.slide=3;const Plan mid=plan(1280,720,b,false,false,342);
+        b.slide=Tracker::slide_frames;const Plan open=plan(1280,720,b,false,false,342);
+        CHECK(before.wide.w>0 && same(mid.wide,before.wide) && same(open.wide,before.wide) && same(open.base.main,before.base.main));
+        CHECK(open.side.w>0 && open.side.x+open.side.w<=1280 && open.side.x>640 && mid.side.x>open.side.x); // slides in at the right
+        CHECK(to_stacked(open,open.side.x+4,open.side.y+4).x==-1);                                         // its clicks are the page's
+        const Plan with_i=plan(1280,720,b,true,false,342);                                                 // I/R3 there: no second copy
+        CHECK(same(with_i.wide,before.wide) && with_i.base.info.w==0);
+        // The game's edge cards stay at the 16:9 edges under a battle page (UNIT MENU attached to the
+        // right edge); outside battles a page layout shows the 4:3 screen, cards at their DS places.
+        CHECK(moves_edge_cards(b,false,342,true) && moves_edge_cards(b,false,342,false) && !moves_edge_cards(b,false,256,true));
+        b.battle_open=false;const Plan town=plan(1280,720,b,false,false,342);                               // outside battles: unchanged
+        CHECK(!moves_edge_cards(b,false,342,true));
+        CHECK(town.wide.w==0 && town.side.w>0 && town.base.main.x+town.base.main.w<=town.side.x);
+        {   // The page ends above the game's controls moved to the right edge (battle Unit Info's UNIT MENU).
+            UiLayout L;const int g[]={200,140,255,185,43, 0,150,60,185,-43};set_groups(L,g,2,342); // menu moved right; nameplate left
+            const int top=moved_cards_top(before,&L,before.wide.x+before.wide.w*3/4,before.wide.x+before.wide.w);
+            CHECK(top==before.wide.y+140*before.wide.h/screen_h);
+            CHECK(moved_cards_top(before,&L,before.wide.x,before.wide.x+before.wide.w/4)==-1);      // the left-moved one does not count
+            CHECK(moved_cards_top(before,nullptr,0,1280)==-1);
+        }
+        Plan covered=before;covered.cover={900,100,300,400};                                               // a panel over the field
+        CHECK(to_stacked(covered,1000,200).x==-1 && !refused_point(covered,1000,200) && !edge_point(covered,1000,200,nullptr));
+    }
     CHECK(plan(1920,1200,*t,false,false).mini==2);
+    {   // v0.4 (owner): back from Unit Info (or any page inside the battle) the law panel does not show
+        // again; after the battle has ended (no battle page for a while) the next battle shows it.
+        const auto info=info_page();
+        for(int i=0;i<40;++i)t->update(info.data());
+        CHECK(t->page==Page::info && t->battle_open);
+        for(int i=0;i<4;++i)t->update(page.data());
+        CHECK(t->page==Page::battle && t->law_auto==0);
+        std::vector<uint32_t> map(256*192,0x204060);
+        for(unsigned i=0;i<Tracker::battle_gap_frames+Tracker::hold_frames+2;++i)t->update(map.data());
+        CHECK(t->page==Page::other && !t->battle_open);
+        t->update(page.data());
+        CHECK(t->law_auto>0);
+        for(unsigned i=0;i<Tracker::law_frames;++i)t->update(page.data());
+    }
     // Fill list: lip, marker and helm drawn inside the battlefield.
     int fills=0;bool gold=false;
     each_fill(plan(1280,800,*t,false,false),[&](const Rect& r,uint32_t rgb){++fills;CHECK(inside(r,1280,800));gold|=rgb==c_gold;});
@@ -171,12 +236,34 @@ static void check_clan_menu(){
     for(int i=0;i<10;++i)on->update(upper.data(),lower.data());
     CHECK(on->page==Page::clan && on->slide==Tracker::slide_frames);
     Plan p=plan(1280,720,*on,false,false,342);
-    CHECK(p.side.w==384 && p.side.h==288 && p.wide.w==0 && p.base.main.x+p.base.main.w<=p.side.x && p.side.x+p.side.w<=1280);
+    // v0.4: the clan page as a full-height column of its two blocks (the game's own art), beside the play screen.
+    CHECK(p.wide.w==0 && p.side.h==720-2*(720/50) && p.base.main.x+p.base.main.w<=p.side.x && p.side.x+p.side.w<=1280 && p.base.main.h>=700); // 944x708 at 1280x720 (the column is 294 px)
+    CHECK(p.clan_dst[0].w==p.side.w && p.clan_dst[0].y==p.side.y && p.clan_dst[1].y==p.clan_dst[0].y+p.clan_dst[0].h &&
+          p.clan_dst[1].y+p.clan_dst[1].h==p.side.y+p.side.h && p.clan_src[0].w==150 && p.clan_src[1].x==150);
+    CHECK(p.side.w==p.side.h*150/352);
+    // Other info pages keep the whole upper screen beside the play view.
+    {Plan q=plan(1280,720,*std::make_unique<Tracker>(),true,false);CHECK(q.clan_dst[0].w==0 && q.side.w==384);}
     CHECK(!shows_wide(*on,false,342));
-    // Leaving the menu: after the hold the page drops and the panel goes.
-    const auto map=blank(0x203040);
+    // v0.4 next: a sub-page (Quest List, Loot, Laws...) covers the parchment but keeps the clan page
+    // above: the clan layout stays, however long the sub-page is open.
+    const auto sub=blank(0xc35d41);
+    for(int i=0;i<200;++i)on->update(upper.data(),sub.data());
+    CHECK(on->page==Page::clan && on->slide==Tracker::slide_frames && on->clan_open);
+    for(int i=0;i<3;++i)on->update(upper.data(),lower.data());                 // back to the Clan Menu
+    CHECK(on->page==Page::clan);
+    // Leaving the menu: the lower screen fades to black; after the hold the page drops and the panel goes,
+    // and the main menu over the map (the same upper page) stays without it.
+    const auto black=blank(0x000000),map=blank(0x203040);
+    on->update(upper.data(),black.data());CHECK(!on->clan_open);
     for(int i=0;i<=static_cast<int>(Tracker::hold_frames);++i)on->update(upper.data(),map.data());
     CHECK(on->page==Page::other && on->slide==0);
+    for(int i=0;i<50;++i)on->update(upper.data(),map.data());
+    CHECK(on->page==Page::other);
+    // The same upper page over the map without the Clan Menu first: never the clan layout.
+    auto fresh=std::make_unique<Tracker>();fresh->clan_side=true;
+    for(int i=0;i<20;++i)fresh->update(upper.data(),sub.data());
+    CHECK(fresh->page==Page::other);
+    CHECK(faded_out(black.data()) && !faded_out(map.data()));
 }
 
 static void check_bazaar(){
@@ -200,6 +287,33 @@ static void check_bazaar(){
     CHECK(context_hint(*on)!=nullptr);
     const auto room=blank(0x203040);                            // back to the shop counter
     for(int i=0;i<=static_cast<int>(Tracker::hold_frames);++i)on->update(room.data(),shop.data());
+    CHECK(on->page==Page::other && on->slide==0);
+}
+
+static void check_auction(){
+    auto upper=blank(0x203040);
+    const int pts[][3]={{9,0,0x594979},{80,0,0x924959},{160,0,0xb26971},{246,0,0x594979},{44,5,0xb26971},{100,20,0x924959},
+                        {182,18,0x924959},{1,60,0x924959},{100,44,0x924959},{1,150,0x924959},{254,150,0x924959}};
+    for(const auto& q:pts)put(upper,q[0],q[1],static_cast<uint32_t>(q[2]));
+    CHECK(auction_page(upper.data()) && !bazaar_page(upper.data()));
+    // v0.4.0: the Areas page's selection arrow (x 0..10, row 2 selected: 0xeb8a00 at 3,100) keeps the page.
+    {auto arrow=upper;for(int y=88;y<=104;++y)for(int x=2;x<=9;++x)put(arrow,x,y,0xeb8a00);CHECK(auction_page(arrow.data()));}
+    auto most=upper;put(most,254,150,0x203040);CHECK(!auction_page(most.data()));
+    const auto room=blank(0x302018);
+    auto off=std::make_unique<Tracker>();
+    for(int i=0;i<10;++i)off->update(upper.data(),room.data());
+    CHECK(off->page==Page::other && off->slide==0);                // standard layout: unchanged
+    auto on=std::make_unique<Tracker>();on->clan_side=true;
+    for(int i=0;i<10;++i)on->update(upper.data(),room.data());
+    CHECK(on->page==Page::auction && on->slide==Tracker::slide_frames);
+    Plan p=plan(1280,720,*on,false,false,342);
+    // v0.4.0: the play view at full height (960x720) and the page as a 2x column (this test page
+    // has no area bands: one row, viewer_auction::column(1)).
+    CHECK(on->auction_rows==1 && p.base.main.w==960 && p.base.main.h==720 && p.auction_n==8);
+    CHECK(p.side.w==288 && p.side.y==0 && p.side.h==720 && p.wide.w==0 && !shows_wide(*on,false,342)); // full height (owner)
+    CHECK(p.auction_dst[7].y+p.auction_dst[7].h==720);                 // the page's bottom border at the bottom
+    CHECK(p.auction_dst[0].x>=p.side.x && p.auction_dst[0].w==288);
+    for(int i=0;i<=static_cast<int>(Tracker::hold_frames);++i)on->update(room.data(),room.data());
     CHECK(on->page==Page::other && on->slide==0);
 }
 
@@ -269,10 +383,19 @@ static void check_ui_groups(){
     CHECK(ui_touch_x(L,43+200+43,120)==200);   // Commands at their new place -> original DS x
     CHECK(ui_touch_x(L,43+200,120)==-1);       // their old place is battlefield now
     CHECK(ui_touch_x(L,43+128,30)==128);       // plain battlefield
-    CHECK(ui_touch_x(L,10,170)==-1);           // nameplate moved 43 px left: display only (pass 5), not a touch
+    CHECK(ui_touch_x(L,10,170)==0);            // nameplate moved 43 px left (display only) over the strip: v0.4 the edge column
     CHECK(ui_touch_x(L,43+60,100)==60);        // above it: plain battlefield
     CHECK(ui_touch_x(L,43+100,170)==100);      // its old place (battlefield now) reaches the game: the portrait is no control
-    CHECK(ui_touch_x(L,10,100)==-1);           // side strip
+    bool edge=false;
+    CHECK(ui_touch_x(L,10,100,&edge)==0 && edge);   // v0.4: side strip -> the nearest edge column (the game turns toward it)
+    CHECK(ui_touch_x(L,43+128,30,&edge)==128 && !edge);
+    {   // The edge point steps inward past a control's old place (<= 32 px), else no touch.
+        const int g1[]={230,50,255,60,20};UiLayout E;set_groups(E,g1,1,342);
+        CHECK(ui_touch_x(E,330,55,&edge)==229 && edge);
+        const int g2[]={200,50,255,60,20};UiLayout F;set_groups(F,g2,1,342);
+        CHECK(ui_touch_x(F,330,55,&edge)==-1);
+        CHECK(ui_touch_x(F,330,70,&edge)==255 && edge); // another row: the edge itself
+    }
     // Through the window plan: a click on the moved Commands reaches the game.
     auto t=std::make_unique<Tracker>();const auto page=battle_page();for(int i=0;i<3;++i)t->update(page.data());
     const Plan p=plan(1280,720,*t,false,false,342);
@@ -281,10 +404,40 @@ static void check_ui_groups(){
     UiLayout none;set_groups(none,nullptr,0,256);CHECK(!none.valid);
 }
 
+// v0.4 (owner backlog 2e): intro fight, the white mage's dialogue at the top left
+// (moved left with its portrait): the turn queue is not drawn over it; the height
+// readout alone keeps it; it returns when the box goes.
+static void check_queue_under_dialogue(){
+    auto t=std::make_unique<Tracker>();const auto page=battle_page();for(int i=0;i<3;++i)t->update(page.data());
+    const int readout[]={0,0,40,12,-43};UiLayout R;set_groups(R,readout,1,342);
+    CHECK(plan(1280,720,*t,false,false,342,&R).queue);
+    // box and portrait reach row ~125 (window, 21500)
+    const int talk[]={0,0,40,12,-43, 0,4,160,126,-43};UiLayout D;set_groups(D,talk,2,342);
+    CHECK(!plan(1280,720,*t,false,false,342,&D).queue);
+    const int low[]={0,0,40,12,-43, 0,120,160,170,-43};UiLayout B;set_groups(B,low,2,342); // a box low on the screen
+    CHECK(plan(1280,720,*t,false,false,342,&B).queue);
+    CHECK(plan(1280,720,*t,false,false,342,nullptr).queue);
+    const int unit[]={0,0,40,12,-43, 0,20,125,191,-43};UiLayout U;set_groups(U,unit,2,342); // portrait (ears) + nameplate
+    CHECK(plan(1280,720,*t,false,false,342,&U).queue);
+}
+
 // Pass 5: mouse targeting in the widened battle, windowed and full screen.
 // Every DS column of the guest's screen, clicked at the middle of where the
 // viewer draws it (StretchDIBits: wide column k covers [k*W/wide_w,(k+1)*W/wide_w)),
 // reaches the game as that column; strips and old HUD places are refused.
+// v0.4 region overworld: a scene group (the whole map moved left by the camera limit) passes
+// taps through to where the game drew them; a Main Menu group listed first keeps its own mapping.
+static void check_scene_group(){
+    UiLayout L;
+    const int groups[]={182,0,269,17,43, -43,0,298,141,-40+scene_group_tag};
+    set_groups(L,groups,2,342);
+    CHECK(L.n==2 && L.g[1].scene && L.g[1].dx==-40 && !L.g[0].scene && L.g[0].dx==43);
+    CHECK(ui_touch_x(L,10,60)==10-43+40);                    // the left strip: the map's own column 7
+    CHECK(ui_touch_x(L,250,60)==250-43+40);                  // right side too
+    CHECK(ui_touch_x(L,341,60)==-1);                         // past the game's screen: no touch
+    CHECK(ui_touch_x(L,182+43+43+5,5)==182+5);               // Main Menu, moved right: its own place
+    CHECK(ui_touch_x(L,100,150)==100-43);                    // below the scene (description box): unshifted
+}
 static void check_targeting(){
     auto t=std::make_unique<Tracker>();const auto page=battle_page();for(int i=0;i<3;++i)t->update(page.data());
     const int groups[]={0,0,40,12,-43, 214,2,250,22,43, 0,140,120,191,-43}; // readout, Back, nameplate
@@ -299,14 +452,16 @@ static void check_targeting(){
             const int px=col(43+x),py=row(y);
             const viewer_layout::Point q=to_stacked(p,px,py,&L);
             if(y==170 && x<=77)continue; // the moved nameplate (wide 0..120) covers these columns
+            if(p.law.contains(px,py)){CHECK(q.x==-1 && !refused_point(p,px,py,&L));continue;} // the Judge panel (shown at battle start) sits over the field; its clicks are the viewer's
             CHECK(q.x==x && q.y==192+y);                  // exact column and row, centre to both edges
             CHECK(!refused_point(p,px,py,&L));
         }
-        for(int k:{0,20,42, 299,320,341})for(int y:{60,100}){ // side strips: no DS coordinate exists (the moved nameplate is lower)
-            CHECK(to_stacked(p,col(k),row(y),&L).x==-1);
-            CHECK(refused_point(p,col(k),row(y),&L) || p.queue_area.contains(col(k),row(y)));
+        for(int k:{0,20,42, 299,320,341})for(int y:{60,100}){ // v0.4: side strips reach the game at the nearest edge column
+            if(p.queue_area.contains(col(k),row(y)) || p.law.contains(col(k),row(y)))continue;
+            CHECK(to_stacked(p,col(k),row(y),&L).x==(k<43?0:255) && !refused_point(p,col(k),row(y),&L) && edge_point(p,col(k),row(y),&L));
         }
-        CHECK(refused_point(p,col(30),row(170),&L));   // the moved nameplate (display only) is not a touch area
+        CHECK(!edge_point(p,col(43+128),row(100),&L));
+        CHECK(to_stacked(p,col(30),row(170),&L).x==0 && !refused_point(p,col(30),row(170),&L)); // the moved nameplate (display only): the edge
         CHECK(to_stacked(p,col(43+110),row(170),&L).x==110); // its old place is battlefield: touch passes (Luso case)
         CHECK(refused_point(p,col(43+230),row(10),&L));  // Back's old place (a control there) is refused
         const viewer_layout::Point back=to_stacked(p,col(43+230+43),row(10),&L);
@@ -321,21 +476,21 @@ static void check_targeting(){
     // inside the guest screen.
     const Plan p=plan(1280,720,*t,false,false,342);
     CHECK(to_stacked(p,1118,329,&L).x==255);
-    CHECK(refused_point(p,110,371,&L) && to_stacked(p,110,371,&L).x==-1);
+    CHECK(!refused_point(p,110,371,&L) && to_stacked(p,110,371,&L).x==0); // v0.4: the left-strip tile -> the edge column
     const viewer_layout::Point luso=to_stacked(p,580,448,&L);CHECK(luso.x==111 && luso.y==192+119);
     // 961-27 / t5w3: in Attack the nameplate group with the portrait spans DS 0..125 x 95..191
     // (bounding box). Luso's body at DS (113,98) is inside that box but is battlefield.
     {
         const int attack[]={0,95,125,191,-43};UiLayout A;set_groups(A,attack,1,342);
         CHECK(to_stacked(p,585,369,&A).x==113 && !refused_point(p,585,369,&A));
-        CHECK(refused_point(p,100,600,&A));          // the moved portrait itself (over the strip) is refused
+        CHECK(!refused_point(p,100,600,&A) && to_stacked(p,100,600,&A).x==0); // the moved portrait over the strip: the edge (v0.4)
     }
     // Not wide: nothing is refused (the 4:3 battle keeps its old behaviour).
     CHECK(!refused_point(plan(1280,720,*t,false,false,256),20,300,&L));
 }
 
 int main(){
-    check_classify();check_snapshot();check_plan();check_clan_menu();check_bazaar();check_touch();check_weakness_chips();check_widescreen();check_ui_groups();check_targeting();
+    check_classify();check_snapshot();check_plan();check_clan_menu();check_bazaar();check_auction();check_touch();check_weakness_chips();check_widescreen();check_ui_groups();check_queue_under_dialogue();check_scene_group();check_targeting();
     std::puts("dev_window_hud: pages, queue snapshot/freeze, layout, law panel and touch PASS");
     return 0;
 }

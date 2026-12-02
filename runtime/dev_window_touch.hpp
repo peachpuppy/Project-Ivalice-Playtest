@@ -20,6 +20,9 @@ struct ViewerTouch {
     }
     void release(){held=false;}
     void cancel(){held=false;release_frame=0;}
+    // The frame number went back (a save state was loaded): a short-click latch
+    // set at a later frame would keep the stylus down until the count caught up.
+    void rewind(){release_frame=0;}
     DevTouch sample(uint64_t frame) const {
         // Like a short keypress, preserve a quick click long enough for polling.
         return held || frame<release_frame?position:DevTouch{};

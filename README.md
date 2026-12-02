@@ -7,8 +7,8 @@ your own cartridge copy.
 I’m an FFTA2 fan, not a developer. I’m making this port with AI coding tools (Claude Code and OpenAI Codex).
 
 The big extra is an optional **widescreen mode**: one 16:9 screen with the battle, town and menu
-layouts redrawn to fit, instead of two little DS screens side by side. You can still play the
-original two-screen layout if you prefer.
+layouts redrawn to fit, instead of two little DS screens side by side. Widescreen is a work in
+progress: for a polished playthrough from start to finish, play the original two-screen layout.
 
 It's playable from New Game well into the story, and I'm looking for playtesters to find what
 breaks.
@@ -25,16 +25,22 @@ checksum and rejects other dumps. We don’t supply ROMs or game files.
    [latest release](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/latest)
    (about 145 MB) and unzip it.
 2. Double-click `Setup.cmd`, pick your own game file and wait for the progress bar (about
-   10-30 minutes, once). It needs about 6 GB of free space while building and about 1 GB
+   5-15 minutes, once). It needs about 6 GB of free space while building and about 1 GB
    afterwards. Nothing is downloaded. Setup uses all CPU cores at low priority, so your PC stays usable
    but fans may get loud.
-3. Double-click **`Project Ivalice (Widescreen).exe`** (recommended) or
-   `Project Ivalice (Standard).exe`. Setup creates both on your PC.
+3. Double-click **`Project Ivalice (Standard).exe`** (the original two screens, most polished) or
+   `Project Ivalice (Widescreen).exe` (16:9, work in progress). Setup creates both on your PC.
 
 In the game window: hold **Esc** for about 1.5 seconds to quit, **F11** for full screen, and
 **Settings > Controls** to change keyboard or gamepad buttons. Your saves are kept in
 `%LOCALAPPDATA%\ProjectIvalice`. More details are in the ZIP's `README.txt`. Building from
 source instead: [PLAYTESTING.md](PLAYTESTING.md).
+
+**Antivirus warnings:** Setup creates new, unsigned programs on your PC. Some antivirus tools
+flag brand-new unsigned programs by mistake, often under a generic name like "Malware.AI".
+If yours does, please open an issue with the antivirus name and the file name. Only restore
+the file if you downloaded the ZIP from this page's Releases. The source of everything Setup
+builds is in this repository.
 
 ## Reporting problems
 
@@ -67,10 +73,10 @@ checked against a reference interpreter: same instruction counts, same screens, 
 
 | | |
 |---|---|
-| Story | Played from New Game well into the campaign (17 quests, job changes, ability mastery). Credits not reached yet. |
+| Story | Played from New Game well into the campaign (23 quests, job changes, ability mastery). Credits reached only from imported late-game saves. |
 | Windows x86-64 | Main platform; fully playable. |
 | Linux / SteamOS | Builds and runs on one handheld PC by hand; the build script is not yet tested on Linux. |
-| Widescreen 16:9 | Opt-in, recommended: one screen with redrawn layouts. Still being extended. |
+| Widescreen 16:9 | Opt-in, work in progress: one screen with redrawn layouts. Some screens still rough. |
 | Speed | Full speed in most scenes; brief slowdowns during busy enemy turns. |
 
 ## How it works (short version)

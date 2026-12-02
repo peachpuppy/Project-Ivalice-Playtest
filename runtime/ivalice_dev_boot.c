@@ -101,6 +101,18 @@ static IvaliceIpcState ipc;
 static IvaliceExmemState exmem;
 static unsigned active,done[2];
 static unsigned long long steps,limit=5000,thumb_steps,mmio_writes,calls;
+/* Player session (IVALICE_DEV_PLAYER_SESSION=1 from run_dev_boot.py --player-session, window
+ * only): no wall-time, instruction, IRQ-wrapper, halt-idle or IPC event limit, so the game runs
+ * until the player quits. The IPC counter is 32-bit: in a player session it is moved into a
+ * 64-bit total before it gets large. Tests, replays and every other run keep their limits. */
+static unsigned player_session;
+static unsigned long long ipc_events_retired;
+static inline void ipc_session_room(void){
+    if(player_session){
+        if(ipc.events>=0x80000000u){ipc_events_retired+=ipc.events;ipc.events=0;}
+        ipc.event_limit=UINT32_MAX; /* also after an F8 state load */
+    }
+}
 static DevWindow* host_window;
 static DevInputReplay input_replay;
 static unsigned replay_tail_frames,step_control;
@@ -192,6 +204,7 @@ _Noreturn void dev_fail(const char* reason){
     }
     if(profile)fprintf(stderr,"  runtime IPC events=%u sync=%08x,%08x cpu_steps=%llu,%llu\n",ipc.events,ipc.sync[0],ipc.sync[1],
                        (unsigned long long)g_insn_count[0],(unsigned long long)g_insn_count[1]);
+    if(profile && player_session)fprintf(stderr,"  PLAYER_SESSION ipc_events_total=%llu\n",ipc_events_retired+ipc.events);
     if(profile)fprintf(stderr,"  IRQ entries=%llu,%llu returns=%llu,%llu depth=%u,%u\n",irq_entries[0],irq_entries[1],irq_returns[0],irq_returns[1],irq_depth[0],irq_depth[1]);
     if(profile)fprintf(stderr,"  CLOCK cpu=%llu,%llu raster=%llu frames=%llu halted=%u,%u geometry_stall=%llu wall_limit=%.0f elapsed_seconds=%.6f watchdog_samples=%u\n",cycles[0],cycles[1],(unsigned long long)raster.time,(unsigned long long)dev_video_frames(),halted[0],halted[1],geometry_stall_ticks,dev_wall_seconds(),dev_elapsed_seconds(),native_watchdog_samples);
     if(host_window || input_replay.count)fprintf(stderr,"  INPUT host_changes=%llu guest_pressed_reads=%llu replay_applied=%u/%u\n",window_changes,window_pressed_reads,input_replay.next,input_replay.count);
@@ -334,6 +347,7 @@ static void ram_tools_frame(uint64_t frame){
         static const uint8_t zero[4096]={0};
         for(uint32_t off=0;off<0x400000u;off+=4096u){const uint8_t* p=locate(0,0x02000000u+off,4096,DEV_R);fwrite(p?p:zero,1,4096,out);}
         fclose(out);fprintf(stderr,"DEV_RAM_DUMP frame=%llu path=%s\n",(unsigned long long)frame,path);
+        {const char* v=getenv("IVALICE_DEV_VRAM_DUMP");if(v && v[0]=='1')dev_video_dump_vram(ram_dump_dir,(unsigned long long)frame);}
     }
     if(screen_hash_step && frame>=screen_hash_first && frame<=screen_hash_last && !((frame-screen_hash_first)%screen_hash_step)){
         const uint32_t* top=dev_video_presented_screen(0);const uint32_t* bottom=dev_video_presented_screen(1);
@@ -775,7 +789,7 @@ typedef struct AccessWatch {
     const char* name;uint32_t lo,hi;uint64_t first,last;unsigned used;unsigned long long missed;
     struct {uint32_t pc,lr,cpu;unsigned long long count;} rows[256];
 } AccessWatch;
-static AccessWatch read_watch={"READ"},write_watch={"WRITE"};
+static AccessWatch read_watch={"READ",0,0,0,0,0,0,{{0,0,0,0}}},write_watch={"WRITE",0,0,0,0,0,0,{{0,0,0,0}}};
 static void access_watch_print(const AccessWatch* w){
     if(!w->hi)return;
     fprintf(stderr,"DEV_%s_WATCH range=%08x:%08x frames=%llu:%llu rows=%u missed=%llu\n",w->name,w->lo,w->hi,
@@ -903,7 +917,7 @@ static uint32_t read_bus_core(uint32_t a,unsigned n){
         require(dev_audio_read(1,0x04000304,2,&power),"sound power read unavailable");return (power&2u)?wifi_wait:0;
     }
     if(a==IVALICE_EXMEM_ADDRESS){require(ivalice_exmem_read(&exmem,active,a,n,&v)==IVALICE_EXMEM_OK,"unsupported EXMEM read");return v;}
-    check_ipc(ivalice_ipc_read(&ipc,active,a,n,&v),0);return v;
+    ipc_session_room();check_ipc(ivalice_ipc_read(&ipc,active,a,n,&v),0);return v;
 }
 static void write_bus_core(uint32_t a,uint32_t v,unsigned n){
     last_bus_address=a;last_bus_width=n;last_bus_write=1;last_bus_value=v;
@@ -984,7 +998,7 @@ static void write_bus_core(uint32_t a,uint32_t v,unsigned n){
         }
         exmem.local_timing[active]=v&0x7fu;return;
     }
-    check_ipc(ivalice_ipc_write_raw(&ipc,active,a,n,v),1);
+    ipc_session_room();check_ipc(ivalice_ipc_write_raw(&ipc,active,a,n,v),1);
     if(dev_geometry_enabled())ipc.interrupt_flags[0]=(ipc.interrupt_flags[0]&~(1u<<21))|dev_geometry_irq();
 }
 uint32_t dev_boot_device_read32(unsigned cpu,uint32_t a){
@@ -2100,6 +2114,34 @@ void dev_boot_shutdown(void){
     for(unsigned i=0;i<16;++i){free(memory[i]);memory[i]=NULL;}
     profile=NULL;
 }
+/* Developer-only limit overrides; each may only LOWER the built-in limit (quick tests of the
+ * limits themselves). Ignored in a player session. */
+static unsigned long long lower_only(const char* name,unsigned long long current){
+    const char* v=getenv(name);if(!v || !*v)return current;
+    char* end=NULL;errno=0;unsigned long long n=strtoull(v,&end,10);
+    if(!(*v>='0' && *v<='9' && !*end && errno!=ERANGE && n>0 && n<=current)){
+        fprintf(stderr,"%s=%s: must be a whole number from 1 to %llu\n",name,v,current);dev_fail("invalid developer limit override");
+    }
+    return n;
+}
+static void run_limits_setup(void){
+    const char* s=getenv("IVALICE_DEV_PLAYER_SESSION");
+    player_session=s && !strcmp(s,"1");ipc_events_retired=0;
+    int lowered=0;
+    if(player_session){
+        require(dev_window_requested() && !input_replay.count && !replay_tail_frames,"player session requires an interactive window without input replay");
+        limit=ULLONG_MAX;dev_set_wall_unlimited();ipc.event_limit=UINT32_MAX;
+    }else{
+        unsigned long long n=lower_only("IVALICE_DEV_INSTRUCTION_LIMIT",limit);lowered|=n!=limit;limit=n;
+        const unsigned long long wall=(unsigned long long)dev_wall_seconds();
+        n=lower_only("IVALICE_DEV_WALL_SECONDS",wall);lowered|=n!=wall;require(dev_set_wall_seconds((unsigned)n),"invalid wall time override");
+        n=lower_only("IVALICE_DEV_IPC_EVENT_LIMIT",ipc.event_limit);lowered|=n!=ipc.event_limit;ipc.event_limit=(uint32_t)n;
+    }
+    if(player_session || lowered)
+        fprintf(stderr,"DEV_RUN_LIMITS player_session=%u instructions=%llu wall_seconds=%.0f ipc_events=%u\n",
+                player_session,limit,dev_wall_seconds(),ipc.event_limit);
+}
+#include "dev_snapshot.inc" /* developer save states (IVALICE_DEV_SNAPSHOT_AT / IVALICE_DEV_RESUME_FROM) */
 void dev_boot_run(const DevBootProfile* p,DevBootReport* report){
     require(p && report && p->name && p->ram && p->ram_count>0 && p->ram_count<=16 && p->images && p->image_count>0 && p->image_count<=32 && p->instruction_limit>0 && p->instruction_limit<=DEV_MAX_NATIVE_INSTRUCTIONS,"invalid boot descriptor");
     dev_boot_shutdown();profile=p;dev_cp15_reset(&cp15);dev_dma_reset(&dma);dev_card_reset(&card);geometry_stall_ticks=0;
@@ -2331,7 +2373,7 @@ void dev_boot_run(const DevBootProfile* p,DevBootReport* report){
         S->watch_on=rb_fast;S->marked=rb_fast?rb_watch->marked:NULL;S->writes=0;
         require(!S->gen_on || S->gen,"write generation table missing");require(!S->watch_on || S->marked,"region watch missing");
     }
-    unsigned window_closed=0,window_poll=0;uint64_t presented_frame=0;
+    unsigned window_closed=0,window_poll=0,state_request=0;uint64_t presented_frame=0;
     uint64_t meter_at=0;
     const char* meter=getenv("IVALICE_DEV_PCM_METER_AT");
     if(meter && *meter){
@@ -2356,14 +2398,23 @@ void dev_boot_run(const DevBootProfile* p,DevBootReport* report){
             replay_tail_frames=(unsigned)value;
         }
     }
+    run_limits_setup();
     step_control=(unsigned)dev_step_initialize(input_replay.count?input_replay.events[input_replay.count-1].frame:0);
     ram_tools_init();
+    snapshot_setup(); /* dev_snapshot.inc; nothing happens unless a snapshot switch is set */
+    state_script_setup(); /* dev_snapshot.inc: IVALICE_DEV_STATE_SCRIPT (developer test of F5/F8) */
     unsigned observe_frames=step_control || meter_at || ram_tools;
     require(!step_control || (!dev_window_requested() && !replay_tail_frames),"interactive steps require headless mode without replay tail stop");
     uint64_t step_frame=0;
     if(dev_window_requested()){
         host_window=dev_window_create(dev_audio_output);require(host_window!=NULL,"local window adapter unavailable");
         dev_window_guest_ram(host_window,locate(0,0x02000000u,0x400000u,DEV_R)); /* read-only, presentation panels */
+        /* One message from the launcher at the start (play.py: a save recovered from a session that
+         * did not close normally), shown like the save-state notices. Window only; the game never sees it. */
+        const char* start_notice=getenv("IVALICE_DEV_START_NOTICE");
+        if(start_notice && *start_notice && strlen(start_notice)<=240){
+            dev_window_notice(host_window,start_notice);fputs("DEV_START_NOTICE shown\n",stderr);
+        }
     }
     if(dev_input_replay_step(&input_replay,0))apply_development_input();
     const char* reuse_option=getenv("IVALICE_DEV_REUSE_NATIVE_CONTEXT");
@@ -2375,6 +2426,9 @@ void dev_boot_run(const DevBootProfile* p,DevBootReport* report){
     fprof_setup(); /* IVALICE_DEV_FRAME_PROFILE only; after every counter reset */
     {   /* IVALICE_DEV_TIME_SAMPLE only (diagnostic sampler thread; nothing guest-visible). */
         const unsigned* const tags[2]={&active,&block_active};dev_time_sample_setup(tags,2,dev_video_frames);
+    }
+    if(snapshot_resume()){ /* dev_snapshot.inc: the run continues from the snapshot's frame */
+        step_frame=presented_frame=dev_video_frames();saved_cpu=NO_SAVED_CPU;
     }
     while(!done[0] || !done[1]){
         if(!p->cycle_scheduler){for(unsigned c=0;c<2;++c)if(!done[c])run_one(c,0);}
@@ -2394,6 +2448,7 @@ void dev_boot_run(const DevBootProfile* p,DevBootReport* report){
                 saved_cpu=NO_SAVED_CPU;
                 if(!poll_window_input()){window_closed=1;break;}
                 apply_development_input();
+                {const unsigned request=dev_window_take_state_request(host_window);if(request)state_request=request;}
             }
             if(frame!=presented_frame){
                 const uint32_t* upper=dev_video_presented_screen(0);const uint32_t* lower=dev_video_presented_screen(1);
@@ -2405,6 +2460,9 @@ void dev_boot_run(const DevBootProfile* p,DevBootReport* report){
                 /* Widescreen battle HUD: move the HUD pieces only while the viewer shows the wide battle. */
                 dev_geometry_set_ui_shift(dev_window_wide_hud(host_window) && dev_geometry_width()>256u?(dev_geometry_width()-256u)/2u:0u);
                 presented_frame=frame;
+                /* Player save state (F5/F8, dev_snapshot.inc): at the first turn boundary after a
+                 * frame completes, like the developer snapshots. A load shows its frame next. */
+                if(state_request){player_state(state_request);if(state_request==2)presented_frame=~(uint64_t)0;state_request=0;saved_cpu=NO_SAVED_CPU;}
             }
         }
         if(rb_frame_log)rb_frame_log_step(); /* IVALICE_DEV_FRAME_LOG diagnostic only */
@@ -2434,6 +2492,10 @@ void dev_boot_run(const DevBootProfile* p,DevBootReport* report){
                 if(!keep_running)break;
             }
         }
+        if(snap_frame_next<snap_frame_count && dev_video_frames()>=snap_frames[snap_frame_next]){
+            saved_cpu=NO_SAVED_CPU;snapshot_take(); /* dev_snapshot.inc; between two turns, changes nothing */
+        }
+        if(state_script_step())saved_cpu=NO_SAVED_CPU; /* IVALICE_DEV_STATE_SCRIPT only */
         require(!dev_input_replay_observed(&input_replay,dev_video_frames(),replay_tail_frames),"input replay observation limit");
     }
     block_report();native_card_report();slice_report();gen_report();rb_report();bus_fast_report();

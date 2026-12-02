@@ -91,6 +91,50 @@ int main(){
         const auto used=run(pacer,frame,60,microseconds(1000));
         check(used<=60*period && used>=59*period,"restarted frame numbers pace at real time");
     }
+    { // present order switch: on unless the variable is exactly "0"
+        check(viewer_pacing::present_on_time(nullptr),"present on time by default");
+        check(viewer_pacing::present_on_time("1"),"present on time with 1");
+        check(!viewer_pacing::present_on_time("0"),"0 selects the old order");
+        check(viewer_pacing::present_on_time("00") && viewer_pacing::present_on_time(""),"only an exact 0 turns it off");
+    }
+    { // present order: quiet frames (5 ms) then an enemy-turn burst (13 ms) then quiet again,
+      // 1 ms paint. Paint-then-wait shows the jump as one long gap; wait-then-paint keeps
+      // every gap at one frame period. Both take the same wall time (same schedule).
+        auto gaps=[](bool on_time,FakeClock::duration& worst,FakeClock::duration& used){
+            Pacer pacer;pacer.origin=FakeClock::current;uint64_t frame=0;
+            const auto start=FakeClock::current;FakeClock::time_point last{};bool have=false;worst={};
+            for(int i=0;i<180;++i){
+                const auto work=(i>=60 && i<120)?milliseconds(13):milliseconds(5);
+                FakeClock::current+=work;++frame;
+                auto pace=[&](){const auto due=pacer.deadline(frame,FakeClock::current);if(FakeClock::current<due)FakeClock::current=due;};
+                if(on_time)pace();
+                if(have && FakeClock::current-last>worst)worst=FakeClock::current-last;
+                last=FakeClock::current;have=true;
+                FakeClock::current+=milliseconds(1); // paint
+                if(!on_time)pace();
+            }
+            used=FakeClock::current-start;
+        };
+        FakeClock::duration old_worst,old_used,new_worst,new_used;
+        gaps(false,old_worst,old_used);gaps(true,new_worst,new_used);
+        check(old_worst>=period+milliseconds(7),"paint-then-wait shows a burst start as a long gap");
+        check(new_worst<=period,"wait-then-paint keeps every gap at one frame period");
+        check(new_used>=old_used-period && new_used<=old_used+period,"both orders keep the same real-time schedule");
+    }
+    { // present order with frames that overrun: both orders drop debt the same way
+        auto overruns=[](bool on_time){
+            Pacer pacer;pacer.origin=FakeClock::current;uint64_t frame=0;
+            for(int i=0;i<60;++i){
+                FakeClock::current+=(i%10==5)?milliseconds(40):milliseconds(5);++frame;
+                auto pace=[&](){const auto due=pacer.deadline(frame,FakeClock::current);if(FakeClock::current<due)FakeClock::current=due;};
+                if(on_time)pace();
+                FakeClock::current+=milliseconds(1);
+                if(!on_time)pace();
+            }
+            return pacer.rebases;
+        };
+        check(overruns(true)==overruns(false) && overruns(true)>0,"overrunning frames rebase alike in both orders");
+    }
     if(failures){std::fprintf(stderr,"dev_window_pacing: %d failure(s)\n",failures);return EXIT_FAILURE;}
     std::puts("dev_window_pacing: all checks passed");
     return EXIT_SUCCESS;

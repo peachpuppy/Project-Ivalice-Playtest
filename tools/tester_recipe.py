@@ -73,6 +73,35 @@ def scrub(data, values):
     return text
 
 
+def template_matches(data, values, want):
+    """True if `data`, with the known paths put back as tokens, has the recipe's template sha256 `want`.
+
+    On Windows a path has three different spellings, so scrub() knows which token each spelling was.
+    On Linux/SteamOS all three spellings are the same text (forward slashes, no backslashes to escape),
+    so scrub() cannot tell whether the template had the _JSON@, _NATIVE@ or _POSIX@ token there.
+    Then every choice of one token form per path is tried (at most 3**3 = 27 small texts); the check
+    stays exact: some choice must give exactly the recipe's hash."""
+    if sha256(scrub(data, values)) == want:
+        return True
+    ambiguous = [token for token, path in values.items() if len(path_forms(path)) == 1]
+    if not ambiguous:
+        return False
+    import itertools
+    for choice in itertools.product(range(3), repeat=len(ambiguous)):
+        text = data
+        picked = dict(zip(ambiguous, choice))
+        for token, path in values.items():
+            forms = path_forms(path)
+            if token in picked:
+                text = text.replace(forms[0].encode('utf-8'), token_forms(token)[picked[token]].encode('ascii'))
+            else:
+                for form, name in zip(forms, token_forms(token)):
+                    text = text.replace(form.encode('utf-8'), name.encode('ascii'))
+        if sha256(text) == want:
+            return True
+    return False
+
+
 def unscrub(data, values):
     text = data
     for token, path in values.items():

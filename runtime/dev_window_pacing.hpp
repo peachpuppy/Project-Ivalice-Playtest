@@ -59,4 +59,14 @@ private:
     void rebase(uint64_t frame,typename Clock::time_point now){origin=now;origin_frame=frame;}
 };
 
+// Present order (speed-969, docs/DEV_LOG_SPEED_969_20261130.md). On (default): a
+// viewer waits for deadline(frame) first and then shows the frame, so pictures are
+// evenly spaced even when emulation time changes from frame to frame (enemy turns).
+// Off: show the frame as soon as it is ready, then wait (the order before v0.4.0).
+// The schedule is the same either way. IVALICE_DEV_PRESENT_ON_TIME=0 selects off;
+// unset or any other value keeps it on. `value` is the variable's text or null.
+inline bool present_on_time(const char* value){
+    return !(value && value[0]=='0' && value[1]=='\0');
+}
+
 } // namespace viewer_pacing

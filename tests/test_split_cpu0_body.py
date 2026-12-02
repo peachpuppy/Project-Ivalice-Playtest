@@ -102,6 +102,25 @@ class Plan(unittest.TestCase):
         rsp = plan['link']['rsp']
         self.assertEqual(rsp[rsp.index(objs[0]):rsp.index(objs[0]) + len(objs)], objs)
 
+    def test_no_auto_import(self):
+        """Every clang compile step of the checked-in plan has -fno-auto-import exactly once
+        (cmake/DevBoot.cmake, export_build_plan.py --no-auto-import); the rewrite is idempotent and
+        changes nothing else."""
+        plan = json.loads((ROOT / 'release' / 'build-plan-966.json').read_text(encoding='utf-8'))
+        clang = [j for j in plan['compile'] if j['argv'][0].endswith(('/clang.exe', '/clang++.exe'))]
+        self.assertEqual(len(clang), len(plan['compile']))
+        self.assertEqual([j['argv'].count(P.NO_AUTO_IMPORT) for j in clang], [1] * len(clang))
+        self.assertNotIn(P.NO_AUTO_IMPORT, plan['link']['argv'])
+        toy = self.plan()
+        before = json.loads(json.dumps(toy))
+        P.add_no_auto_import(toy)
+        self.assertEqual([[x for x in j['argv'] if x != P.NO_AUTO_IMPORT] for j in toy['compile']],
+                         [j['argv'] for j in before['compile']])
+        self.assertEqual(toy['compile'][0]['argv'][:2], ['{toolchain}/bin/clang.exe', P.NO_AUTO_IMPORT])
+        again = json.loads(json.dumps(toy))
+        P.add_no_auto_import(again)
+        self.assertEqual(again, toy)
+
 
 if __name__ == '__main__':
     unittest.main()

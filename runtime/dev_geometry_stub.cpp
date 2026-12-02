@@ -3,6 +3,8 @@
 void dev_geometry_set_ui_shift(unsigned){}
 unsigned dev_geometry_ui_groups(const DevUiGroup** groups){if(groups)*groups=nullptr;return 0;}
 #include "dev_video.h"
+#include "dev_snapshot.h"
+extern "C" void dev_geometry_snapshot(DevSnap*){} /* no 3D device in this build */
 extern "C" int dev_geometry_enabled(){return 0;}
 extern "C" int dev_geometry_wide_effect_active(){return 0;}
 extern "C" void dev_geometry_reset(){}
@@ -24,6 +26,8 @@ extern "C" uint16_t dev_geometry_get_xpos(){return 0;}
 extern "C" unsigned dev_geometry_polygons(){return 0;}
 extern "C" int dev_geometry_backdrop_enabled(){return 0;}
 extern "C" unsigned dev_geometry_wide_scene(){return 0;}
+extern "C" unsigned dev_geometry_stage_cards(){return 0;}
+extern "C" int dev_geometry_screen_layer_active(){return 0;}
 extern "C" void dev_geometry_backdrop_ids(uint64_t* opaque,uint64_t* translucent,uint32_t* clear_id){*opaque=*translucent=0;*clear_id=0;}
 extern "C" void dev_geometry_backdrop_report(){}
 extern "C" const uint32_t* dev_geometry_wide_attributes(int){return nullptr;}

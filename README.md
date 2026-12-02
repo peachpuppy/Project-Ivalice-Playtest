@@ -21,6 +21,13 @@ menus open). Full list: [v0.4.0 release notes](https://github.com/peachpuppy/Pro
 
 ## Download and play (Windows 10/11, 64-bit)
 
+> [!WARNING]
+> **Widescreen mode is an early work in progress.** Many screens are still being converted, some
+> menus use placeholder layouts, and some effects or panels may look wrong. If you want a polished
+> game from start to finish, **play Standard (the original two screens)**. Try Widescreen if you're
+> curious how it looks, and please report what you find.
+
+
 **Required game version:** You need your own legally obtained North American (USA) DS
 cartridge of *Final Fantasy Tactics A2: Grimoire of the Rift*. Make an unmodified `.nds` dump
 from that cartridge. This is the only version we’ve tested. Setup checks the file’s SHA-256
@@ -34,8 +41,9 @@ checksum and rejects other dumps. We don’t supply ROMs or game files.
    5-15 minutes, once). It needs about 6 GB of free space while building and about 1 GB
    afterwards. Nothing is downloaded. Setup uses all CPU cores at low priority, so your PC stays usable
    but fans may get loud.
-3. Double-click **`Project Ivalice (Standard).exe`** (the original two screens, most polished) or
-   `Project Ivalice (Widescreen).exe` (16:9, work in progress). Setup creates both on your PC.
+3. Double-click **`Project Ivalice (Standard).exe`** (the original two screens; recommended) or
+   `Project Ivalice (Widescreen).exe` (16:9, early work in progress; see the warning above). Setup
+   creates both on your PC.
 
 In the game window: hold **Esc** for about 1.5 seconds to quit, **F11** for full screen,
 **F5 / F8** to save / load a quick state (also in the State menu), and **Settings > Controls** to

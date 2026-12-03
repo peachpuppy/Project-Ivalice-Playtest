@@ -12,7 +12,11 @@ namespace dev_wide_effect {
 // interpolates 1792 or 1433 texture units across 255 pixels (Gravity Flux). v0.4 next: other
 // spells draw the same pair with other spans (Veis record 26550, a red field: 1536 x 1153 far,
 // 1485 x 1115 near), so any positive axis-aligned span is accepted; the strips continue each
-// quad at its own slope. Expanding the
+// quad at its own slope. v0.4.1: the lightning in "Making Music" (Field of the Fallen, run-222
+// 12565-12680) draws its bright layer as one far-depth quad with another texture (0x1a43, 2048
+// units over 255 px) and no near partner; the backdrop widening could not match its texels and left
+// it at the DS place (hard seams at the old 4:3 edges). So any whole-screen translucent textured
+// layer at the spell depths is taken (up to max_layers), each continued by its own strips. Expanding the
 // original rectangle would change its texel rounding. Render detached strips
 // beside each original in the same draw order, with the original alpha/depth.
 class SpellWings {
@@ -20,7 +24,11 @@ class SpellWings {
         melonDS::Polygon polygon{};
         std::array<melonDS::Vertex, 4> vertices{};
     };
-    std::array<Strip, 4> strips{};
+    static constexpr unsigned max_layers = 4;
+    std::array<Strip, 2*max_layers> strips{};
+    std::array<int, max_layers> layer_index{};
+    std::array<int, max_layers> layer_kind{};
+    unsigned layer_count = 0;
     decltype(melonDS::GPU3D::RenderPolygonRAM) originals{};
     unsigned original_count = 0;
     unsigned long long frames = 0;
@@ -28,7 +36,7 @@ class SpellWings {
     static int layer(const melonDS::Polygon& p, int left) {
         if (p.NumVertices != 4 || p.VTop >= 4 || p.VBottom >= 4 || p.Type || p.Degenerate || p.PerspectiveProjection ||
             p.WBuffer || !p.Translucent || p.IsShadowMask || p.IsShadow ||
-            (p.TexParam >> 16) != 0x19b3u || (p.Attr & 0xffffu) != 0xc0u) return -1;
+            ((p.TexParam >> 26) & 7u) == 0 || (p.Attr & 0xffffu) != 0xc0u) return -1;
         const int z = p.FinalZ[0];
         const int kind = z == 16645632 ? 0 : z == 1310208 ? 1 : -1;
         if (kind < 0) return -1;
@@ -84,32 +92,26 @@ public:
     // changed it, so neither layer was matched and the near one stopped at the old
     // edges (dust darker past them, v0.4.0 rc check gravity-12350).
     static bool is_layer(const melonDS::Polygon& p, int left) { return layer(p, left) >= 0; }
-    // Both layers present once each, far before near, same texture (what install() strips); only
-    // then does the backdrop widening leave them alone.
+    // The spell layers install() continues (1..max_layers of them); only then does the backdrop
+    // widening leave them alone. (Name kept from the far/near pair it started with.)
     static bool pair_present(const melonDS::GPU3D& gpu, int left) {
-        int index[2] = {-1, -1};
-        for (unsigned i = 0; i < gpu.RenderNumPolygons; ++i) {
-            const int kind = layer(*gpu.RenderPolygonRAM[i], left);
-            if (kind < 0) continue;
-            if (index[kind] >= 0) return false;
-            index[kind] = static_cast<int>(i);
-        }
-        if (index[0] < 0 || index[1] <= index[0]) return false;
-        const auto* a = gpu.RenderPolygonRAM[index[0]];
-        const auto* b = gpu.RenderPolygonRAM[index[1]];
-        return a->TexParam == b->TexParam && a->TexPalette == b->TexPalette;
+        unsigned n = 0;
+        for (unsigned i = 0; i < gpu.RenderNumPolygons; ++i)
+            if (layer(*gpu.RenderPolygonRAM[i], left) >= 0 && ++n > max_layers) return false;
+        return n > 0;
     }
     unsigned guest_count(unsigned underlying) const { return original_count ? original_count : underlying; }
     unsigned long long widened_frames() const { return frames; }
     bool active() const { return original_count != 0; }
     void coverage_ids(uint64_t& opaque, uint64_t& trans) const {
         if (!active()) return;
-        const uint64_t far = uint64_t{1} << ((strips[0].polygon.Attr >> 24) & 63u);
-        const uint64_t near_id = uint64_t{1} << ((strips[2].polygon.Attr >> 24) & 63u);
-        // The far quad can contain opaque texels behind the terrain. Neither
-        // layer by itself supplies terrain coverage for the presentation gate.
-        opaque |= far;
-        trans |= far | near_id;
+        // A far quad can contain opaque texels behind the terrain. Neither kind
+        // of layer by itself supplies terrain coverage for the presentation gate.
+        for (unsigned k = 0; k < layer_count; ++k) {
+            const uint64_t id = uint64_t{1} << ((strips[2*k].polygon.Attr >> 24) & 63u);
+            if (layer_kind[k] == 0) opaque |= id;
+            trans |= id;
+        }
     }
     void reset() { original_count = 0; frames = 0; }
 
@@ -117,28 +119,25 @@ public:
     // before the device latches (or reuses) its next game-supplied list.
     void restore(melonDS::GPU3D& gpu) {
         if (!original_count) return;
-        std::copy_n(originals.begin(), original_count + strips.size(), gpu.RenderPolygonRAM.begin());
+        std::copy_n(originals.begin(), original_count + 2*layer_count, gpu.RenderPolygonRAM.begin());
         gpu.RenderNumPolygons = original_count;
-        original_count = 0;
+        original_count = 0;layer_count = 0;
     }
 
     void install(melonDS::GPU3D& gpu, bool wide_open) {
         const int width = static_cast<int>(gpu.GetRenderWidth());
         if (!wide_open || width <= 256 || gpu.RenderNumPolygons + strips.size() > gpu.RenderPolygonRAM.size()) return;
         const int left = (width - 256) / 2;
-        std::array<int, 2> index{-1, -1};
+        unsigned n = 0;
         for (unsigned i = 0; i < gpu.RenderNumPolygons; ++i) {
             const int kind = layer(*gpu.RenderPolygonRAM[i], left);
             if (kind < 0) continue;
-            if (index[kind] >= 0) return;
-            index[kind] = static_cast<int>(i);
+            if (n == max_layers) return; // more than expected: leave the frame as the game drew it
+            layer_index[n] = static_cast<int>(i);layer_kind[n] = kind;++n;
         }
-        if (index[0] < 0 || index[1] <= index[0]) return;
-        const auto* far = gpu.RenderPolygonRAM[index[0]];
-        const auto* near = gpu.RenderPolygonRAM[index[1]];
-        if (far->TexParam != near->TexParam || far->TexPalette != near->TexPalette) return;
-        for (int k = 0; k < 2; ++k) {
-            const auto& source = *gpu.RenderPolygonRAM[index[k]];
+        if (!n) return;
+        for (unsigned k = 0; k < n; ++k) {
+            const auto& source = *gpu.RenderPolygonRAM[layer_index[k]];
             if (!make_strip(strips[2*k], source, left, 0, left) ||
                 // Right strip from DS column 255: the game's quad ends at 255, so the DS
                 // leaves its last column uncovered. At the 4:3 edge that is invisible; in
@@ -146,15 +145,16 @@ public:
                 // frames 12350-12380). Same one-column fill as the widened backdrop.
                 !make_strip(strips[2*k+1], source, left, left+255, width)) return;
         }
+        layer_count = n;
         original_count = gpu.RenderNumPolygons;
-        std::copy_n(gpu.RenderPolygonRAM.begin(), original_count + strips.size(), originals.begin());
-        unsigned dst = 0;
+        std::copy_n(gpu.RenderPolygonRAM.begin(), original_count + 2*n, originals.begin());
+        unsigned dst = 0, k = 0;
         for (unsigned i = 0; i < original_count; ++i) {
             gpu.RenderPolygonRAM[dst++] = originals[i];
-            if (static_cast<int>(i) == index[0] || static_cast<int>(i) == index[1]) {
-                const int k = static_cast<int>(i) == index[0] ? 0 : 2;
-                gpu.RenderPolygonRAM[dst++] = &strips[k].polygon;
-                gpu.RenderPolygonRAM[dst++] = &strips[k+1].polygon;
+            if (k < n && static_cast<int>(i) == layer_index[k]) { // its strips right after it (same draw order)
+                gpu.RenderPolygonRAM[dst++] = &strips[2*k].polygon;
+                gpu.RenderPolygonRAM[dst++] = &strips[2*k+1].polygon;
+                ++k;
             }
         }
         gpu.RenderNumPolygons = dst;

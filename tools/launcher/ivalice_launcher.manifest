@@ -2,7 +2,7 @@
 <!-- Standard Windows manifest for the Project Ivalice launchers: run as the normal user
      (never asks for administrator rights), Windows 10/11. -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="ProjectIvalice.Launcher" version="0.4.0.0" processorArchitecture="amd64"/>
+  <assemblyIdentity type="win32" name="ProjectIvalice.Launcher" version="0.4.1.0" processorArchitecture="amd64"/>
   <description>Project Ivalice launcher</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>

@@ -61,12 +61,25 @@ constexpr uint32_t list_ptr_addr=0x02132418u,list_widget_ptr_addr=0x02130fd0u;
 constexpr uint32_t list_widget_class=0x02107e68u;
 enum class Mode { unknown,buy,sell };
 struct Visit {uint32_t list=0; Mode mode=Mode::unknown;};
-inline Visit merchant_visit(const Ram& r,uint32_t previous_list){
+inline Visit merchant_visit(const Ram& r,uint32_t previous_list,bool use_widget_list=false){
     const uint32_t list=r.u32(list_ptr_addr);
     if((list&3u) || !r.ok(list,10))return {};
     // Check the live widget type on entry. Its exit animation may release
     // children ahead of the list itself, which still owns the layout.
-    if(list!=previous_list && r.u32(r.u32(list_widget_ptr_addr))!=list_widget_class)return {};
+    if(list!=previous_list && r.u32(r.u32(list_widget_ptr_addr))!=list_widget_class){
+        if(!use_widget_list)return {};
+        // An extra shop control (seen at the shield counter) shifts the list
+        // widget down one slot. Look only among the game's active widgets.
+        constexpr uint32_t widgets=0x02130fc8u,count_addr=0x021310a8u;
+        const uint32_t n=r.u32(count_addr);
+        if(!n || n>28)return {};
+        bool found=false;
+        for(uint32_t i=0;i<n && !found;++i){
+            const uint32_t ptr=r.u32(widgets+4*i);
+            found=!(ptr&3u) && r.ok(ptr,4) && r.u32(ptr)==list_widget_class;
+        }
+        if(!found)return {};
+    }
     const uint32_t mode=r.u32(list+4);
     if(mode>1)return {};
     return {list,mode?Mode::sell:Mode::buy};
@@ -258,6 +271,19 @@ inline bool item_top(const uint32_t* upper){
     return upper && close_to(px(upper,60,4),0x0082a2) && close_to(px(upper,200,4),0x00598a) &&
            close_to(px(upper,20,68),0x00ebdb) && close_to(px(upper,44,70),0x3028aa);
 }
+// The outgoing Clan page has different artwork. Verify the item's colours
+// at one shared brightness before using its selected record during a fade.
+inline int item_top_light(const uint32_t* s){
+    if(!s)return 0;
+    const int level=std::min(256,(int(px(s,20,68)>>8&255)*256+117)/235);
+    if(level<12)return 0;
+    for(const auto& p:std::array<std::array<int,3>,4>{{{60,4,0x0082a2},{200,4,0x00598a},{20,68,0x00ebdb},{44,70,0x3028aa}}}){
+        const unsigned rgb=px(s,p[0],p[1]);
+        for(int shift=0;shift<24;shift+=8)
+            if(std::abs(int(rgb>>shift&255)-((p[2]>>shift&255)*level+128)/256)>9)return 0;
+    }
+    return level;
+}
 
 // Upper screen: the Item List's L page, "HIGHLIGHTED JOBS CAN EQUIP THIS ITEM." (966-80; none of
 // 3494 other captured upper screens).
@@ -298,12 +324,12 @@ struct Tracker {
         if(!ability_names)ability_names=find_group(r,ability_name_count);
         if(!job_names)job_names=find_group(r,job_name_count);
     }
-    void update(const uint32_t* upper,const uint32_t* lower,const uint8_t* ram){
+    void update(const uint32_t* upper,const uint32_t* lower,const uint8_t* ram,bool allow_fading_merchant=false){
         const Ram r{ram};
         const bool list=buy_list(lower);
         const bool top=item_top(upper);
         const bool start=(list || item_list(lower) || item_list_dimmed(lower)) && top;
-        const Visit current=merchant_visit(r,visit.list);
+        const Visit current=merchant_visit(r,visit.list,allow_fading_merchant);
         if(current.list!=visit.list || current.mode!=visit.mode){
             clear_detail();hold=unseen=0;active=false;
             visit=current;
@@ -312,7 +338,7 @@ struct Tracker {
             active=true;
             // The view is already in place. Wait for the genuine detail
             // screen before painting values retained from a previous visit.
-            if(!detail_ready && !start)return;
+            if(!detail_ready && !start && !(allow_fading_merchant && list && item_top_light(upper)))return;
             detail_ready=true;
         }else{
             // Keep the older pixel fallback for layouts where the guest

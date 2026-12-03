@@ -3,6 +3,19 @@
 #include "../runtime/dev_window_win32.cpp"
 #include <cstdlib>
 #define CHECK(x) do{if(!(x)){std::fprintf(stderr,"window paint check failed line %d\n",__LINE__);std::exit(1);}}while(0)
+static void check_pixel_coverage(){
+    // Two source pixels contribute equally to the middle column and row at 1.5x.
+    // The crop starts one pixel into each row and ignores the non-image padding.
+    const uint32_t sample[]={7,0,0xff0000,8, 9,0x00ff00,0xffff00,10};
+    EnlargedPixels enlarged;
+    enlarged.render(sample+1,4,2,2,3,3);
+    const uint32_t expected[]={0,0x800000,0xff0000,0x008000,0x808000,0xff8000,
+                               0x00ff00,0x80ff00,0xffff00};
+    CHECK(std::equal(std::begin(expected),std::end(expected),enlarged.output.begin()));
+    enlarged.render(sample+1,4,2,2,4,4);
+    for(int y=0;y<4;++y)for(int x=0;x<4;++x)
+        CHECK(enlarged.output[y*4+x]==sample[1+(y/2)*4+x/2]);
+}
 static void check_viewer_pacing(){
     ViewerPacing pacing;
     const auto start=pacing.origin;
@@ -113,25 +126,35 @@ static void check_single(){
     for(int y=156;y<176;++y)for(int x=170;x<188;++x)window.pixels[y*256+x]=0x00d04848;  // next unit
     for(int y=178;y<183;++y){window.pixels[y*256+131]=0x00ebcb79;window.pixels[y*256+132]=0x00ebcb79;}  // "01"
     for(int y:{179,181})for(int x:{121,126})window.pixels[y*256+x]=0x00ebcb79;
-    for(int i=0;i<3;++i)window.hud.update(window.pixels.data());CHECK(window.hud.page==viewer_hud::Page::battle && window.hud.queue.count==2);
+    auto* battle_lower=window.pixels.data()+256*192;
+    battle_lower[2*256]=0x142c34;
+    for(auto xy:{std::pair{4,2},std::pair{6,5},std::pair{3,8}})
+        battle_lower[xy.second*256+xy.first]=0x4dc786;
+    for(int i=0;i<3;++i)window.hud.update(window.pixels.data(),battle_lower);
+    CHECK(window.hud.page==viewer_hud::Page::battle && window.hud.queue.count==2);
+    // v0.4.1 ("keep it all relative"): the single-screen HUD layouts live in the window's 16:9 box
+    // (1280x720 at y 40 in this 1280x800 window, black bars above and below); positions are box-relative.
+    const viewer_layout::Rect bx=layout_box(&window,area);const RECT inner{0,0,bx.w,bx.h};
+    CHECK(bx.x==0 && bx.y==40 && bx.w==1280 && bx.h==720);
+    auto at=[&](int x,int y){return GetPixel(target,bx.x+x,bx.y+y);};
     CHECK(compose_frame(&window,target,area));
-    { const auto hp=hud_plan(&window,area);
-      CHECK(hp.base.main==viewer_layout::fit(0,0,1280,800) && hp.queue && hp.law.w>0);
-      CHECK(GetPixel(target,640,400)==RGB(255,0,0));                                 // battlefield
+    { const auto hp=hud_plan(&window,inner);
+      CHECK(hp.base.main==viewer_layout::fit(0,0,bx.w,bx.h) && hp.queue && hp.law.w>0);
+      CHECK(at(640,360)==RGB(255,0,0));                                 // battlefield
       { const auto& q=window.hud.queue;   // first opaque pixel of each window
-        CHECK(GetPixel(target,hp.place[0].x+q.slot[0].ox0+1,hp.place[0].y+q.slot[0].oy0+1)==RGB(0xc0,0x40,0xe0));   // actor sprite
-        CHECK(GetPixel(target,hp.place[1].x+q.slot[1].ox0+1,hp.place[1].y+q.slot[1].oy0+1)==RGB(0xd0,0x48,0x48)); } // next unit
-      bool gold=false;for(int x=hp.lip.x;x<hp.lip.x+hp.lip.w;++x)gold|=GetPixel(target,x,hp.lip.y+viewer_hud::ds_to_px(hp,1)+1)==RGB(0xf7,0xdf,0x65);
+        CHECK(at(hp.place[0].x+q.slot[0].ox0+1,hp.place[0].y+q.slot[0].oy0+1)==RGB(0xc0,0x40,0xe0));   // actor sprite
+        CHECK(at(hp.place[1].x+q.slot[1].ox0+1,hp.place[1].y+q.slot[1].oy0+1)==RGB(0xd0,0x48,0x48)); } // next unit
+      bool gold=false;for(int x=hp.lip.x;x<hp.lip.x+hp.lip.w;++x)gold|=at(x,hp.lip.y+viewer_hud::ds_to_px(hp,1)+1)==RGB(0xf7,0xdf,0x65);
       CHECK(gold);                                                                      // marker inside the lip
-      CHECK(GetPixel(target,hp.helm.x+viewer_hud::ds_to_px(hp,1)+1,hp.helm.y+viewer_hud::ds_to_px(hp,6))==RGB(0x14,0x4d,0x7d)); // helm plate
-      CHECK(GetPixel(target,hp.law.x+hp.law.w/2,hp.law.y+hp.law.h/2)==RGB(0xeb,0xd3,0x8a)); } // law panel (header)
+      CHECK(at(hp.helm.x+viewer_hud::ds_to_px(hp,1)+1,hp.helm.y+viewer_hud::ds_to_px(hp,6))==RGB(0x14,0x4d,0x7d)); // helm plate
+      CHECK(at(hp.law.x+hp.law.w/2,hp.law.y+hp.law.h/2)==RGB(0xeb,0xd3,0x8a)); } // law panel (header)
     std::fill(window.pixels.begin(),window.pixels.begin()+256*192,0x00002830);   // blue info page
     window.pixels[4*256+60]=0x000082a2;window.pixels[4*256+200]=0x0000598a;
     for(int i=0;i<10;++i)window.hud.update(window.pixels.data());CHECK(window.hud.page==viewer_hud::Page::info);
     CHECK(compose_frame(&window,target,area));
-    { const auto hp=hud_plan(&window,area);
-      CHECK(GetPixel(target,hp.side.x+hp.side.w/2,hp.side.y+hp.side.h/2)==RGB(0,0x28,0x30));
-      CHECK(GetPixel(target,hp.base.main.x+hp.base.main.w/2,400)==RGB(255,0,0)); }
+    { const auto hp=hud_plan(&window,inner);
+      CHECK(at(hp.side.x+hp.side.w/2,hp.side.y+hp.side.h/2)==RGB(0,0x28,0x30));
+      CHECK(at(hp.base.main.x+hp.base.main.w/2,360)==RGB(255,0,0)); }
     std::fill(window.pixels.begin(),window.pixels.begin()+256*192,0x0000ff00);
     window.layout=viewer_layout::parse("single");window.hud={};
     release_backing(&window);
@@ -369,6 +392,7 @@ int main(){
     check_menu_and_controls();
     check_single();
     check_stylus();
+    check_pixel_coverage();
     check_viewer_pacing();
     HDC target=CreateCompatibleDC(nullptr);CHECK(target);
     BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);

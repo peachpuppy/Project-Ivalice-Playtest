@@ -1,5 +1,6 @@
 // Authored pixels and geometry only; no captures, devices or game data.
 #include "dev_window_hud.hpp"
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -103,7 +104,10 @@ static void check_snapshot(){
 
 static bool inside(const Rect& r,int w,int h){return r.x>=0 && r.y>=0 && r.x+r.w<=w && r.y+r.h<=h;}
 static void check_plan(){
-    auto t=std::make_unique<Tracker>();const auto page=battle_page();for(int i=0;i<3;++i)t->update(page.data());
+    auto t=std::make_unique<Tracker>();const auto page=battle_page();
+    auto turn=blank();put(turn,4,2,0x4dc786);put(turn,6,5,0x4dc786);
+    put(turn,3,8,0x4dc786);put(turn,0,2,0x142c34);
+    for(int i=0;i<3;++i)t->update(page.data(),turn.data());
     for(const auto& s:{std::pair{1280,800},std::pair{1920,1200},std::pair{1920,1080},std::pair{800,600}}){
         const int w=s.first,h=s.second;
         const Plan p=plan(w,h,*t,false,false);
@@ -167,6 +171,36 @@ static void check_plan(){
         CHECK(moves_edge_cards(b,false,342,true) && moves_edge_cards(b,false,342,false) && !moves_edge_cards(b,false,256,true));
         b.battle_open=false;const Plan town=plan(1280,720,b,false,false,342);                               // outside battles: unchanged
         CHECK(!moves_edge_cards(b,false,342,true));
+        {   // v0.4.1 (owner: "we should keep it all relative"): laid out in the window's 16:9 box, every
+            // element keeps the same size next to the game picture at any window size, 16:10 full screen
+            // included (before: the clan column x0.53 -> x0.62, the top-screen page x0.45 -> x0.71 and the
+            // Auction column x0.42 -> x0.16 at 1920x1200).
+            struct Shares{double judge,clan,info,auction;};
+            auto shares=[&](int ww,int wh){
+                const Rect box=layout_box(ww,wh);
+                CHECK(box.w>0 && std::abs(box.w*9-box.h*16)<=16 && box.x>=0 && box.y>=0 && box.x+box.w<=ww && box.y+box.h<=wh);
+                Tracker c=*t;c.battle_open=true;c.page=Page::battle;c.slide=0;
+                Plan fb=plan(box.w,box.h,c,false,true,342);
+                const double g=double(fb.wide.w)/342;
+                Shares out{double(fb.law_home.w)/law_card_w/g,0,0,0};
+                c.battle_open=false;c.slide=Tracker::slide_frames;
+                c.page=Page::clan;Plan pc=plan(box.w,box.h,c,false,false,256);
+                const double gp=double(pc.base.main.h)/screen_h;
+                out.clan=double(pc.clan_dst[0].w)/pc.clan_src[0].w/gp;
+                c.page=Page::info;Plan pi=plan(box.w,box.h,c,false,false,256);
+                out.info=double(pi.side.h)/screen_h/(double(pi.base.main.h)/screen_h);
+                c.page=Page::auction;Plan pa=plan(box.w,box.h,c,false,false,256);
+                out.auction=pa.auction_n>0?double(pa.auction_dst[0].w)/pa.auction_src[0].w/(double(pa.base.main.h)/screen_h):0;
+                return out;
+            };
+            const Shares ref=shares(1920,1080);
+            CHECK(ref.judge>0.98 && ref.clan>0.4 && ref.info>0.3 && ref.auction>0.4);
+            for(auto wh:{std::pair<int,int>{1280,720},{1616,909},{1920,1200},{1280,800},{2560,1440},{1024,768}}){
+                const Shares s=shares(wh.first,wh.second);
+                auto near=[](double a,double b){return std::abs(a-b)<=b*0.015;};
+                CHECK(near(s.judge,ref.judge) && near(s.clan,ref.clan) && near(s.info,ref.info) && near(s.auction,ref.auction));
+            }
+        }
         CHECK(town.wide.w==0 && town.side.w>0 && town.base.main.x+town.base.main.w<=town.side.x);
         {   // The page ends above the game's controls moved to the right edge (battle Unit Info's UNIT MENU).
             UiLayout L;const int g[]={200,140,255,185,43, 0,150,60,185,-43};set_groups(L,g,2,342); // menu moved right; nameplate left
@@ -189,9 +223,24 @@ static void check_plan(){
         std::vector<uint32_t> map(256*192,0x204060);
         for(unsigned i=0;i<Tracker::battle_gap_frames+Tracker::hold_frames+2;++i)t->update(map.data());
         CHECK(t->page==Page::other && !t->battle_open);
-        t->update(page.data());
+        t->update(page.data(),turn.data());
         CHECK(t->law_auto>0);
         for(unsigned i=0;i<Tracker::law_frames;++i)t->update(page.data());
+    }
+    {   // v0.4.1 (owner): a battle that begins with deployment opens the Judge card only once deployment
+        // ends (during it the card would cover the game's "Select units for the battle party." line).
+        Tracker d;
+        auto formation=blank();for(auto xy:{std::pair{20,6},std::pair{40,10},std::pair{60,8}})
+            put(formation,xy.first,xy.second,0x142c34);
+        d.update(page.data());CHECK(d.law_waiting && !d.law_auto);
+        d.update(page.data(),formation.data());CHECK(d.deploy && !d.law_auto);
+        for(int i=0;i<350;++i)d.update(page.data()); // privilege menu can stay open indefinitely
+        CHECK(d.law_waiting && !d.law_auto);
+        std::vector<uint32_t> wide(342*192);
+        for(int y=0;y<192;++y)std::copy_n(turn.data()+y*256,256,wide.data()+y*342);
+        d.update(page.data(),nullptr,wide.data(),342);
+        CHECK(d.law_auto==Tracker::law_frames && !d.law_waiting);
+        d.update(page.data(),turn.data());CHECK(d.law_auto==Tracker::law_frames-1);
     }
     // Fill list: lip, marker and helm drawn inside the battlefield.
     int fills=0;bool gold=false;
@@ -239,8 +288,14 @@ static void check_clan_menu(){
     // v0.4: the clan page as a full-height column of its two blocks (the game's own art), beside the play screen.
     CHECK(p.wide.w==0 && p.side.h==720-2*(720/50) && p.base.main.x+p.base.main.w<=p.side.x && p.side.x+p.side.w<=1280 && p.base.main.h>=700); // 944x708 at 1280x720 (the column is 294 px)
     CHECK(p.clan_dst[0].w==p.side.w && p.clan_dst[0].y==p.side.y && p.clan_dst[1].y==p.clan_dst[0].y+p.clan_dst[0].h &&
-          p.clan_dst[1].y+p.clan_dst[1].h==p.side.y+p.side.h && p.clan_src[0].w==150 && p.clan_src[1].x==150);
-    CHECK(p.side.w==p.side.h*150/352);
+          p.clan_dst[2].y==p.clan_dst[1].y+p.clan_dst[1].h && p.clan_dst[2].y+p.clan_dst[2].h==p.side.y+p.side.h &&
+          p.clan_src[0].w==150 && p.clan_src[2].x==150);
+    // v0.4.1 (option B): the date strip (x 0-240, the whole "…until next auction" line) spans the column at
+    // 150/240 of the column's scale, a fixed share of the shared scale at every window size.
+    CHECK(p.clan_src[1].w==240 && p.clan_dst[1].w==p.side.w && p.clan_dst[1].x==p.side.x);
+    {   const double block=double(p.clan_dst[0].w)/p.clan_src[0].w,date=double(p.clan_dst[1].w)/p.clan_src[1].w;
+        CHECK(std::abs(date/block-150.0/240.0)<0.01 && std::abs(double(p.clan_dst[1].h)/p.clan_src[1].h-date)<0.1); }
+    CHECK(std::abs(p.side.w-p.side.h*150.0*240/(335.0*240+17*150))<=1.0);
     // Other info pages keep the whole upper screen beside the play view.
     {Plan q=plan(1280,720,*std::make_unique<Tracker>(),true,false);CHECK(q.clan_dst[0].w==0 && q.side.w==384);}
     CHECK(!shows_wide(*on,false,342));

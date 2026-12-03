@@ -90,21 +90,24 @@ inline Column column(int area_rows){
 // middle 144 columns: pinned to the bottom of the column (owner: the column fills the full
 // window height, in the page's own style; the plain ground between is the page's own).
 constexpr Rect bottom_src{56,174,144,18};
-// Window layout: the play view (4:3) at full height when the column fits beside it at a
-// whole-number scale, else a little smaller; the pair centred. The column spans the whole
-// window height; `col_h`: its content height in DS px (the bottom border comes on top of it).
-struct Layout {Rect play,col;int scale=1;};
+// Window layout: the play view (4:3) at full height, the column beside it; the pair centred. The
+// column spans the whole window height; `col_h`: its content height in DS px (the bottom border
+// comes on top of it).
+// v0.4.1 (owner: "we should keep it all relative"): the column's scale is a fixed share of the
+// play view's (window height / 360 screen px per page px: 2x at 720, 3x at 1080 as before), not a
+// whole number, so it keeps its size next to the game at every window size. `s1000` = scale x1000.
+struct Layout {Rect play,col;int s1000=1000;int px(int v) const{return static_cast<int>(static_cast<int64_t>(v)*s1000/1000);}};
 inline Layout layout(int w,int h,int col_h,int gap){
     Layout L;
     w=std::max(0,w);h=std::max(0,h);col_h=std::max(1,col_h);
     int play_h=h,play_w=h*4/3;
-    int s=(w-play_w-2*gap)/col_w;
-    if(s<1){s=1;play_w=std::max(0,w-col_w-3*gap);play_h=play_w*3/4;}
-    s=std::max(1,std::min(s,std::max(1,h/(col_h+bottom_src.h))));
-    const int total=play_w+gap+col_w*s,x0=std::max(0,(w-total)/2);
-    L.scale=s;
+    int s=std::min(static_cast<int>(static_cast<int64_t>(play_h)*1000/360),static_cast<int>(static_cast<int64_t>(w-play_w-2*gap)*1000/col_w));
+    if(s<1000){s=1000;play_w=std::max(0,w-col_w-3*gap);play_h=play_w*3/4;}
+    s=std::max(1000,std::min(s,static_cast<int>(static_cast<int64_t>(h)*1000/(col_h+bottom_src.h))));
+    L.s1000=s;
+    const int cw=L.px(col_w),total=play_w+gap+cw,x0=std::max(0,(w-total)/2);
     L.play={x0,(h-play_h)/2,play_w,play_h};
-    L.col={x0+play_w+gap,0,col_w*s,h};
+    L.col={x0+play_w+gap,0,cw,h};
     return L;
 }
 } // namespace viewer_auction

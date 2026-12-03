@@ -601,6 +601,7 @@ unsigned dev_window_take_state_request(DevWindow* window) {
     if(request)std::fprintf(stderr,"DEV_WINDOW_STATE_REQUEST action=%s frame=%llu\n",request==1?"save":"load",static_cast<unsigned long long>(window->frames));
     return request;
 }
+void dev_window_snapshot_loaded(DevWindow* window){window->pacing.snapshot_loaded();}
 void dev_window_notice(DevWindow* window,const char* text) {
     if(!window || !text || !window->handle)return;
     SDL_SetWindowTitle(window->handle,(std::string("Project Ivalice - ")+text).c_str());

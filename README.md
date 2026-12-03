@@ -13,11 +13,17 @@ progress: for a polished playthrough from start to finish, play the original two
 It's playable from New Game well into the story, and I'm looking for playtesters to find what
 breaks.
 
-**New in v0.4.0:** quick save states (F5/F8), no session time limit, saves that survive a crash,
-saves you can move to and from melonDS/DeSmuME, and a much more complete widescreen mode
-(Judge card, Unit Info for your party and enemies, shops with item icons, System menu, Auction
-House, Change Jobs, Fitting Room, Clan Info, Item List, and a battle view that stays put while
-menus open). Full list: [v0.4.0 release notes](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.0).
+**New in v0.4.1:** In Widescreen, Clan pages put lists beside their details. The System
+menu shows the selected save slot and asks before overwriting. Shops and the Item List
+give item descriptions their own space. The Shop card keeps the merchant visible and makes AP
+and equipped and held quantities easier to read. The Fitting Room compares the equipment
+you are trying on, changed stats, skills and the actual cost. During an auction you can see
+the standings, round progress and each clan's tokens together. The token buttons follow
+the same diamond as the buttons on your controller.
+
+Panels keep their proportions when you resize the window or switch to full screen. The
+Judge card waits through unit deployment, and the battle lightning effect reaches both edges.
+Full list: [v0.4.1 release notes](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.1).
 
 ## Download and play (Windows 10/11, 64-bit)
 
@@ -58,15 +64,12 @@ If yours does, please open an issue with the antivirus name and the file name. O
 the file if you downloaded the ZIP from this page's Releases. The source of everything Setup
 builds is in this repository.
 
-## Known issues (v0.4.0)
+## Known issues
 
 - **Widescreen is a work in progress.** Some screens and effects still show their 4:3 origins;
   please report them (see below).
-- **Widescreen: switching between a window and full screen (F11) changes the size of our
-  redrawn panels** (Judge card, Unit Info, shop and item panels, side columns) relative to the
-  game picture. They should keep the same proportions at every size; this is being fixed.
-- **Widescreen: at the start of a battle (unit deployment), the Judge card covers the first line
-  of the game's "Select units for the battle party." box.** Fixed in the next update.
+- **Widescreen shops:** opening or leaving Item Info briefly shows the wrong card for a fraction
+  of a second. Fixed in the next update.
 - Brief slowdowns are possible during busy enemy turns on slower PCs.
 - Emulator saves were tested with melonDS 1.1 and DeSmuME 0.9.13 only; flashcarts are untested.
 - Windows only for now (see Status).

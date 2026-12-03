@@ -84,6 +84,31 @@ int main(){
         const auto after=run(pacer,frame,600,microseconds(2000));
         check(after>=600*period-period && after<=600*period,"release returns to real time without burst");
     }
+    {   // F8 in a restarted player can restore a frame minutes ahead.
+        Pacer pacer;uint64_t frame=0;
+        run(pacer,frame,30,microseconds(1000));
+        const auto now=FakeClock::current;
+        const uint64_t restored=frame+19300;
+        pacer.snapshot_loaded();
+        check(pacer.deadline(restored,now)==now,"forward F8 presents immediately");
+        check(pacer.deadline(restored+1,now)==now+period,"next frame follows the restored timeline");
+        check(pacer.deadline(restored+1,now)==now+period,"presenting the same frame preserves its deadline");
+        pacer.snapshot_loaded();
+        check(pacer.deadline(restored-100,now)==now,"backward F8 presents immediately");
+        check(pacer.deadline(restored-99,now)==now+period,"backward F8 resumes at real time");
+    }
+    {   // A viewer started from a command-line snapshot first sees the restored frame.
+        Pacer pacer;const auto now=FakeClock::current;
+        pacer.snapshot_loaded();
+        check(pacer.deadline(19300,now)==now,"an initial restored frame presents immediately");
+    }
+    {   // A player holding fast-forward during F8 stays unpaced until key-up.
+        Pacer pacer;const auto now=FakeClock::current;
+        pacer.press();pacer.snapshot_loaded();
+        check(pacer.deadline(19300,now)==now && pacer.deadline(19301,now)==now,"F8 preserves held fast-forward");
+        pacer.release();
+        check(pacer.deadline(19302,now)==now && pacer.deadline(19303,now)==now+period,"release after F8 resumes normal pacing");
+    }
     {   // Frame numbers restarting (reload) rebase instead of stalling.
         Pacer pacer;pacer.origin=FakeClock::current;uint64_t frame=1000;
         run(pacer,frame,10,microseconds(1000));

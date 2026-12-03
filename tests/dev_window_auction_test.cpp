@@ -37,27 +37,34 @@ int main(){
     CHECK(column(3).h==251);
     std::puts("dev_window_auction: column pieces PASS");
 
-    // Layout: the play view at full height with the column at a whole-number scale beside it.
+    // Layout: the play view at full height with the column beside it at a fixed share of its scale.
     {
         const Layout L=layout(1920,1080,column(3).h,21);
-        CHECK(L.play.w==1440 && L.play.h==1080 && L.play.y==0 && L.scale==3);
+        CHECK(L.play.w==1440 && L.play.h==1080 && L.play.y==0 && L.s1000==3000);
         CHECK(L.col.x>=L.play.x+L.play.w && L.col.x+L.col.w<=1920 && L.col.y==0 && L.col.h==1080); // full height (owner)
-        CHECK((column(3).h+bottom_src.h)*L.scale<=1080);                 // content + bottom border fit at 3x
+        CHECK(L.px(column(3).h+bottom_src.h)<=1080);                     // content + bottom border fit at 3x
     }
     {
         const Layout L=layout(1280,720,column(3).h,14);
-        CHECK(L.play.w==960 && L.play.h==720 && L.scale==2 && L.col.w==288 && L.col.y==0 && L.col.h==720);
+        CHECK(L.play.w==960 && L.play.h==720 && L.s1000==2000 && L.col.w==288 && L.col.y==0 && L.col.h==720);
     }
     // No snap inside a house: the play view is the same whatever the column holds.
     for(int w:{1280,1616,1920,2560})for(int h:{720,909,1080,1440}){
         const Layout a=layout(w,h,column(1).h,h/50),b=layout(w,h,column(4).h,h/50);
         CHECK(a.play.h==b.play.h && a.play.w==b.play.w);
-        CHECK(a.col.x+a.col.w<=w && b.col.y==0 && b.col.h==h && (column(4).h+bottom_src.h)*b.scale<=h);
+        CHECK(a.col.x+a.col.w<=w && b.col.y==0 && b.col.h==h && b.px(column(4).h+bottom_src.h)<=h+1);
+    }
+    // v0.4.1 (owner: "keep it all relative"): in 16:9 windows the column keeps the same size next to
+    // the play view at every size (no whole-number jumps: 1616x909 is 2.525x, not 2x).
+    for(int h:{720,909,1080,1200,1440}){
+        const int w=h*16/9;const Layout L=layout(w,h,column(3).h,h/50);
+        const double ratio=double(L.s1000)/1000.0/(double(L.play.h)/192.0);
+        CHECK(ratio>0.530 && ratio<0.536);
     }
     // Narrow windows (4:3 and taller): the play view gives way so the column still fits at 1x.
     {
         const Layout L=layout(1024,768,column(3).h,15);
-        CHECK(L.scale>=1 && L.col.x+L.col.w<=1024 && L.play.w+L.col.w<=1024);
+        CHECK(L.s1000>=1000 && L.col.x+L.col.w<=1024 && L.play.w+L.col.w<=1024);
     }
     std::puts("dev_window_auction: layout PASS");
 

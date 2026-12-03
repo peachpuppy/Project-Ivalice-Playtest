@@ -138,6 +138,14 @@ inline bool deploying(const uint32_t* lower,int stride=screen_w){
     auto px=[&](int x,int y){return lower[y*stride+x]&0xffffffu;};
     return lower && close_to(px(20,6),0x142c34) && close_to(px(40,10),0x142c34) && close_to(px(60,8),0x142c34);
 }
+// The fixed green "h" on the battle height readout. The formation badge and
+// privilege prompt can disappear before the first turn; neither has this glyph.
+inline bool battle_height_visible(const uint32_t* pixels,int stride=screen_w){
+    if(!pixels || stride<screen_w)return false;
+    auto matches=[&](int x,int y,uint32_t rgb){return close_to(pixels[y*stride+x],rgb);};
+    return matches(4,2,0x4dc786) && matches(6,5,0x4dc786) &&
+           matches(3,8,0x4dc786) && matches(0,2,0x142c34);
+}
 // The Weak/Immune/Absorb box (shown while aiming at or selecting a unit).
 inline bool weak_box(const uint32_t* upper){
     return upper && close_to(at(upper,128,70),0xc3a271) && close_to(at(upper,128,80),0xc3a271);
@@ -327,6 +335,14 @@ struct Tracker {
     unsigned still=0;     // frames the strip has stayed unchanged
     unsigned slide=0;     // 0..slide_frames: side panel position
     unsigned law_auto=0;  // frames left of the automatic law panel
+    // v0.4.1 (owner): during deployment the card would cover the game's "Select units for the battle
+    // party." line, so a battle that begins with deployment opens the card once deployment ends.
+    bool law_waiting=false;
+    void law_tick(bool turn_visible){
+        if(law_waiting && turn_visible && !deploy){law_auto=law_frames;law_waiting=false;}
+        else if(law_auto>0)--law_auto;
+        if(!battle_open)law_waiting=false;
+    }
     // v0.4 (owner): the law panel shows by itself only when a battle starts, not when the battle
     // page returns from Unit Info or another page inside the battle. A battle counts as open until
     // no battle page has been seen for battle_gap_frames (the end of a battle: results, map).
@@ -356,7 +372,7 @@ struct Tracker {
         }
         if(seen!=Page::clan)clan_open=false;
         if(seen!=Page::other){
-            if(seen==Page::battle && !battle_open)law_auto=law_frames; // a battle (or formation) begins
+            if(seen==Page::battle && !battle_open)law_waiting=true; // a battle (or formation) begins: law_tick
             page=seen;hold=hold_frames;
             deploy=seen==Page::battle && (deploying(lower) || (left && deploying(left,left_stride)));
             if(seen==Page::battle){
@@ -374,7 +390,8 @@ struct Tracker {
         else {page=Page::other;deploy=false;inspect=false;preview=false;chips={};queue=Queue{};++version;}
         if(page==Page::battle){battle_open=true;since_battle=0;}
         else if(battle_open && ++since_battle>=battle_gap_frames)battle_open=false;
-        if(law_auto>0)--law_auto;
+        law_tick(law_waiting && seen==Page::battle &&
+                 (battle_height_visible(lower) || battle_height_visible(left,left_stride)));
         if(page==Page::info || page==Page::clan || page==Page::bazaar || page==Page::auction){if(slide<slide_frames)++slide;}
         else slide=0;
     }
@@ -430,15 +447,19 @@ struct Plan {
     // v0.4 (owner): the Clan Menu's clan page as a full-height column of the game's own art: its
     // clan block (name, members, areas, quests, date) above its CLAN TALENTS block (talents, CP,
     // gil), each a part of the upper screen (w==0 when not shown).
-    std::array<Rect,2> clan_src{},clan_dst{};
+    std::array<Rect,3> clan_src{},clan_dst{}; // clan block, its date strip, talents
     // v0.4.0: the Auction House page re-laid as a column of the game's own pixels (viewer_auction):
     // parts of the upper screen and their places on screen (auction_n == 0 when not shown).
     std::array<Rect,viewer_auction::max_pieces+1> auction_src{},auction_dst{}; // + the page's bottom border
     int auction_n=0;
 };
-// The clan page's two blocks (upper screen, DS px): the clan block left of the talents panel's
+// The clan page's blocks (upper screen, DS px): the clan block left of the talents panel's
 // border (x 150), and the talents panel with CP and gil (Wood Village clan page, 966-59).
-constexpr Rect clan_block{0,0,150,192},clan_talents{150,14,106,160};
+// v0.4.1 (lead/owner, option B): the date strip under them (rows 175-191) carries a line that runs
+// past x 150 ("Auction ends in 12 day(s)." to x 236; "... until next auction"), so the strip is
+// its own piece, x 0-240, drawn across the column's width: clan_date_share of the shared scale.
+constexpr Rect clan_block{0,0,150,175},clan_date{0,175,240,17},clan_talents{150,14,106,160};
+constexpr int clan_date_num=clan_block.w,clan_date_den=clan_date.w; // 150/240 = 0.625 of the column's scale
 
 // Layout constants in DS units (relative to the battlefield's top-left).
 constexpr int lip_row=26;      // lip top row (just under the height readout)
@@ -480,6 +501,12 @@ inline bool moves_edge_cards(const Tracker& t,bool info,int wide_w,bool page_lay
     return shows_wide(t,info,wide_w) && (!page_layout || battle_view(t,wide_w));
 }
 
+// v0.4.1 (owner: "we should keep it all relative"): the area every single-screen layout is
+// computed in: the largest 16:9 rectangle of the window, centred (16:10 and taller windows get thin
+// bars, as the 16:9 battlefield always had). Every drawn element's size is then a fixed share of the
+// game picture's at any window size, in a window or full screen.
+inline Rect layout_box(int w,int h){return viewer_layout::fit_aspect(0,0,w,h,16,9);}
+
 inline int ds_to_px(const Plan& p,int v){return static_cast<int>(static_cast<int64_t>(v)*p.ds/1000);}
 
 // v0.4 (owner, Judge card option 2): the card at the battlefield's own scale, right-aligned under
@@ -517,17 +544,21 @@ inline Plan plan(int w,int h,const Tracker& t,bool info,bool law_open,int wide_w
         if(t.page==Page::clan && !side_info){
             // v0.4: the clan page's two blocks stacked in one column as tall as the window
             // (the game's own pixels, each block at one scale), the play screen beside it.
-            const int col_h=std::max(0,h-2*margin),art_h=clan_block.h+clan_talents.h;
-            const int col_w=static_cast<int>(static_cast<int64_t>(col_h)*clan_block.w/art_h);
+            // Heights in clan-block pixels x clan_date_den (the date strip counts at its share).
+            const int64_t art_h=int64_t(clan_block.h+clan_talents.h)*clan_date_den+int64_t(clan_date.h)*clan_date_num;
+            const int col_h=std::max(0,h-2*margin);
+            const int col_w=static_cast<int>(int64_t(col_h)*clan_block.w*clan_date_den/art_h);
             const Rect play=viewer_layout::fit(0,0,std::max(0,w-col_w-3*margin),h);
             const int x0=std::max(0,(w-(play.w+margin+col_w))/2);
             const int target=x0+play.w+margin;
             const int x=w-(w-target)*static_cast<int>(slide)/static_cast<int>(Tracker::slide_frames);
-            const int top_h=static_cast<int>(static_cast<int64_t>(col_h)*clan_block.h/art_h);
+            const int top_h=static_cast<int>(int64_t(col_h)*clan_block.h*clan_date_den/art_h);
+            const int date_h=static_cast<int>(int64_t(col_h)*clan_date.h*clan_date_num/art_h);
             const int low_w=static_cast<int>(static_cast<int64_t>(col_w)*clan_talents.w/clan_block.w);
             p.side={x,margin,col_w,col_h};
-            p.clan_src={clan_block,clan_talents};
-            p.clan_dst={Rect{x,margin,col_w,top_h},Rect{x+(col_w-low_w)/2,margin+top_h,low_w,col_h-top_h}};
+            p.clan_src={clan_block,clan_date,clan_talents};
+            p.clan_dst={Rect{x,margin,col_w,top_h},Rect{x,margin+top_h,col_w,date_h},
+                        Rect{x+(col_w-low_w)/2,margin+top_h+date_h,low_w,col_h-top_h-date_h}};
             p.base.main={x0,play.y,play.w,play.h};
             p.base.info={};p.base.info_on_top=false;
         }else if(t.page==Page::auction && !side_info){
@@ -541,11 +572,12 @@ inline Plan plan(int w,int h,const Tracker& t,bool info,bool law_open,int wide_w
             p.auction_n=c.n;
             for(int k=0;k<c.n;++k){const viewer_auction::Piece& q=c.p[static_cast<size_t>(k)];
                 p.auction_src[static_cast<size_t>(k)]=q.src;
-                p.auction_dst[static_cast<size_t>(k)]={x+q.x*L.scale,L.col.y+q.y*L.scale,q.src.w*L.scale,q.src.h*L.scale};}
+                const int x1=L.px(q.x),y1=L.px(q.y); // edges from the same rounding, so the pieces meet without gaps
+                p.auction_dst[static_cast<size_t>(k)]={x+x1,L.col.y+y1,L.px(q.x+q.src.w)-x1,L.px(q.y+q.src.h)-y1};}
             // The page's own bottom border at the bottom of the full-height column (owner: fill the height).
             const Rect& bs=viewer_auction::bottom_src;
             p.auction_src[static_cast<size_t>(c.n)]=bs;
-            p.auction_dst[static_cast<size_t>(c.n)]={x,L.col.y+L.col.h-bs.h*L.scale,bs.w*L.scale,bs.h*L.scale};
+            p.auction_dst[static_cast<size_t>(c.n)]={x,L.col.y+L.col.h-L.px(bs.h),L.px(bs.w),L.px(bs.h)};
             p.auction_n=c.n+1;
             p.base.main=L.play;
             p.base.info={};p.base.info_on_top=false;

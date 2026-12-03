@@ -237,7 +237,7 @@ if(BUILD_TESTING)
   add_test(NAME dev_perf_cpu COMMAND dev_perf_cpu_test)
   # Portable viewer helpers: gamepad decoding, audio stretcher, speed readout, pacing,
   # pacing wait (its Windows timer part is compiled only on Windows), screen layout.
-  foreach(viewer_helper IN ITEMS gamepad stretch speed pacing wait layout hud shop)
+  foreach(viewer_helper IN ITEMS gamepad stretch speed pacing wait layout hud shop shop_cards item_cards fitting_cards auction_bidding auction_bidding_state auction_bidding_controls clan system)
     add_executable(dev_window_${viewer_helper}_test tests/dev_window_${viewer_helper}_test.cpp)
     target_include_directories(dev_window_${viewer_helper}_test PRIVATE runtime)
     target_compile_features(dev_window_${viewer_helper}_test PRIVATE cxx_std_20)

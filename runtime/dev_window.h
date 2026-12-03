@@ -30,6 +30,8 @@ void dev_window_guest_ram(DevWindow*,const uint8_t* main_ram);
 /* Player save states (F5 / F8 or the State menu): 0 none, 1 save, 2 load. Each
  * request is returned once; the runtime acts on it between two game turns. */
 unsigned dev_window_take_state_request(DevWindow*);
+/* Start a new presentation timeline after a successful machine restore. */
+void dev_window_snapshot_loaded(DevWindow*);
 /* A short message over the play view (about 2.5 s), e.g. "State saved". */
 void dev_window_notice(DevWindow*,const char* text);
 void dev_window_destroy(DevWindow*);

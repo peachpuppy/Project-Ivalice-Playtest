@@ -30,6 +30,9 @@ struct Pacer {
 
     void press(){mode=Mode::fast_forward;}
     void release(){if(mode==Mode::fast_forward)mode=Mode::resume;}
+    // Restoring guest time invalidates the old deadline. A held fast-forward
+    // key remains in control and its eventual release also starts a new timeline.
+    void snapshot_loaded(){if(mode!=Mode::fast_forward)mode=Mode::resume;}
 
     // Time at which `frame` may be followed by the next one. `now` is the
     // time the frame finished presenting. Returns `now` when no wait applies.

@@ -323,6 +323,9 @@ def main(argv=None):
     assets = subprocess.run([sys.executable, '-B', str(REPO / 'tools' / 'make_widescreen_assets.py'), '--rom',
                              str(a.rom.resolve()), '--out', str(final / 'wide-assets.ivwa')], **low_priority())
     say('widescreen assets', 'written' if assets.returncode == 0 else 'skipped (exit %d)' % assets.returncode)
+    catalog = subprocess.run([sys.executable, '-B', str(REPO / 'tools' / 'make_clan_quest_catalog.py'), '--rom',
+                              str(a.rom.resolve()), '--out', str(final / 'clan-quests.bin')], **low_priority())
+    say('Clan quest previews', 'written' if catalog.returncode == 0 else 'skipped')
     say('total %.0f s' % (time.time() - started))
 
 

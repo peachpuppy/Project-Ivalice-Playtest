@@ -9,5 +9,6 @@ int dev_window_present_wide(DevWindow*,const uint32_t*,const uint32_t*,const uin
 int dev_window_wide_hud(const DevWindow*){return 0;}
 void dev_window_guest_ram(DevWindow*,const uint8_t*){}
 unsigned dev_window_take_state_request(DevWindow*){return 0;}
+void dev_window_snapshot_loaded(DevWindow*){}
 void dev_window_notice(DevWindow*,const char*){}
 void dev_window_destroy(DevWindow*){}

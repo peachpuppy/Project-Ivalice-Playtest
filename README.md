@@ -13,17 +13,11 @@ progress: for a polished playthrough from start to finish, play the original two
 It's playable from New Game well into the story, and I'm looking for playtesters to find what
 breaks.
 
-**New in v0.4.1:** In Widescreen, Clan pages put lists beside their details. The System
-menu shows the selected save slot and asks before overwriting. Shops and the Item List
-give item descriptions their own space. The Shop card keeps the merchant visible and makes AP
-and equipped and held quantities easier to read. The Fitting Room compares the equipment
-you are trying on, changed stats, skills and the actual cost. During an auction you can see
-the standings, round progress and each clan's tokens together. The token buttons follow
-the same diamond as the buttons on your controller.
-
-Panels keep their proportions when you resize the window or switch to full screen. The
-Judge card waits through unit deployment, and the battle lightning effect reaches both edges.
-Full list: [v0.4.1 release notes](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.1).
+**New in v0.4.2** — Two fixes for Widescreen. The Fitting Room gives the character
+selector more room and keeps equipped reaction and passive abilities clear of the stats.
+In shops, the right card stays visible when opening Item Info and returning to the item list.
+[v0.4.2 release notes](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.2) ·
+[v0.4.1 (redesigned widescreen menus)](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.1)
 
 ## Download and play (Windows 10/11, 64-bit)
 
@@ -68,8 +62,6 @@ builds is in this repository.
 
 - **Widescreen is a work in progress.** Some screens and effects still show their 4:3 origins;
   please report them (see below).
-- **Widescreen shops:** opening or leaving Item Info briefly shows the wrong card for a fraction
-  of a second. Fixed in the next update.
 - Brief slowdowns are possible during busy enemy turns on slower PCs.
 - Emulator saves were tested with melonDS 1.1 and DeSmuME 0.9.13 only; flashcarts are untested.
 - Windows only for now (see Status).

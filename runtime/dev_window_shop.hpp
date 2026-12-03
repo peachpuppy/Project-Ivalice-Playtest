@@ -59,6 +59,19 @@ constexpr uint32_t selected_item_addr=0x02132638u;
 // current item ID alone survives the visit and cannot identify the page.
 constexpr uint32_t list_ptr_addr=0x02132418u,list_widget_ptr_addr=0x02130fd0u;
 constexpr uint32_t list_widget_class=0x02107e68u;
+// The merchant keeps this control alive while switching between stock and
+// Item Info, but releases it when leaving Buy or Sell for the counter.
+constexpr uint32_t stock_info_control=0x02108378u;
+inline bool has_widget(const Ram& r,uint32_t type){
+    constexpr uint32_t widgets=0x02130fc8u,count_addr=0x021310a8u;
+    const uint32_t count=r.u32(count_addr);
+    if(count>28)return false;
+    for(uint32_t i=0;i<count;++i){
+        const uint32_t ptr=r.u32(widgets+4*i);
+        if(!(ptr&3u) && r.ok(ptr,4) && r.u32(ptr)==type)return true;
+    }
+    return false;
+}
 enum class Mode { unknown,buy,sell };
 struct Visit {uint32_t list=0; Mode mode=Mode::unknown;};
 inline Visit merchant_visit(const Ram& r,uint32_t previous_list,bool use_widget_list=false){
@@ -70,15 +83,7 @@ inline Visit merchant_visit(const Ram& r,uint32_t previous_list,bool use_widget_
         if(!use_widget_list)return {};
         // An extra shop control (seen at the shield counter) shifts the list
         // widget down one slot. Look only among the game's active widgets.
-        constexpr uint32_t widgets=0x02130fc8u,count_addr=0x021310a8u;
-        const uint32_t n=r.u32(count_addr);
-        if(!n || n>28)return {};
-        bool found=false;
-        for(uint32_t i=0;i<n && !found;++i){
-            const uint32_t ptr=r.u32(widgets+4*i);
-            found=!(ptr&3u) && r.ok(ptr,4) && r.u32(ptr)==list_widget_class;
-        }
-        if(!found)return {};
+        if(!has_widget(r,list_widget_class))return {};
     }
     const uint32_t mode=r.u32(list+4);
     if(mode>1)return {};
@@ -164,8 +169,9 @@ inline char charset_char(const Ram& r,uint32_t charset,uint8_t b){
     }
     return '?';
 }
-// The game's text bytes -> printable ASCII for the panel font. Bytes 0xC0+
-// are control codes with one argument; characters outside ASCII become '?'.
+// Normal panels use printable ASCII. Callers whose font supports game symbols
+// can supply their own character mapping; both use the same table and control codes.
+template<char (*character)(const Ram&,uint32_t,uint8_t)=charset_char>
 inline void decode(const Ram& r,uint32_t charset,uint32_t group,int index,char* out,int cap){
     out[0]=0;
     if(cap<2 || !group || index<0 || index>=static_cast<int>(r.u16(group)))return;
@@ -176,7 +182,7 @@ inline void decode(const Ram& r,uint32_t charset,uint32_t group,int index,char* 
         const uint8_t b=r.u8(group+off+i);
         if(b==0)break;
         if(b>=0xC0){++i;if(b==0xC0)out[n++]=' ';continue;} // C0 = new line
-        out[n++]=charset_char(r,charset,b);
+        out[n++]=character(r,charset,b);
     }
     out[n]=0;
 }
@@ -297,6 +303,7 @@ struct Tracker {
     bool active=false;
     Visit visit;
     bool detail_ready=false;
+    bool stock_info_open=false;
     unsigned hold=0;
     uint32_t charset=0,item_names=0,ability_names=0,job_names=0;
     unsigned scan_wait=0;   // frames before another whole-RAM search
@@ -330,6 +337,7 @@ struct Tracker {
         const bool top=item_top(upper);
         const bool start=(list || item_list(lower) || item_list_dimmed(lower)) && top;
         const Visit current=merchant_visit(r,visit.list,allow_fading_merchant);
+        stock_info_open=allow_fading_merchant && current.list && has_widget(r,stock_info_control);
         if(current.list!=visit.list || current.mode!=visit.mode){
             clear_detail();hold=unseen=0;active=false;
             visit=current;

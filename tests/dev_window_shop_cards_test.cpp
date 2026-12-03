@@ -134,6 +134,27 @@ int main(){
     step();stable_border();CHECK(state.visible && has_source(201,176) && !state.confirm_at(270,200));
     set(8,8,0x963c2c);set(245,45,0x963c2c);
     step();CHECK(state.hits.pieces.size()==1 && has_source(6,6));
+    // Keep the actual stock face through both empty halves of a shoulder
+    // page change. The rising stock must never reuse the Item Info sheet.
+    set(8,8,0);set(245,45,0);set(115,82,0);set(115,148,0);
+    step();const Canvas stock_page=state.canvas;
+    merchant.stock_info_open=true;
+    set(12,24,0);set(240,24,0);set(24,30,0);set(60,30,0);set(128,30,0);
+    step();CHECK(state.canvas==stock_page && state.hits.pieces.empty() && !state.confirm_at(270,200));
+    set(207,82,0x2496a6);set(211,82,0x2496a6);set(207,148,0x2496a6);
+    step();CHECK(state.hits.pieces.empty() && !state.confirm_at(270,200));
+    const int stock_x=8+(256-207)*(width-16)/(256-113);
+    CHECK(std::equal(stock_page.begin()+stock_body*width+stock_x,stock_page.begin()+stock_body*width+stock_x+90,
+                     state.canvas.begin()+stock_body*width+8));
+    set(113,82,0x2496a6);set(117,82,0x2496a6);set(113,148,0x2496a6);
+    step();CHECK(has_source(201,176) && state.canvas!=stock_page);
+    set(113,82,0);set(113,148,0);step();CHECK(state.hits.pieces.empty());
+    set(207,82,0);set(207,148,0);step();CHECK(state.canvas==stock_page && state.hits.pieces.empty());
+    for(int x:{12,245})set(x,76,0xb66141);
+    for(int x:{24,60,128})set(x,82,0x4d1c1c);
+    step();CHECK(state.canvas==stock_page && !state.confirm_at(270,200));
+    merchant.stock_info_open=false;
+    step();CHECK(state.canvas!=stock_page && state.hits.pieces.empty()); // actual shop exit still slides
     merchant.visit={};step();CHECK(!state.visible && state.hits.pieces.empty());
     merchant.visit={2,viewer_shop::Mode::sell};merchant.unit_list=true;step();
     CHECK(!state.visible);
@@ -153,5 +174,8 @@ int main(){
     CHECK(viewer_shop::merchant_visit(source,0,true).list==list);
     put(0x021310a8,3);CHECK(!viewer_shop::merchant_visit(source,0,true).list);
     put(0x021310a8,4);put(list+4,2);CHECK(!viewer_shop::merchant_visit(source,0,true).list);
+    put(widget,viewer_shop::stock_info_control);CHECK(viewer_shop::has_widget(source,viewer_shop::stock_info_control));
+    put(0x021310a8,29);CHECK(!viewer_shop::has_widget(source,viewer_shop::stock_info_control));
+    put(0x021310a8,4);put(0x02130fc8+12,widget+1);CHECK(!viewer_shop::has_widget(source,viewer_shop::stock_info_control));
     return 0;
 }

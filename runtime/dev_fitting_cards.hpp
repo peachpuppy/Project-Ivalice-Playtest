@@ -44,17 +44,17 @@ inline void panel(Canvas& c,int x,int y,int w,int h){
     viewer_clan::card(c,x,y,w,h);
     viewer_clan::rounded(c,x+2,y+2,w-4,h-4,3,0xa55d3f);
 }
-inline void metadata(Canvas& c,const DrawData& d,const Tracker& t){
-    word(c,d,19,23,"Fitting Room",false);
+inline void metadata(Canvas& c,const DrawData& d,const Tracker& t,int y=23){
+    word(c,d,19,y,"Fitting Room",false);
     std::string name=(t.unit.unit_number<10?"0":"")+std::to_string(t.unit.unit_number)+" "+t.name;
     const std::string level="Lv. "+std::to_string(t.unit.level);
     const int level_right=302,level_left=level_right-viewer_shop_cards::advance(d,level);
     const int pair_width=viewer_shop_cards::advance(d,name)+7+viewer_shop_cards::advance(d,t.job_name);
     const int start=std::clamp(level_left-pair_width-5,19+viewer_shop_cards::advance(d,"Fitting Room")+5,106);
-    word(c,d,start,23,name,false);
-    word(c,d,start+viewer_shop_cards::advance(d,name)+7,23,t.job_name,false);
-    right(c,d,level_right,23,level,false);
-    right(c,d,364,23,"EXP. "+std::to_string(t.unit.exp),false);
+    word(c,d,start,y,name,false);
+    word(c,d,start+viewer_shop_cards::advance(d,name)+7,y,t.job_name,false);
+    right(c,d,level_right,y,level,false);
+    right(c,d,364,y,"EXP. "+std::to_string(t.unit.exp),false);
 }
 inline const viewer_shop::Item* equipped_at(const Tracker& t,int slot){
     if(slot<0 || slot>=viewer_fitting_room::equipment_slots)return nullptr;
@@ -138,22 +138,22 @@ struct Money {
             }
         }
     }
-    void paint(Canvas& c,const DrawData& d)const{
+    void paint(Canvas& c,const DrawData& d,int y=184)const{
         auto amount=[&](const std::array<uint32_t,600>& a,int& x){
             int minx=60,maxx=-1;
             for(int j=0;j<10;++j)for(int i=0;i<60;++i)if(a[j*60+i]){
                 minx=std::min(minx,i);maxx=std::max(maxx,i);
             }
             for(int j=0;j<10;++j)for(int i=minx;i<=maxx;++i)if(a[j*60+i])
-                c[(187+j)*width+x+i-minx]=0x492923;
+                c[(y+3+j)*width+x+i-minx]=0x492923;
             x+=maxx-minx+4;
-            word(c,d,x,184,"Gil");x+=viewer_shop_cards::advance(d,"Gil")+7;
+            word(c,d,x,y,"Gil");x+=viewer_shop_cards::advance(d,"Gil")+7;
         };
         int x=17;
-        if(have_total){word(c,d,x,184,"TOTAL");x+=viewer_shop_cards::advance(d,"TOTAL")+5;amount(total,x);}
+        if(have_total){word(c,d,x,y,"TOTAL");x+=viewer_shop_cards::advance(d,"TOTAL")+5;amount(total,x);}
         if(have_gil){
             for(int j=0;j<10;++j)for(int i=0;i<11;++i)if(coin[j*11+i])
-                c[(187+j)*width+x+i]=coin[j*11+i];
+                c[(y+3+j)*width+x+i]=coin[j*11+i];
             x+=13;amount(gil,x);
         }
     }
@@ -348,31 +348,36 @@ inline void page_sprite(Canvas& c,const viewer_shop::PageArt& art,const viewer_s
         if(index)c[(y+j)*width+x+i]=art.rgb[s.pal*16+index];
     }
 }
+// Keep the roster, stats and ability columns fixed as party members change.
+constexpr int roster_top=4,roster_bottom=213,roster_footer=roster_bottom-18;
+constexpr Rect roster_scene{91,0,158,131};
+constexpr int roster_scene_x=14,roster_scene_y=36;
 inline void roster_picture(Canvas& c,const uint32_t* lower){
     // Keep the party at native size. The native back control covers a corner of
     // the scene; it has its own control in the footer, so leave it out here.
-    constexpr Rect scene{100,4,150,96};
+    constexpr Rect scene=roster_scene;
     for(int j=0;j<scene.h;j++)for(int i=0;i<scene.w;i++)
         {
             const int sx=scene.x+i,sy=scene.y+j;
             // Behind the B pill is a regular, 64-pixel-wide repeat of the floor.
-            c[(53+j)*width+15+i]=px(lower,sx>=222 && sy<20?sx-192:sx,sy);
+            c[(roster_scene_y+j)*width+roster_scene_x+i]=px(lower,sx>=222 && sy<20?sx-192:sx,sy);
         }
 }
 inline void roster_page(Canvas& c,Layout& h,const DrawData& d,const Tracker& t,
                         const uint32_t* lower,const uint32_t* upper){
-    metadata(c,d,t);
-    panel(c,13,48,154,108);
-    roster_picture(c,lower);h.map({100,4,150,96},15,53);
-    word(c,d,15,157,"HP "+health(t.unit.hp,t.unit.max_hp));
-    word(c,d,88,158,"MP "+health(t.unit.mp,t.unit.max_mp));
-    // Include the game's entire MVP mark and its subdued/bright ink.
-    viewer_shop_cards::ink(upper,c,{98,176,26,8},139,162,[&](uint32_t v){return v!=px(upper,94,175);});
-    const bool four_slots=t.ability_line[2][0] || t.ability_line[3][0];
-    stats(c,d,t,175,50,four_slots?11:15,258,false,upper);
-    word(c,d,261,47,"EQUIPMENT");rule(c,261,62,106);
+    metadata(c,d,t,roster_top+6);
+    panel(c,12,34,162,135);
+    roster_picture(c,lower);
+    // The replaced native Back pill is floor here. Only the footer can go Back.
+    h.map({roster_scene.x,0,222-roster_scene.x,20},roster_scene_x,roster_scene_y);
+    h.map({roster_scene.x,20,roster_scene.w,roster_scene.h-20},roster_scene_x,roster_scene_y+20);
+    word(c,d,15,173,"HP "+health(t.unit.hp,t.unit.max_hp));
+    word(c,d,88,173,"MP "+health(t.unit.mp,t.unit.max_mp));
+    viewer_shop_cards::ink(upper,c,{98,176,26,8},139,178,[&](uint32_t v){return v!=px(upper,94,175);});
+    stats(c,d,t,176,34,13,253,false,upper);
+    word(c,d,263,34,"EQUIPMENT");rule(c,263,49,104);
     for(int i=0;i<5;i++){
-        const int sy=15+16*i,y=64+13*i;
+        const int sy=15+16*i,y=51+16*i;
         bool occupied=false;
         for(int j=0;j<15 && !occupied;++j)for(int k=155;k<245 && !occupied;++k)occupied=px(upper,k,sy+j)==0xcbe3db;
         if(!occupied)continue; // X may have cleared preview equipment before the user purchases it.
@@ -386,14 +391,16 @@ inline void roster_page(Canvas& c,Layout& h,const DrawData& d,const Tracker& t,
         }
 
     }
-    const int ability_x=four_slots?174:272;
-    word(c,d,ability_x,129,"ABILITIES");rule(c,ability_x,144,368-ability_x);
+    constexpr int ability_x=175;
+    word(c,d,ability_x,141,"ABILITIES");rule(c,ability_x,156,368-ability_x);
     const viewer_shop::PageSprite tags[]={viewer_shop::sprite_tag_a,viewer_shop::sprite_tag_a,
                                           viewer_shop::sprite_tag_r,viewer_shop::sprite_tag_p};
     for(int i=0;i<4;i++){
         const std::string name=t.ability_line[i].data();
-        const int x=i<2?ability_x:(four_slots?272:350);
-        const int y=146+i%2*16;
+        // The widest action set uses 85 pixels after its icon. The right
+        // column still has room for the 72-pixel reaction name and its arrow.
+        const int x=i<2?ability_x:280;
+        const int y=159+i%2*16;
         page_sprite(c,d.assets->page_art,tags[i],x,y);word(c,d,x+17,y-1,name);
     }
 
@@ -585,7 +592,7 @@ struct State{
     Canvas canvas;
     Layout hits;
     void reset(){
-        visible=false;page=Page::none;canvas.clear();previous.clear();last_dialog.clear();base.clear();paper_known=false;
+        visible=false;page=Page::none;canvas.clear();previous.clear();last_dialog.clear();base.clear();roster_base.clear();paper_known=false;
         hits.pieces.clear();money={};reader.reset();buttons.clear();lr={};back_art={};has_unit=false;
         original_unit=0;original_slot=-1;
     }
@@ -625,9 +632,15 @@ struct State{
         const bool compare=ram?guest_step==1:true;
         const DrawData draw{&a};
         if(base.empty() || (parchment && !paper_known)){
-            viewer_clan::system_paper(parchment,base);viewer_clan::shell(base);paper_known=parchment!=nullptr;
+            viewer_clan::system_paper(parchment,base);
+            roster_base=base;viewer_clan::shell(roster_base,roster_top,roster_bottom);
+            viewer_clan::shell(base);paper_known=parchment!=nullptr;
         }
-        if(!visible){visible=true;shell();word(canvas,draw,19,23,"Fitting Room",false);page=Page::opening;previous=canvas;}
+        if(!visible){
+            visible=true;canvas=choose_unit?roster_base:base;
+            word(canvas,draw,19,choose_unit?roster_top+6:23,"Fitting Room",false);
+            page=Page::opening;previous=canvas;
+        }
         hits.pieces.clear();buttons.clear();
         money.observe(lower);capture_buttons(lower);
         const int total=total_top(lower);
@@ -716,12 +729,12 @@ struct State{
             const uint32_t* unit_info=roster_pixels(upper,light.upper,roster_upper);
             original_unit=0;original_slot=-1;
             if(fading){money.observe(scene);capture_buttons(scene);}
-            shell();roster_page(canvas,hits,draw,t,scene,unit_info);
-            back_button(draw);page=Page::roster;
+            canvas=roster_base;roster_page(canvas,hits,draw,t,scene,unit_info);
+            back_button(draw,roster_footer);page=Page::roster;
             if(fading){
-                money.paint(canvas,draw);previous=canvas;
+                money.paint(canvas,draw,page==Page::roster?roster_footer:184);previous=canvas;
                 for(int y=0;y<height;++y)for(int x=0;x<width;++x){
-                    const int n=(x>=174 && y>=45 && y<178)?light.upper:light.lower;
+                    const int n=(x>=174 && y>=34 && y<192)?light.upper:light.lower;
                     if(n<16)canvas[y*width+x]=native_fade(canvas[y*width+x],n);
                 }
                 // The actual scene is already at precisely the intended brightness.
@@ -729,12 +742,12 @@ struct State{
                 hits.pieces.clear();buttons.clear();return;
             }
         }else{hold(upper,lower);return;}
-        money.paint(canvas,draw);previous=canvas;
+        money.paint(canvas,draw,page==Page::roster?roster_footer:184);previous=canvas;
     }
 private:
     struct Button{Rect area;uint32_t key;};
     std::vector<Button> buttons;
-    Money money;viewer_item_description::Reader reader;Canvas previous,last_dialog,base,roster_lower,roster_upper;bool paper_known=false;
+    Money money;viewer_item_description::Reader reader;Canvas previous,last_dialog,base,roster_base,roster_lower,roster_upper;bool paper_known=false;
     Tracker last_unit;bool has_unit=false;
     uint32_t original_unit=0;int original_slot=-1;
     void shell(){canvas=base;}
@@ -790,18 +803,18 @@ private:
         buttons.push_back({{left,184,w/2,16},DEV_BUTTON_L});
         buttons.push_back({{left+w/2,184,w-w/2,16},DEV_BUTTON_R});
     }
-    void back_button(const DrawData& draw){
-        viewer_shop_cards::button_body(canvas,328,184,40);
+    void back_button(const DrawData& draw,int y=184){
+        viewer_shop_cards::button_body(canvas,328,y,40);
         if(std::any_of(back_art.begin(),back_art.end(),[](auto u){return u!=0;})){
             for(int j=0;j<13;++j)for(int i=0;i<25;++i)if(back_art[j*25+i])
-                canvas[(185+j)*width+334+i]=back_art[j*25+i]&0xffffffu;
+                canvas[(y+1+j)*width+334+i]=back_art[j*25+i]&0xffffffu;
         }else{
-            viewer_clan::rounded(canvas,334,186,12,12,5,0x241914);
-            viewer_clan::rounded(canvas,335,187,10,10,4,0xffffef);
-            viewer_clan::label(canvas,draw,337,184,"B",0xffffef,0x998d68,0x201810);
-            viewer_clan::label(canvas,draw,348,184,"Back",0xe7a634,0xcd8e3c,0x392419);
+            viewer_clan::rounded(canvas,334,y+2,12,12,5,0x241914);
+            viewer_clan::rounded(canvas,335,y+3,10,10,4,0xffffef);
+            viewer_clan::label(canvas,draw,337,y,"B",0xffffef,0x998d68,0x201810);
+            viewer_clan::label(canvas,draw,348,y,"Back",0xe7a634,0xcd8e3c,0x392419);
         }
-        buttons.push_back({{328,184,40,16},DEV_BUTTON_B});
+        buttons.push_back({{328,y,40,16},DEV_BUTTON_B});
     }
 };
 } // namespace viewer_fitting_cards

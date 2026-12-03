@@ -96,7 +96,7 @@ inline int label(std::vector<uint32_t>& c,const DrawData& data,int x,int y,const
     for(int level=1;level<=3;++level){
         end=x;
         for(unsigned char ch:text){
-            const int idx=f.index(ch);
+            const int idx=f.index(viewer_law::codepoint(ch));
             for(int dy=0;dy<16 && y+dy<height;++dy)for(int dx=0;dx<16 && end+dx<width;++dx)
                 if(y+dy>=0 && end+dx>=0 && f.level(idx,dx,dy)==level)c[(y+dy)*width+end+dx]=colors[level];
             end+=f.advance(idx);
@@ -104,13 +104,14 @@ inline int label(std::vector<uint32_t>& c,const DrawData& data,int x,int y,const
     }
     return end;
 }
-inline void shell(std::vector<uint32_t>& c){
-    rounded(c,7,19,370,185,7,0x795637);
-    card(c,7,17,370,185);
-    rounded(c,11,21,362,24,5,0x813e2c);
-    band(c,16,43,352,1,0xb77b48);
-    band(c,17,181,350,1,0xc39f66);
-    band(c,17,182,350,1,0xf2dca1);
+inline void shell(std::vector<uint32_t>& c,int top=17,int bottom=202){
+    const int h=bottom-top;
+    rounded(c,7,top+2,370,h,7,0x795637);
+    card(c,7,top,370,h);
+    rounded(c,11,top+4,362,24,5,0x813e2c);
+    band(c,16,top+26,352,1,0xb77b48);
+    band(c,17,bottom-21,350,1,0xc39f66);
+    band(c,17,bottom-20,350,1,0xf2dca1);
 }
 inline bool calendar_outline(uint32_t rgb,bool countdown){
     return rgb==0x381818 || (countdown && rgb==0x106141);

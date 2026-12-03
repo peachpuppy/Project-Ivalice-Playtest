@@ -204,6 +204,9 @@ inline uint32_t charset_cp(const Ram& r,uint32_t charset,uint8_t b){
     }
     return '?';
 }
+inline char panel_character(const Ram& r,uint32_t charset,uint8_t b){
+    return from_codepoint(charset_cp(r,charset,b));
+}
 // Game text bytes -> panel characters. CB nn = inline icon (1x = element x),
 // C0 = new line (a space here), other C1+ codes take one argument byte.
 inline void decode(const Ram& r,uint32_t charset,const uint8_t* s,size_t n,char* out,int cap){
@@ -217,7 +220,7 @@ inline void decode(const Ram& r,uint32_t charset,const uint8_t* s,size_t n,char*
             else if(b==0xCB && arg>=0x11 && arg<=0x18)out[k++]=static_cast<char>(arg); // icon 0x11..0x18 = element 1..8
             continue;
         }
-        out[k++]=from_codepoint(charset_cp(r,charset,b));
+        out[k++]=panel_character(r,charset,b);
     }
     while(k>0 && out[k-1]==' ')--k;
     out[k]=0;

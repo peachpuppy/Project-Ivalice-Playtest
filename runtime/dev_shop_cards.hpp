@@ -25,7 +25,7 @@ inline void text(Canvas& c,const DrawData& d,int x,int y,const std::string& s,bo
 }
 inline int advance(const DrawData& d,const std::string& s){
     int w=0;
-    if(d.assets)for(unsigned char k:s)w+=d.assets->font.advance(d.assets->font.index(k));
+    if(d.assets)for(char k:s)w+=d.assets->font.advance(d.assets->font.index(viewer_law::codepoint(k)));
     return w;
 }
 template<class Accept>
@@ -370,7 +370,7 @@ struct State {
     }
     void reset(){
         visible=false;canvas.clear();hits.pieces.clear();visit={};room.clear();stock.clear();
-        background.clear();sheet.clear();opening=true;sliding=false;confirm_width=0;
+        background.clear();sheet.clear();stock_face.clear();opening=true;sliding=false;confirm_width=0;
     }
     void update(const uint32_t* upper,const uint32_t* lower,const uint32_t* wide,int stride,
                 const viewer_shop::Tracker& shop,const viewer_law::Assets& assets){
@@ -381,7 +381,7 @@ struct State {
         const bool list=viewer_shop::buy_list(lower);
         const bool changed=shop.visit.list!=visit.list || shop.visit.mode!=visit.mode;
         if(changed){
-            opening=true;sliding=false;sheet.clear();
+            opening=true;sliding=false;sheet.clear();stock_face.clear();
             background.assign(width*height,0x162334);
             if(!list && !viewer_shop::item_info(lower)){
                 const bool is_wide=wide && stride>=256;
@@ -394,12 +394,39 @@ struct State {
                     background[y*width+margin+x]=scene[(y*192/height)*sw+x*sw/scene_w];
             }
         }
+        const int blue=info_left(lower);
+        if(blue>0 && stock_face.empty() && !stock.empty())stock_face=sheet;
+        if(blue<0 && !stock_face.empty()){
+            sheet.swap(stock_face);
+            stock_face.clear();
+        }
         canvas.swap(sheet);
-        draw_card(upper,lower,shop,assets);
+        draw_card(upper,lower,shop,assets,blue);
         canvas.swap(sheet);
         const int list_top=list?24:moving_list_top(lower);
-        if(list || info_left(lower)>0){opening=false;sliding=false;}
-        else if(list_top>24){sliding=true;}
+        if(list || blue>0){opening=false;sliding=false;}
+        if(!opening && !list && !stock.empty() && shop.stock_info_open){
+            // This is a page change inside one merchant card. Keep the stock
+            // underneath while the native side panel enters or leaves. The
+            // game also keeps this control alive while neither page is drawn.
+            canvas=sheet;
+            constexpr int settled_left=113;
+            if(blue>settled_left && !stock_face.empty()){
+                // Slide both page interiors across the same stationary frame.
+                // Moving the source origin keeps letters intact at the join.
+                constexpr int left=8,inside=width-2*left;
+                const int incoming=(256-blue)*inside/(256-settled_left);
+                const int outgoing=inside-incoming;
+                for(int y=stock_top+4;y<height-4;++y){
+                    const int row=y*width+left;
+                    std::copy_n(stock_face.data()+row+incoming,outgoing,canvas.data()+row);
+                    std::copy_n(sheet.data()+row,incoming,canvas.data()+row+outgoing);
+                }
+            }
+            if(blue<0 || blue>settled_left){hits.pieces.clear();confirm_width=0;}
+            return;
+        }
+        if(list_top>24){sliding=true;}
         if(!opening && !sliding){canvas=sheet;return;}
         // Both the room and the merchant list remain lit while the separate
         // upper item screen changes. Follow the lower list's actual travel.
@@ -427,7 +454,7 @@ struct State {
     }
 private:
     void draw_card(const uint32_t* upper,const uint32_t* lower,
-                   const viewer_shop::Tracker& shop,const viewer_law::Assets& assets){
+                   const viewer_shop::Tracker& shop,const viewer_law::Assets& assets,int blue){
         const bool list=viewer_shop::buy_list(lower);
         const DrawData draw{&assets};
         const char* verb=shop.visit.mode==viewer_shop::Mode::sell?"Sell":"Buy";
@@ -440,7 +467,6 @@ private:
         }
         // A held page never enables touch controls from the preceding layout.
         hits.pieces.clear();confirm_width=0;
-        const int blue=info_left(lower);
         if(blue>0){
             if(!shop.detail_ready || !viewer_shop::item_top(upper))return;
             canvas=room;card(canvas,3,stock_top,378,214-stock_top);
@@ -548,7 +574,7 @@ private:
     }
     viewer_shop::Visit visit{};
     int confirm_width=0;
-    Canvas room,stock,background,sheet;
+    Canvas room,stock,background,sheet,stock_face;
     bool opening=true,sliding=false;
 };
 } // namespace viewer_shop_cards

@@ -538,7 +538,7 @@ struct Tracker {
             for(int j=0;j<2;++j){
                 char* a=ability_line[static_cast<size_t>(j)].data();char* b=ability_line[static_cast<size_t>(j+2)].data();a[0]=b[0]=0;
                 if(sets[j])viewer_shop::decode(r,text.charset,set_names,sets[j],a,viewer_shop::name_cap);
-                if(abilities[j])viewer_shop::decode(r,text.charset,text.ability_names,abilities[j],b,viewer_shop::name_cap);
+                if(abilities[j])viewer_shop::decode<viewer_law::panel_character>(r,text.charset,text.ability_names,abilities[j],b,viewer_shop::name_cap);
             }
         }
         ++version;

@@ -6,7 +6,34 @@ static void check(bool value,int line) {
     if(!value){std::fprintf(stderr,"Fitting cards check failed at line %d\n",line);std::exit(1);}
 }
 #define CHECK(value) check((value),__LINE__)
+
+static void check_ability_arrows(){
+    using namespace viewer_shop;
+    std::vector<uint8_t> bytes(ram_size);
+    constexpr auto charset=ram_base+64, group=ram_base+512;
+    constexpr char symbols[]="\xe2\x86\x91\xe2\x86\x93";
+    std::memcpy(bytes.data()+64,charset_head,charset_head_len);
+    std::memcpy(bytes.data()+64+charset_head_len,symbols,sizeof(symbols));
+    // One name with two characters and a terminator in an authored message group.
+    const uint8_t message[]={1,0,3,0,0,0,12,0,0,0,0,0,charset_head_len+1,charset_head_len+2,0};
+    std::memcpy(bytes.data()+512,message,sizeof(message));
+    char name[8]{};
+    decode<viewer_law::panel_character>(Ram{bytes.data()},charset,group,0,name,sizeof(name));
+    CHECK(name[0]==viewer_law::ch_up && name[1]==viewer_law::ch_down && !name[2]);
+    viewer_law::Assets assets;
+    assets.font.chars={0x2191,0x2193};
+    assets.font.width={5,7};
+    // Two one-row glyphs: one ink pixel at x=0 for up and at x=1 for down.
+    assets.font.image={2,0,10,0,0,0,18,0,0,0,8,0,0,0,3,0,0,0,8,0,0,0,12,0,0,0};
+    viewer_clan::DrawData draw{&assets};
+    viewer_fitting_cards::Canvas pixels(viewer_clan::width*viewer_clan::height);
+    CHECK(viewer_shop_cards::advance(draw,name)==12);
+    const int end=viewer_clan::label(pixels,draw,2,0,name,1,2,3);
+    CHECK(end==14 && pixels[2]==3 && pixels[8]==3);
+}
+
 int main(){
+    check_ability_arrows();
     using namespace viewer_fitting_cards;
     Canvas up(256*192),lo(256*192,0xb8be83);
     Tracker unit;
@@ -109,7 +136,19 @@ int main(){
     CHECK(roster_ready(up.data(),lo.data()) && roster_banner(lo.data()));
     step();CHECK(state.page==Page::jobs && state.hits.pieces.empty());
     for(int x=107;x<145;++x)set(x,22,0xab9572);
-    step();CHECK(state.page==Page::roster && state.key_at(340,190)==DEV_BUTTON_B);
+    step();CHECK(state.page==Page::roster && state.key_at(340,201)==DEV_BUTTON_B);
+    CHECK(state.key_at(340,190)==0);
+    // The enlarged party view maps its first and last visible pixels back to
+    // the original scene. The patched-out native Back control has no hit box.
+    CHECK(touch(roster_scene_x,roster_scene_y).x==roster_scene.x);
+    const auto corner=touch(roster_scene_x+roster_scene.w-1,roster_scene_y+roster_scene.h-1);
+    CHECK(corner.x==roster_scene.x+roster_scene.w-1 && corner.y==192+roster_scene.h-1);
+    CHECK(touch(roster_scene_x+230-roster_scene.x,roster_scene_y+8).x<0);
+    const Canvas empty_slots=state.canvas;
+    std::snprintf(unit.ability_line[2].data(),unit.ability_line[2].size(),"Reaction");
+    std::snprintf(unit.ability_line[3].data(),unit.ability_line[3].size(),"Passive");
+    step();
+    CHECK(std::equal(state.canvas.begin(),state.canvas.begin()+159*width,empty_slots.begin()));
     std::vector<uint8_t> ram(viewer_shop::ram_size);
     auto put=[&](uint32_t address,uint32_t value){std::memcpy(ram.data()+address-viewer_shop::ram_base,&value,4);};
     put(viewer_fitting_room::fitting_room_flag_addr,1);put(viewer_fitting_room::fitting_room_step_addr,1);

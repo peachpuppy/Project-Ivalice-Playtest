@@ -22,7 +22,8 @@ The rest of this page builds from the repository instead (for developers).
 - **Your own FFTA2 cartridge (North American release)**, copied to a `.nds` file with your own
   hardware (for example a 3DS or DSi with homebrew dump tools). Please do not ask for, or post,
   ROM files in issues.
-- **Windows 10 or 11, 64-bit** (main test platform), or Linux x86-64 / SteamOS (see below).
+- **Windows 10 or 11, 64-bit.** Linux / SteamOS (including Steam Deck) is **not supported yet**;
+  the release ZIP and Setup are Windows only (see below).
 - A reasonably modern CPU (4+ cores recommended) and about 6 GB of free disk space.
 - [Git](https://git-scm.com/downloads), [Python 3.8 or newer](https://www.python.org/downloads/),
   [CMake 3.20 or newer](https://cmake.org/download/) and
@@ -35,7 +36,7 @@ The rest of this page builds from the repository instead (for developers).
 |---|---|
 | **Standard** | The original two 4:3 screens side by side, unchanged. The most polished way to play. |
 | Widescreen (work in progress) | One 16:9 screen with layouts redrawn for it: battles, towns, shops, menus. Some screens still rough. |
-| SteamOS / Linux | Experimental: the same game built for Linux by hand. Not tested for this release. |
+| SteamOS / Linux | Not supported yet. A developer build runs on one handheld, but there is no Linux package or Setup. Planned. |
 
 All three use the same save format, so you can switch between them.
 

@@ -311,6 +311,7 @@ struct Tracker {
     std::array<Item,equipment_slots> equipment{};   // the unit's equipped items, named
     Item shown;                           // the item the game shows (slot or list)
     bool set_abilities=false;             // Unit Info > Set Abilities: the game's ability page is up (shows_game_page)
+    viewer_jobs::UnitMenuState menu_state; // Focused native list and selected row for the validated unit.
     viewer_jobs::JobChange job_change;    // Change Jobs: the highlighted job's change column (Step::change_job only)
     int was_id=0;                         // the slot's item chosen before trying (0 = empty slot)
     char name[viewer_shop::name_cap]{},job_name[viewer_shop::name_cap]{};
@@ -362,7 +363,7 @@ struct Tracker {
     bool page_attack=false;
     uint64_t page_hash=0;unsigned page_stable=0,pending=0;bool was_shown=false;
     static constexpr unsigned page_stable_frames=4,pending_frames=30;
-    void leave(){if(tracking || active){tracking=active=false;was_shown=false;pending=0;unit=Unit{};was_id=0;key=0;drawn_attack=drawn_evasion=-1;page_attack=false;job_hold=0;set_abilities=false;++version;}}
+    void leave(){menu_state={};if(tracking || active){tracking=active=false;was_shown=false;pending=0;unit=Unit{};was_id=0;key=0;drawn_attack=drawn_evasion=-1;page_attack=false;job_hold=0;set_abilities=false;++version;}}
     bool complete() const{return unit.roster?(evasion_known || drawn_evasion>=0):(drawn_attack>=0 && drawn_evasion>=0);}
     // A roster unit's Attack from the game's page (see page_attack).
     bool attack_from_page() const{return !unit.roster || page_attack;}
@@ -419,6 +420,9 @@ struct Tracker {
         const bool page=upper && level>=256 && info_top(upper);
         if(page && page_shows(upper,after,next)){job_hold=0;return false;}         // the game's page is the new unit
         const bool old=page && page_shows(upper,unit,equipment);                    // still the unit as it was
+        // After the game restores list focus, an old comparison must not keep
+        // the previous job on screen if its numbers are no longer visible.
+        if(menu_state.page==viewer_jobs::UnitMenuPage::jobs && !old){job_hold=0;return false;}
         if(!old && job_hold==0){return false;}                                       // nothing readable: the record
         if(++job_hold>job_hold_frames){job_hold=0;return false;}
         return true;
@@ -435,6 +439,9 @@ struct Tracker {
         const uint32_t p=r.u32(unit_ptr_addr);
         const uint32_t s=r.u32(fitting_room_step_addr);
         const Unit u=read_unit(r,p);
+        const bool menu=r.u32(fitting_room_flag_addr)==0;
+        const bool same_ability_page=active && u.record==unit.record && menu_state.shows_abilities();
+        menu_state=u.ok && u.roster && menu?viewer_jobs::read_unit_menu(r,s,same_ability_page):viewer_jobs::UnitMenuState{};
         // In the fitting room: its unit is set and the screens show its info
         // page (at any brightness while fading), the black between the shop
         // room and it (both screens dark), or a short redraw between steps.
@@ -443,7 +450,7 @@ struct Tracker {
         // with. v0.4 (lead, 2026-12-01: no snapping): when the drawn page is already up for this unit, the
         // layout stays and the game's own page is shown in the panel's place (shows_game_page); otherwise
         // the viewer's info-page layout shows it, as before.
-        if(level>0 && abilities_top(upper)){
+        if((menu_state.shows_abilities() && active && upper) || (level>0 && abilities_top(upper))){
             if(!(active && u.ok && u.record==unit.record && s<=2)){leave();return;}
             if(!set_abilities){set_abilities=true;++version;}
             tracking=true;since_info=0;fade=level;
@@ -458,7 +465,6 @@ struct Tracker {
         if(!here){leave();return;}
         tracking=true;
         if(level>0)fade=level;else if(black)fade=0;
-        const bool menu=r.u32(fitting_room_flag_addr)==0; // 1 = fitting room; anything else keeps its panel
         if(menu!=unit_menu){unit_menu=menu;++version;}
         step=jobs?Step::change_job:s==0?Step::choose_unit:s==2?Step::choose_slot:Step::try_item;
         job_change=jobs?viewer_jobs::read_job_change(r):viewer_jobs::JobChange{};
@@ -1183,7 +1189,12 @@ struct BattlePageSlide {
     unsigned slide=0;   // 0 = out of sight .. frames = fully in
     bool good=false;    // a full-brightness picture of this opening exists
     bool redraw=false;  // this frame: copy the game's page into the panel
-    void step(bool page,int fade,unsigned frames){
+    bool replaces_native_side=false;
+    void step(bool page,int fade,unsigned frames,bool holding_native_info=false){
+        // After Back, the original info page can still be held by the HUD while
+        // the unit menu has already closed. Keep its automatic inset suppressed
+        // through that handoff. A newly recognized native page can open normally.
+        replaces_native_side=page || (replaces_native_side && holding_native_info);
         redraw=page && fade>=256;
         if(redraw)good=true;
         const bool in=redraw && good;

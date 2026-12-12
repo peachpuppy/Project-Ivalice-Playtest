@@ -219,12 +219,14 @@ inline Page step(State& s,Page settled,const uint32_t* upper,const uint32_t* low
             return Page::cover;
         }
     }
+    // While the Save/Load page is still on the lower screen, a box that is opening, closing or
+    // sliding (e.g. "Saving data..." sliding across the centre crop) is not a settled slot state.
+    // Keep the last slot picture for those few frames instead of showing the native page
+    // (owner's Legion flash, Dec 8: 3 frames on opening, 2 on closing). Any box shape counts,
+    // including one already off the lower screen, and the hold ends after 10 frames.
     if(s.last==Page::slots && s.age<=10 && !s.previous.empty() &&
        viewer_system_slots::page_type(lower)!=viewer_system_slots::Page::none){
-        const auto box=viewer_system_slots::dialog_bounds(lower);
-        if(box.w>0 && box.x>=55 && box.x+box.w<=200 && box.y>=63 && box.y+box.h<=121){
-            canvas=s.previous;return Page::cover;
-        }
+        canvas=s.previous;return Page::cover;
     }
     if(s.slot_return_age<=140 || (s.last==Page::menu && s.age<=32)){
         const int level=quick_fade(lower);

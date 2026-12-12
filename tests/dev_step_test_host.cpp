@@ -13,7 +13,7 @@ static uint64_t frame,excluded;
 extern "C" void dev_fail(const char* reason){std::fprintf(stderr,"AUTHORED_STEP_STOP %s\n",reason);std::exit(86);}
 extern "C" uint64_t dev_video_frames(){return frame;}
 extern "C" void dev_video_exclude_host_pause(uint64_t duration){excluded+=duration;}
-extern "C" void dev_video_capture_presented(const char* directory){
+extern "C" void dev_video_capture_step_pair(const char* directory){
     namespace fs=std::filesystem;const fs::path output(directory);
     if(!fs::create_directory(output))dev_fail("authored capture must be fresh");
     for(unsigned screen=0;screen<2;++screen){

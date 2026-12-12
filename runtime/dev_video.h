@@ -31,11 +31,21 @@ int dev_video_wide_effect_visible(void);
 /* Presentation-only: the screen as the 2D engine's adaptive compositor widens
  * it (IVALICE_DEV_WIDE); width 256 (the native framebuffer) otherwise. */
 const uint32_t* dev_video_presented_wide(unsigned screen,unsigned* width);
+/* Presentation-only internal render scale (IVALICE_DEV_RENDER_SCALE=2..4, default 1 = off): the
+ * presented lower screen at that many times the DS resolution. Pixels that show the 3D layer
+ * unchanged come from the sharper 3D render; all others (2D layers, blends) are enlarged with
+ * nearest neighbour. The returned buffer is borrowed until the next scaled presentation.
+ * Capture masks and per-pixel diagnostics are generated only by the capture path.
+ * With the setting at 1 it returns NULL and nothing is drawn. */
+const uint32_t* dev_video_presented_scaled(const uint32_t* native,unsigned native_width,
+                                          unsigned* width,unsigned* height);
+unsigned dev_video_render_scale(void);
 int dev_video_address(unsigned,uint32_t);
 void dev_video_write(unsigned,uint32_t,uint32_t,unsigned);
 uint32_t dev_video_read(unsigned,uint32_t,unsigned);
 void dev_video_capture(const char*);
 void dev_video_capture_presented(const char*);
+void dev_video_capture_step_pair(const char*);
 void dev_video_capture_checkpoint_if_requested(void);
 #ifdef __cplusplus
 }

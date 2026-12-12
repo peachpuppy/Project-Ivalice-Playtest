@@ -1,6 +1,7 @@
 // Included inside viewer_clan. All cartridge text comes from the player's local catalogue.
 struct QuestCatalog {
-    struct Entry { bool primer; uint64_t key; std::string title,body; };
+    enum class End { unknown,complete,incomplete };
+    struct Entry { bool primer; uint64_t key; std::string title,body; End end=End::unknown; };
     std::vector<Entry> entries;
     bool load(const char* path){
         entries.clear();
@@ -18,18 +19,20 @@ struct QuestCatalog {
         std::vector<unsigned char> bytes(static_cast<size_t>(n));
         const bool read=std::fread(bytes.data(),1,bytes.size(),f)==bytes.size();
         std::fclose(f);
-        if(!read || std::memcmp(bytes.data(),"IVQC\x01\0",6)!=0)return false;
+        if(!read || std::memcmp(bytes.data(),"IVQC",4)!=0 || bytes[5] || (bytes[4]!=1 && bytes[4]!=2))return false;
+        const bool completeness=bytes[4]==2;
         const auto word=[&](size_t i){return unsigned(bytes[i])+(unsigned(bytes[i+1])<<8);};
         std::vector<Entry> parsed;
         size_t pos=8;
         for(unsigned i=0;i<word(6);++i){
-            if(bytes.size()-pos<13 || bytes[pos]>1)return false;
+            if(bytes.size()-pos<13 || bytes[pos]>(completeness?3:1))return false;
             uint64_t key=0;
             for(unsigned b=0;b<8;++b)key|=uint64_t(bytes[pos+1+b])<<(8*b);
             const size_t title_size=word(pos+9),body_size=word(pos+11);
             if(!title_size || title_size+body_size>bytes.size()-pos-13)return false;
             const char* text=reinterpret_cast<const char*>(bytes.data()+pos+13);
-            parsed.push_back({bytes[pos]!=0,key,std::string(text,title_size),std::string(text+title_size,body_size)});
+            const End end=completeness?((bytes[pos]&2)?End::incomplete:End::complete):End::unknown;
+            parsed.push_back({(bytes[pos]&1)!=0,key,std::string(text,title_size),std::string(text+title_size,body_size),end});
             pos+=13+title_size+body_size;
         }
         if(pos!=bytes.size())return false;
@@ -39,7 +42,7 @@ struct QuestCatalog {
     const Entry* lookup(bool primer,uint64_t key) const{
         const Entry* result=nullptr;
         for(const auto& e:entries)if(e.key==key && e.primer==primer){
-            if(result && (e.title!=result->title || e.body!=result->body))return nullptr;
+            if(result && (e.title!=result->title || e.body!=result->body || e.end!=result->end))return nullptr;
             result=&e;
         }
         return result;

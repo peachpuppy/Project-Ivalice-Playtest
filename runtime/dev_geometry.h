@@ -25,6 +25,18 @@ const uint32_t* dev_geometry_attributes(int);
 void dev_geometry_set_width(unsigned width);
 unsigned dev_geometry_width(void);
 const uint32_t* dev_geometry_wide_line(int);
+/* Presentation-only internal render scale (runtime/dev_render_scale.hpp): the polygon list of
+ * the picture just composed, drawn again at `scale` (1..4) times the DS resolution by the same
+ * software rasterizer, in tiles. Call between the last scanline and the VBlank swap. Returns
+ * (width*scale) x (192*scale) pixels in the 3D colour format, or NULL when the frame is refused
+ * (*refused says why). The guest never reads it. */
+const uint32_t* dev_geometry_scaled_frame(unsigned scale,unsigned* width,unsigned* height,unsigned* refused);
+/* Self-test: draws the same frame through the tile path at scale 1 and counts the pixels that
+ * differ from the game's own 3D picture (0 = the tile path is exact). */
+unsigned long long dev_geometry_scaled_check(void);
+void dev_geometry_scaled_report(void);
+/* Diagnostic: the 8-bit-texel sprite textures of the current polygon list, as text (dev_render_scale.hpp). */
+void dev_geometry_sprite_dump(const char* path);
 void dev_geometry_xpos(uint16_t);
 uint16_t dev_geometry_get_xpos(void);
 unsigned dev_geometry_polygons(void);

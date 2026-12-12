@@ -54,12 +54,12 @@ inline bool native_document(const uint32_t* lower){
     const auto at=[&](int x,int y){return lower[256*y+x]&0xffffffu;};
     // Quest detail has a full-height panel and its own orange PAGE control.
     // Territory has a map followed by the live CHAMP entry. Both have their
-    // own interactions and already had a standalone native layout in build 07.
+    // own interactions and already had a standalone native layout in build 07
+    // (v0.4.3: Territory is drawn in its own 16:9 layout, dev_window_clan_territory.hpp,
+    // and is recognised on its own in State::update).
     const bool detail=at(100,12)==0x4d1c1c && at(4,33)==0x1c1004 && at(4,110)==0x1c1004 &&
         at(4,129)==0x1c1004 && at(4,174)==0xff8e0c && at(2,188)==0x6d3c14;
-    const bool territory=at(3,31)==0x753c2c && at(4,110)==0x753c2c &&
-        at(4,129)==0xa6553c && at(3,160)==0xa6553c && at(252,190)==0xa6553c;
-    return detail || territory;
+    return detail || territory_page(lower);
 }
 
 inline bool black_lower(const uint32_t* lower){
@@ -84,22 +84,33 @@ struct State {
         unknown_frames=0;
         awaiting_entry=false;
         last_light=-1;
+        territory_shown=false;
+        after_territory=false;
+        left_territory=false;
     }
 
     void update(const uint32_t* upper,const uint32_t* lower,const uint32_t*,int,
                 bool clan_open,const uint32_t* parchment,const DrawData& data){
         if(!upper || !lower){reset();return;}
         const bool clan_upper=viewer_hud::clan_upper(upper);
+        // The window hands the Clan Menu's parchment to the System menu when the lower screen fades
+        // out, so Territory (reached through black) keeps its own copy of that sheet.
+        if(parchment && sheet.empty())sheet.assign(parchment,parchment+256*192);
+        const uint32_t* territory_paper=parchment?parchment:sheet.empty()?nullptr:sheet.data();
         // A restored state can start directly on a finished subpage without
         // traversing Home or its preceding fade.
         Page next=(clan_open || clan_upper)?page(upper,lower):Page::other;
         if(next==Page::home && !home_ready(upper,lower))next=Page::other;
-        const bool document=(clan_open || (visible && clan_upper && !crossed_black)) &&
-                            next==Page::other && native_document(lower);
+        // v0.4.3 (audit #28): Territory has its own 16:9 layout. The game reaches it through a
+        // fade to black, which ends the Clan Menu's ownership of quest pages (d7d464c), so the
+        // page and the Clan upper screen alone identify it.
+        const bool territory=clan_upper && territory_page(lower);
+        const bool document=territory || ((clan_open || (visible && clan_upper && !crossed_black)) &&
+                            next==Page::other && native_document(lower));
         if(next!=Page::other || document){
             // Report composes from the live board each frame. Its native Help
             // bubble moves with the board and must never be held behind it.
-            compose(upper,lower,canvas,parchment,data,&hits);
+            compose(upper,lower,canvas,territory?territory_paper:parchment,data,&hits);
             visible=true;
             crossed_black=false;
             has_complete_page=true;
@@ -107,6 +118,27 @@ struct State {
             awaiting_entry=false;
             frozen.clear();
             last_light=-1;
+            territory_shown=territory;
+            after_territory=false;
+            left_territory=false;
+            return;
+        }
+        // Fading out: the finished layout. Fading in: only after the screen went black from a Clan page
+        // other than Territory (the way back from Territory leads to the Clan Menu's parchment).
+        const bool may_fade=(territory_shown && has_complete_page && !crossed_black) || (crossed_black && !left_territory);
+        if(const int fade=clan_upper && may_fade?territory_light(lower):-1;fade>=0){
+            // Territory fading. Out: dim the finished layout. In: lay out the page rebuilt at
+            // full brightness, then dim it, so the game's original window never shows.
+            visible=true;
+            if(!territory_shown || !has_complete_page || crossed_black){
+                territory_restore(lower,fade,restored);
+                compose(upper,restored.data(),canvas,territory_paper,data,&hits);
+                has_complete_page=false;
+                territory_shown=true;
+                frozen.clear();
+                last_light=-1;
+            }
+            hold(fade);
             return;
         }
         const int light=parchment_light(lower);
@@ -140,6 +172,17 @@ struct State {
             const bool black=black_lower(lower);
             if(crossed_black && !black && light<0){reset();return;}
             crossed_black=crossed_black || black;
+            if(black && territory_shown){
+                // Back from Territory: the Clan Menu's parchment fades in next, like entering Clan.
+                territory_shown=false;
+                after_territory=true;
+                left_territory=true;
+                has_complete_page=false;
+            }
+            if(after_territory && !black && light>=0){
+                after_territory=false;
+                entry(upper,lower,parchment,data,clan_upper,light);
+            }
             hold(light<0?0:light);
         }else if(light>=0){
             visible=true;
@@ -158,7 +201,12 @@ private:
     bool awaiting_entry=false;
     unsigned unknown_frames=0;
     int last_light=-1;
+    bool territory_shown=false;   // the canvas holds the Territory layout
+    bool after_territory=false;   // black after Territory: the next sheet is the Clan Menu's
+    bool left_territory=false;    // ... and no Territory fade-in until a real page is composed
     std::vector<uint32_t> frozen;
+    std::vector<uint32_t> restored;
+    std::vector<uint32_t> sheet;  // the Clan Menu's parchment, kept for Territory (never cleared)
     void entry(const uint32_t* upper,const uint32_t* lower,const uint32_t* parchment,
                const DrawData& data,bool stats_ready,int light){
         if(parchment || light>=250)paper(parchment?parchment:lower,upper,canvas);

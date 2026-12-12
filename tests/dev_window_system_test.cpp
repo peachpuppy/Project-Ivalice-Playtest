@@ -104,6 +104,19 @@ int main(){
     hits.map({10,10,40,14},25,100);
     CHECK(present(transition::Page::none)==transition::Page::cover);
     CHECK(canvas.front()==0x876543 && hits.pieces.empty());
+    // Owner's Legion flash (Dec 8): "Saving data..." slides wider than the old 55..200 window,
+    // and on closing the box can already be gone. Both keep the last slot picture, for at most
+    // 10 frames after the page was last recognised.
+    for(int y=82;y<=102;++y)for(int x=97;x<158;++x)set(x,y,0);
+    canvas.assign(width*height,0x111111);
+    CHECK(present(transition::Page::slots)==transition::Page::slots);
+    for(int y=66;y<=101;++y)for(int x=12;x<244;++x)set(x,y,0x963c2c);
+    canvas.assign(width*height,0x222222);
+    CHECK(present(transition::Page::none)==transition::Page::cover && canvas.front()==0x111111);
+    for(int y=66;y<=101;++y)for(int x=12;x<244;++x)set(x,y,0);
+    for(int i=2;i<=10;++i)CHECK(present(transition::Page::none)==transition::Page::cover);
+    CHECK(canvas.front()==0x111111);
+    CHECK(present(transition::Page::none)!=transition::Page::cover);
     set(5,10,0);
     CHECK(present(transition::Page::none)==transition::Page::none);
 }

@@ -41,6 +41,7 @@ def paragraphs(raw):
     # Unknown inline substitutions end the excerpt: never guess a character or a value.
     out = bytearray()
     i = 0
+    complete = True
     while i < len(raw):
         code = raw[i]
         i += 1
@@ -54,8 +55,11 @@ def paragraphs(raw):
             if blank:
                 i += 2
         else:
+            # parse_group strips the final NUL. C1 ends the message. The
+            # optional C9:00 immediately before it follows quest signatures.
+            complete = raw[i - 1:] in (b'\xc1', b'\xc9\x00\xc1')
             break
-    return bytes(out).strip(b'\x00\x01')
+    return bytes(out).strip(b'\x00\x01'), complete
 
 
 def build(rom):
@@ -87,11 +91,12 @@ def build(rom):
                 if not key or detail.empty:
                     continue
                 text = parse_group(detail.data[2:])['records']
-                body = paragraphs(text[0]['raw'] or b'') if text else b''
-                records.append(struct.pack('<BQHH', kind, key, len(title), len(body)) + title + body)
+                body, complete = paragraphs(text[0]['raw'] or b'') if text else (b'', True)
+                flags = kind | (0 if complete else 2)
+                records.append(struct.pack('<BQHH', flags, key, len(title), len(body)) + title + body)
                 if kind == 0:
                     max_quest_width = max(max_quest_width, width)
-        return b'IVQC' + struct.pack('<HH', 1, len(records)) + b''.join(records), max_quest_width
+        return b'IVQC' + struct.pack('<HH', 2, len(records)) + b''.join(records), max_quest_width
     finally:
         source.close()
 

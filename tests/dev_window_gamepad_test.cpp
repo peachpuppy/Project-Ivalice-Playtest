@@ -86,7 +86,8 @@ static void check_buttons(){
         {0x08,0x02,0,DEV_BUTTON_R},         // R1
         {0x08,0x10,0,DEV_BUTTON_SELECT},    // Create
         {0x08,0x20,0,DEV_BUTTON_START},     // Options
-        {0x08,0x04|0x08,0x07,0},            // L2, R2, PS, touchpad, mute: unmapped
+        {0x08,0x04,0x07,0},                 // L2, PS, touchpad, mute: unmapped
+        {0x08,0x08,0,VIEWER_HOST_FAST},     // R2: hold to fast-forward (host only)
         {0x08,0x40,0,VIEWER_HOST_LAW},      // L3: viewer law panel toggle (host only)
         {0x08,0x80,0,VIEWER_HOST_INFO},     // R3: viewer info toggle (host only)
         {0,0,0,DEV_BUTTON_UP},
@@ -105,6 +106,19 @@ static void check_buttons(){
             uint32_t stick=0;CHECK(map(report,stick)==row.ds);
         }
     }
+}
+
+static void check_fast_forward(){
+    uint32_t stick=0;
+    // Default: R2 / RT is the host-only fast-forward hold and never a DS button.
+    CHECK(PadMap{}.apply(PAD_R2)==VIEWER_HOST_FAST);
+    CHECK((PadMap{}.apply(PAD_R2)&DS_BUTTON_MASK)==0);
+    CHECK(xinput_to_ds(0,0,0,stick,PadMap{},0,200)==VIEWER_HOST_FAST);   // right trigger past XInput's threshold
+    CHECK(xinput_to_ds(0,0,0,stick,PadMap{},0,20)==0);                   // light touch: nothing
+    CHECK(xinput_to_ds(0,0,0,stick,PadMap{},200,0)==0);                  // L2 stays free
+    // A player who maps R2 to a DS button gets that button and no fast-forward.
+    PadMap mapped;mapped.pad[0]=PAD_CROSS|PAD_R2;
+    CHECK(mapped.apply(PAD_R2)==DEV_BUTTON_A);
 }
 
 static void check_stick(){
@@ -147,6 +161,7 @@ static void check_xinput(){
 }
 
 int main(){
+    check_fast_forward();
     check_crc();
     check_layouts();
     check_buttons();

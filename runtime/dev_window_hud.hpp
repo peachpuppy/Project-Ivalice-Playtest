@@ -35,6 +35,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdlib>
+#include <optional>
 #include "dev_window_layout.hpp"
 #include "dev_window_auction.hpp"
 
@@ -171,9 +172,26 @@ inline bool first_selected(const uint32_t* upper){
 
 // The game's hit/damage preview on the lower screen ("HIT" logo, dark band,
 // yellow arrow head), measured on campaign capture seg2-rumors-adelle-preview-eye.
-inline bool hit_preview(const uint32_t* lower){
-    return lower && close_to(at(lower,110,120),0xe7a645,16) && close_to(at(lower,116,120),0x343434,16) &&
-           close_to(at(lower,140,120),0x343434,16) && close_to(at(lower,164,120),0xd7ef45,16);
+// `stride` = row width and `x_off` = where DS x 0 of the preview's group sits in that row, so the
+// widened frame can be searched where the edge mover put the preview.
+inline bool hit_preview(const uint32_t* lower,int stride=screen_w,int x_off=0){
+    if(!lower || x_off<0 || x_off+164>=stride)return false;
+    auto px=[&](int x,int y){return lower[y*stride+x+x_off]&0xffffffu;};
+    return close_to(px(110,120),0xe7a645,16) && close_to(px(116,120),0x343434,16) &&
+           close_to(px(140,120),0x343434,16) && close_to(px(164,120),0xd7ef45,16);
+}
+// v0.4.3 (top-screen audit #37, stopgap until Attack P1/P2): in a 16:9 window the edge mover
+// moves the preview together with the attacker's nameplate card it overlaps (dev_ui_shift: a
+// group's shift is -extra, 0 or +extra(+1) once settled), so on the 256-wide lower screen it is
+// no longer at its DS place and the weakness chips never showed (RC03 frame 29180: HIT at wide
+// x 85 instead of 128). Where the preview is, as its shift in DS px, or no value when not shown.
+// `wide`/`wide_stride`: the widened lower screen (nullptr outside widescreen).
+inline std::optional<int> hit_preview_shift(const uint32_t* lower,const uint32_t* wide=nullptr,int wide_stride=screen_w){
+    if(hit_preview(lower))return 0;
+    if(!wide || wide_stride<=screen_w)return std::nullopt;
+    const int extra=(wide_stride-screen_w)/2;
+    for(const int dx:{0,-extra,extra,extra+1})if(hit_preview(wide,wide_stride,extra+dx))return dx;
+    return std::nullopt;
 }
 // The Weak / Half Damage / Immune / Absorb fields of the upper screen's box:
 // label start, rows, and where the icons go. A field is shown when its icon
@@ -323,6 +341,24 @@ inline bool snapshot(const uint32_t* upper,Queue& q,uint64_t key){
     return true;
 }
 
+// v0.4.3 (owner, playtest #11): the battle's phase word in game memory, a u32 at 0x0212EE24 beside
+// the law data viewer_law reads. Measured with memory snapshots on the spare laptop
+// (spare-laptop report v043-fixes-03, ranch and Klesta battles): deployment and its "Proceed?"
+// box 0x01020000, privilege menu 0x01060000, story dialogue 0x01000000, the "COMMENCE!" banner
+// 0x01080000, turns (ally or enemy, from the camera pan to the first unit on) low half non-zero.
+constexpr uint32_t battle_phase_addr=0x0212EE24u;
+struct BattlePhase {bool known=false,commence=false,turns=false,privilege=false;};
+inline BattlePhase battle_phase(uint32_t word){
+    BattlePhase p;
+    p.known=(word>>24)==0x01u;           // the constant top byte; anything else = not a battle we know
+    // v0.4.3 memory pages: the third byte is a state number, not a set of flags (story intro before the Klesta battle
+    // 0x09, pre-battle 0x05, measured on the Legion), so COMMENCE is the value 0x08 itself, not its bit.
+    p.commence=p.known && ((word>>16)&0xffu)==0x08u;
+    p.turns=p.known && (word&0xffffu)!=0;
+    p.privilege=p.known && (word&0x00ffffffu)==0x00060000u; // the "Select a clan privilege." menu
+    return p;
+}
+
 // Page detection with a short hold, so one odd frame (a fade step, a flash)
 // does not make things blink. Also: queue snapshot, side panel slide, and
 // the law panel shown briefly when a battle page appears.
@@ -338,8 +374,42 @@ struct Tracker {
     // v0.4.1 (owner): during deployment the card would cover the game's "Select units for the battle
     // party." line, so a battle that begins with deployment opens the card once deployment ends.
     bool law_waiting=false;
+    // True for the one update() in which a battle begins. The viewer then closes a Judge card the player left
+    // open (J / L3 / helm) in an earlier battle or outside battles, so every battle starts the same way.
+    bool battle_began=false;
+    // v0.4.3 (owner, playtest #11): set by the viewer from game memory before update() (battle_phase).
+    // When known, the card shows by itself during the game's "COMMENCE!" banner (after deployment and
+    // the pre-battle menus and dialogues) and slides away as soon as the turns begin (ally or enemy);
+    // after that only helm / J / L3 open it. Without game memory, the v0.4.1 rule below stays.
+    BattlePhase phase{};
+    // Set by the viewer when it reads game memory. Then only the phase word opens the card: during a story
+    // cutscene the word is not a battle phase yet (owner's Legion flash, Dec 8: at the Klesta camera cut the
+    // pixel rule below opened the card for ~14 frames until the word turned into dialogue and closed it).
+    bool phase_memory=false;
+    // v0.4.3 (owner: "since we're adjusting menu, it will be a recurring problem ... we must find a fix"): the page
+    // read from game memory (dev_window_page_memory.hpp), set by the viewer before update(). When `known`, it
+    // replaces every colour check below (classify, clan_menu, bazaar_page, auction_page, page_dim): fades and camera
+    // cuts no longer change the layout. Without game memory (known=false) the colour checks stay as before.
+    struct MemoryPage {bool known=false;Page page=Page::other;bool privilege_menu=false;};
+    MemoryPage memory{};
+    // A redesigned card (Fitting Room, Shop) was shown during the current page (card_frame).
+    bool page_card=false;
+    // v0.4.3 memory pages (spare check, Fitting Room exit): called by the viewer once per frame after its cards
+    // updated. When game memory says the page ended and the card that showed it has dropped, the page ends now
+    // instead of after the hold: otherwise the empty side slot's frame showed on the black screen for 9 frames.
+    // The hold still covers a one-frame gap while the card is shown, and pages without a card are unchanged.
+    void card_frame(bool card_shown){
+        if(page==Page::other){page_card=false;return;}
+        if(card_shown){page_card=true;return;}
+        if(page_card && memory.known && memory.page==Page::other && hold>0){end_page();slide=0;}
+    }
     void law_tick(bool turn_visible){
-        if(law_waiting && turn_visible && !deploy){law_auto=law_frames;law_waiting=false;}
+        if(phase.known){
+            if(law_waiting && phase.commence && !phase.turns){law_auto=law_commence_frames;law_waiting=false;}
+            else if(law_auto>0){if(!phase.commence || phase.turns)law_auto=0;else --law_auto;}
+            if(phase.turns)law_waiting=false; // the first turn is under way: nothing to show by itself
+        }else if(phase_memory){if(law_auto>0)--law_auto;} // not a battle phase (yet): keep waiting for COMMENCE
+        else if(law_waiting && turn_visible && !deploy){law_auto=law_frames;law_waiting=false;}
         else if(law_auto>0)--law_auto;
         if(!battle_open)law_waiting=false;
     }
@@ -349,6 +419,7 @@ struct Tracker {
     bool battle_open=false;unsigned since_battle=0;
     bool preview=false;   // the game's hit/damage preview is on the lower screen
     std::array<Rect,4> chips{}; // weakness fields with icons (source rects), w==0 if none
+    int preview_dx=0;     // v0.4.3: the preview's shift by the edge mover (DS px; 0 at its DS place)
     uint64_t version=0;   // increments when the queue snapshot changes
     Queue queue;
     bool clan_side=false; // widescreen: the Clan Menu (and the Bazaar) bring their upper page beside the play view
@@ -358,12 +429,20 @@ struct Tracker {
     // the main menu and maps show the same upper page, so the fade is what ends it).
     bool clan_open=false;
     int auction_rows=3; // v0.4.0: area rows on the Auction House page (viewer_auction::rows)
-    static constexpr unsigned hold_frames=12,slide_frames=6,law_frames=240,battle_gap_frames=300;
+    // law_commence_frames: only a safety limit (the banner lasts ~250 frames; the turns close the card).
+    static constexpr unsigned hold_frames=12,slide_frames=6,law_frames=240,law_commence_frames=900,battle_gap_frames=300;
     // `left`: the widened lower screen when the runtime moved HUD pieces (the
     // formation badge is then at its left edge), `left_stride` its width.
     void update(const uint32_t* upper,const uint32_t* lower=nullptr,const uint32_t* left=nullptr,int left_stride=screen_w){
-        Page seen=classify(upper);
-        if(seen==Page::other && clan_side){
+        battle_began=false;
+        Page seen=memory.known?memory.page:classify(upper);
+        if(memory.known){
+            // Pages the viewer does not lay out (clan_side off: the SDL viewer, the standard layout) stay "other".
+            if(!clan_side && (seen==Page::clan || seen==Page::bazaar || seen==Page::auction))seen=Page::other;
+            if(seen==Page::clan)clan_open=true;
+            // The Auction House column needs the number of area rows: read from the page while it is drawn in full.
+            if(seen==Page::auction && auction_page(upper))auction_rows=viewer_auction::rows(upper);
+        }else if(seen==Page::other && clan_side){
             if(clan_menu(upper,lower)){seen=Page::clan;clan_open=true;}
             else if(clan_open && clan_upper(upper) && !faded_out(lower))seen=Page::clan; // a Clan Menu sub-page
             else if(bazaar_page(upper))seen=Page::bazaar;
@@ -372,7 +451,7 @@ struct Tracker {
         }
         if(seen!=Page::clan)clan_open=false;
         if(seen!=Page::other){
-            if(seen==Page::battle && !battle_open)law_waiting=true; // a battle (or formation) begins: law_tick
+            if(seen==Page::battle && !battle_open){law_waiting=true;battle_began=true;} // a battle (or formation) begins: law_tick
             page=seen;hold=hold_frames;
             deploy=seen==Page::battle && (deploying(lower) || (left && deploying(left,left_stride)));
             if(seen==Page::battle){
@@ -383,11 +462,13 @@ struct Tracker {
                 inspect=inspecting(upper) || !first_selected(upper);
                 if(!deploy && !inspect && still>=1 && snapshot(upper,queue,key))++version;
             }else inspect=false;
-            preview=seen==Page::battle && hit_preview(lower) && weak_box(upper);
+            const std::optional<int> shift=seen==Page::battle?hit_preview_shift(lower,left,left_stride):std::nullopt;
+            preview=shift.has_value() && weak_box(upper);
+            preview_dx=preview?*shift:0;
             for(size_t i=0;i<chips.size();++i)chips[i]=preview?field_crop(upper,weak_fields[i]):Rect{};
         }
         else if(hold>0)--hold;
-        else {page=Page::other;deploy=false;inspect=false;preview=false;chips={};queue=Queue{};++version;}
+        else end_page();
         if(page==Page::battle){battle_open=true;since_battle=0;}
         else if(battle_open && ++since_battle>=battle_gap_frames)battle_open=false;
         law_tick(law_waiting && seen==Page::battle &&
@@ -395,7 +476,14 @@ struct Tracker {
         if(page==Page::info || page==Page::clan || page==Page::bazaar || page==Page::auction){if(slide<slide_frames)++slide;}
         else slide=0;
     }
+    void end_page(){page=Page::other;hold=0;page_card=false;deploy=false;inspect=false;preview=false;preview_dx=0;chips={};
+                    queue=Queue{};++version;}
 };
+
+// v0.4.3 diagnostics: how many weakness chips the tracker holds, and one number that changes
+// whenever the chips appear, move or go (the window logs DEV_WINDOW_CHIPS on each change).
+inline int chip_count(const Tracker& t){int n=0;for(const Rect& c:t.chips)n+=c.w>0;return n;}
+inline int chip_state(const Tracker& t){return t.preview?chip_count(t)*1000+500+t.preview_dx:0;}
 
 // ---- widescreen HUD (pass 4) ------------------------------------------------
 // The game draws its battle interface (height readout, Back, Commands,
@@ -440,6 +528,7 @@ struct Plan {
     Rect helm;                  // Judge helm plate (click toggles the law panel)
     Rect law;                   // objective/law panel (w==0 when closed)
     Rect law_home;              // where the Judge card sits when open (battle; the window slides it from the top)
+    Rect law_tab;               // v0.4.3 gap 6: the narrow objective/law tab beside the privilege list (h: from w)
     Rect cover;                 // a viewer panel laid over the battlefield (battle Unit Info): its clicks are the viewer's
     Rect wide;                  // widescreen battle frame (w==0 when not wide); base.main = its middle 256 DS px
     Rect anchor;                // what the queue, helm and law panel attach to (wide frame or main)
@@ -513,7 +602,25 @@ inline int ds_to_px(const Plan& p,int v){return static_cast<int>(static_cast<int
 // the Judge button. The height readout (top-left, rows 0..12) stays clear because the card starts
 // below the button's row; when the turn queue reaches under the card, the card moves down below
 // the queue (both stay visible). The card never makes the battlefield move.
-inline void place_law(Plan& p,bool shown){
+// v0.4.3 gap 6 (owner choice B, Dec 8): beside the game's "Select a clan privilege." list the full card
+// (222 DS px) does not fit; the objective and law show as a narrow tab (viewer_law::render_tab,
+// law_tab_w px wide, drawn at law_tab_pct % of the battlefield's scale) right-aligned under the Judge
+// button, only when it clears the list (which ends near DS x 209 of the middle 256).
+constexpr int law_tab_w=100,law_tab_pct=85,privilege_list_right=211;
+// The privilege prompt reaches the bottom of DS row 26 on the lower screen.
+constexpr int privilege_tab_top=29;
+inline void place_tab(Plan& p,bool tab){
+    p.law_tab={};
+    if(!tab || p.wide.w<=0 || p.helm.w<=0)return;
+    const Rect& a=p.anchor;
+    const int tw=static_cast<int>(static_cast<int64_t>(ds_to_px(p,law_tab_w))*law_tab_pct/100);
+    const int top=std::max(p.helm.y+p.helm.h+ds_to_px(p,2),p.base.main.y+ds_to_px(p,privilege_tab_top));
+    const Rect r{a.x+a.w-ds_to_px(p,1)-tw,top,tw,0};
+    if(r.x<p.base.main.x+ds_to_px(p,privilege_list_right))return; // too narrow a window: the list would be covered
+    p.law_tab=r;
+}
+inline void place_law(Plan& p,bool shown,bool tab=false){
+    place_tab(p,tab && !shown);
     const Rect& a=p.anchor;
     const int lw=std::min(a.w-ds_to_px(p,2),ds_to_px(p,law_card_w)),lh=lw*law_card_h/law_card_w;
     Rect r{std::max(a.x+ds_to_px(p,1),p.helm.x+p.helm.w-lw),p.helm.y+p.helm.h+ds_to_px(p,2),lw,lh};
@@ -615,11 +722,13 @@ inline Plan plan(int w,int h,const Tracker& t,bool info,bool law_open,int wide_w
     // the two stay apart and separately clickable at every step.
     (void)ui;
     const bool law_shown=(law_open || t.law_auto>0) && !info; // hidden while the whole top screen is shown
+    const bool law_tab=t.memory.privilege_menu && !info;
     // Weakness chips: stacked upward from just right of the damage number
-    // (DS x 176, bottom at row 138), at 3/4 of the battlefield scale.
+    // (DS x 176, bottom at row 138), at 3/4 of the battlefield scale. v0.4.3: they follow the
+    // preview where the edge mover put it (t.preview_dx), staying right of its damage number.
     {
         int bottom=m.y+ds_to_px(p,138);
-        const int cx=m.x+ds_to_px(p,176);
+        const int cx=m.x+ds_to_px(p,176+t.preview_dx);
         for(size_t i=0;i<t.chips.size();++i){
             const Rect& src=t.chips[i];
             if(src.w<=0)continue;
@@ -630,12 +739,12 @@ inline Plan plan(int w,int h,const Tracker& t,bool info,bool law_open,int wide_w
             bottom-=chip_h+ds_to_px(p,1);
         }
     }
-    if(t.deploy || t.queue.count==0){place_law(p,law_shown);return p;}
+    if(t.deploy || t.queue.count==0){place_law(p,law_shown,law_tab);return p;}
     // v0.4 (owner backlog 2e): while a dialogue box sits at the top of the battlefield
     // (a group the runtime moved, at least 96 DS px wide, reaching the queue's rows),
     // the queue is not drawn over it; it returns when the box goes. The height readout
     // (the other moved group up there, ~45 px) does not hide it.
-    if(dialogue_over_queue(ui)){place_law(p,law_shown);return p;}
+    if(dialogue_over_queue(ui)){place_law(p,law_shown,law_tab);return p;}
     // Turn queue: fixed windows at a whole-pixel scale, each window's ground row
     // on the lip under the readout (the units keep their own motion inside).
     p.queue=true;
@@ -656,7 +765,7 @@ inline Plan plan(int w,int h,const Tracker& t,bool info,bool law_open,int wide_w
     p.lip_x=0;p.lip_y=lip_row;p.lip_w=width_ds;
     p.lip={a.x,lip_top,ds_to_px(p,width_ds+2),ds_to_px(p,4)};
     p.queue_area={a.x,top,std::max(p.lip.w,right-a.x),p.lip.y+p.lip.h-top};
-    place_law(p,law_shown);
+    place_law(p,law_shown,law_tab);
     return p;
 }
 
@@ -768,8 +877,8 @@ inline bool refused_point(const Plan& p,int px,int py,const UiLayout* ui=nullptr
 // Short, readable hints (host text; the game's text is unchanged).
 inline const wchar_t* context_hint(const Tracker& t){
     switch(t.page){
-    case Page::battle:return t.deploy?L"Deploying.\n\nJ / L3 / helm:\nobjective and law\nI / R3: top screen"
-                                     :L"Turn order:\nunder the height.\n\nJ / L3 / helm:\nobjective and law\nI / R3: top screen";
+    case Page::battle:return t.deploy?L"Deploying.\n\nJ / L3 / helm:\nobjective and law\nI / R3: DS screens"
+                                     :L"Turn order:\nunder the height.\n\nJ / L3 / helm:\nobjective and law\nI / R3: DS screens";
     case Page::info:return L"Details on the right.\nBack closes them.";
     case Page::clan:return L"Clan details on the right.\nBack closes the menu.";
     case Page::bazaar:return L"Materials needed on the right.";

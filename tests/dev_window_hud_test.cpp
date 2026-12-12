@@ -218,13 +218,14 @@ static void check_plan(){
         const auto info=info_page();
         for(int i=0;i<40;++i)t->update(info.data());
         CHECK(t->page==Page::info && t->battle_open);
-        for(int i=0;i<4;++i)t->update(page.data());
+        for(int i=0;i<4;++i){t->update(page.data());CHECK(!t->battle_began);} // same battle: the player's J choice stays
         CHECK(t->page==Page::battle && t->law_auto==0);
         std::vector<uint32_t> map(256*192,0x204060);
-        for(unsigned i=0;i<Tracker::battle_gap_frames+Tracker::hold_frames+2;++i)t->update(map.data());
+        for(unsigned i=0;i<Tracker::battle_gap_frames+Tracker::hold_frames+2;++i){t->update(map.data());CHECK(!t->battle_began);}
         CHECK(t->page==Page::other && !t->battle_open);
         t->update(page.data(),turn.data());
-        CHECK(t->law_auto>0);
+        CHECK(t->law_auto>0 && t->battle_began); // the next battle: the viewer closes a card left open (J outside battles)
+        t->update(page.data());CHECK(!t->battle_began);
         for(unsigned i=0;i<Tracker::law_frames;++i)t->update(page.data());
     }
     {   // v0.4.1 (owner): a battle that begins with deployment opens the Judge card only once deployment
@@ -241,6 +242,116 @@ static void check_plan(){
         d.update(page.data(),nullptr,wide.data(),342);
         CHECK(d.law_auto==Tracker::law_frames && !d.law_waiting);
         d.update(page.data(),turn.data());CHECK(d.law_auto==Tracker::law_frames-1);
+    }
+    {   // v0.4.3 (owner, playtest #11): with the battle phase from game memory the card shows by itself
+        // during the "COMMENCE!" banner only: not during deployment, the privilege menu or dialogue, and it
+        // slides away when the turns begin (the enemy's first turn on the ranch). Values measured on the spare.
+        const BattlePhase deploying=battle_phase(0x01020000u),privilege=battle_phase(0x01060000u),
+                          dialogue=battle_phase(0x01000000u),commence=battle_phase(0x01080000u),turns=battle_phase(0x01000002u);
+        CHECK(deploying.known && !deploying.commence && !deploying.turns && commence.commence && !commence.turns);
+        CHECK(turns.turns && !turns.commence && !battle_phase(0).known && !battle_phase(0x02080000u).known);
+        // The story intro before the Klesta battle (0x01090000) and the pre-battle state (0x01050000) are not COMMENCE.
+        CHECK(battle_phase(0x01090000u).known && !battle_phase(0x01090000u).commence && !battle_phase(0x01050000u).commence);
+        Tracker d;
+        auto step=[&](BattlePhase ph,const std::vector<uint32_t>* lower,int n){d.phase=ph;for(int i=0;i<n;++i)d.update(page.data(),lower?lower->data():nullptr);};
+        step(deploying,nullptr,30);CHECK(d.law_waiting && !d.law_auto);
+        step(privilege,nullptr,30);
+        {   // v0.4.3 gap 6 (owner choice B): the privilege menu gets the narrow objective/law tab, right-aligned
+            // under the Judge button at 85 % scale, clear of the game's list; not with the card, I/R3 or in 4:3.
+            CHECK(privilege.privilege && !commence.privilege && !deploying.privilege && !dialogue.privilege && !battle_phase(0x01060002u).privilege);
+            CHECK(plan(1920,1080,d,false,false,342).law_tab.w==0);
+            d.memory={true,Page::battle,true};
+            const Plan pt=plan(1920,1080,d,false,false,342);
+            CHECK(pt.wide.w>0 && pt.law.w==0 && pt.law_tab.w==ds_to_px(pt,law_tab_w)*law_tab_pct/100 && pt.law_tab.h==0);
+            CHECK(pt.law_tab.x+pt.law_tab.w==pt.anchor.x+pt.anchor.w-ds_to_px(pt,1));
+            CHECK(pt.law_tab.y==pt.base.main.y+ds_to_px(pt,29) && pt.law_tab.y>pt.helm.y+pt.helm.h);
+            CHECK(pt.law_tab.x>=pt.base.main.x+ds_to_px(pt,privilege_list_right));
+            CHECK(plan(1920,1080,d,false,true,342).law_tab.w==0 && plan(1920,1080,d,true,false,342).law_tab.w==0);
+            CHECK(plan(1920,1080,d,false,false).law_tab.w==0 && plan(1920,1080,d,false,false,300).law_tab.w==0); // 4:3; too narrow
+        }
+        d.memory={};
+        step(dialogue,nullptr,200);
+        CHECK(plan(1920,1080,d,false,false,342).law_tab.w==0);
+        step(dialogue,&turn,5);CHECK(d.law_waiting && !d.law_auto); // the "h" readout alone no longer opens it
+        step(commence,nullptr,1);CHECK(d.law_auto==Tracker::law_commence_frames && !d.law_waiting);
+        step(commence,nullptr,249);CHECK(d.law_auto==Tracker::law_commence_frames-249);
+        step(turns,&turn,1);CHECK(d.law_auto==0 && !d.law_waiting);       // first turn: the card slides away
+        step(turns,&turn,300);step(commence,nullptr,5);CHECK(d.law_auto==0); // never again by itself in this battle
+        CHECK(plan(1920,1080,d,false,false).law.w==0 && plan(1920,1080,d,false,true).law.w>0); // helm / J still opens it
+        // A battle joined after its turns began (a loaded state): nothing opens by itself.
+        Tracker late;late.phase=turns;for(int i=0;i<20;++i)late.update(page.data(),turn.data());
+        CHECK(!late.law_waiting && !late.law_auto);
+        // The banner ending without a turn flag (safety) also closes it.
+        Tracker e;e.phase=commence;e.update(page.data());CHECK(e.law_auto>0);
+        e.phase=dialogue;e.update(page.data());CHECK(e.law_auto==0);
+        // Owner's Legion flash (Dec 8, Klesta): a battle page with the "h" readout during the story cutscene,
+        // while the phase word is not a battle phase yet. With game memory that must not open the card, and the
+        // card still opens at COMMENCE afterwards. Without game memory (SDL viewer) the v0.4.1 rule stays.
+        Tracker c;c.phase_memory=true;
+        auto cut=[&](BattlePhase ph,int n){c.phase=ph;for(int i=0;i<n;++i)c.update(page.data(),turn.data());};
+        cut(battle_phase(0),14);CHECK(c.law_waiting && !c.law_auto);
+        cut(dialogue,200);CHECK(c.law_waiting && !c.law_auto);
+        c.phase=commence;c.update(page.data());CHECK(c.law_auto==Tracker::law_commence_frames && !c.law_waiting);
+        Tracker s;s.phase=battle_phase(0);s.update(page.data());s.update(page.data(),turn.data());
+        CHECK(s.law_auto==Tracker::law_frames);
+    }
+    {   // v0.4.3 memory pages (owner: "we must find a fix"): with the page from game memory no colour check decides.
+        // A nearly black upper screen in a brownish fade passes the Auction House's dimmed-page check, so on colours
+        // alone the Klesta camera cut slid the auction column in for the hold time; memory says "other" there.
+        const auto dim=blank(0x100c08);
+        CHECK(viewer_auction::page_dim(dim.data()));
+        Tracker old;old.clan_side=true;old.update(dim.data(),dim.data());
+        CHECK(old.page==Page::auction && old.slide==1);
+        Tracker m;m.clan_side=true;m.memory={true,Page::other};
+        for(int i=0;i<20;++i)m.update(dim.data(),dim.data());
+        CHECK(m.page==Page::other && m.slide==0 && !m.battle_open);
+        // Memory decides even when the colours say otherwise (a battle page drawn, memory says Unit Info) ...
+        Tracker i;i.memory={true,Page::info};
+        for(int k=0;k<3;++k)i.update(page.data(),turn.data());
+        CHECK(i.page==Page::info && i.slide==3 && !i.battle_open);
+        // ... and the colour checks are never consulted for pages the viewer does not lay out (clan_side off).
+        Tracker sdl;sdl.memory={true,Page::clan};sdl.update(dim.data(),dim.data());
+        CHECK(sdl.page==Page::other && !sdl.clan_open);
+        Tracker c;c.clan_side=true;c.memory={true,Page::clan};c.update(dim.data(),dim.data());
+        CHECK(c.page==Page::clan && c.clan_open && c.slide==1);
+        c.memory={true,Page::other};c.update(dim.data(),dim.data());CHECK(!c.clan_open);
+        // A battle from memory: begins once, keeps battle_open, and the strip is still read from the pixels.
+        Tracker b;b.memory={true,Page::battle};
+        b.update(page.data(),turn.data());CHECK(b.page==Page::battle && b.battle_began && b.battle_open);
+        b.update(page.data(),turn.data());CHECK(!b.battle_began && b.queue.count>0);
+        // Fitting Room exit (spare check fitopen 4485-4493): memory ends the page while the card is still shown, the
+        // hold keeps it; when the card drops, the page ends at once (no empty side-slot frame on the black screen).
+        const auto black=blank(0x000000);
+        Tracker f;f.clan_side=true;f.memory={true,Page::info};
+        for(int k=0;k<8;++k){f.update(black.data(),black.data());f.card_frame(true);}
+        CHECK(f.page==Page::info && f.page_card && f.slide==viewer_hud::Tracker::slide_frames);
+        f.memory={true,Page::other};
+        f.update(black.data(),black.data());f.card_frame(true);  // card still shown: the hold covers a memory gap
+        CHECK(f.page==Page::info && f.hold==viewer_hud::Tracker::hold_frames-1);
+        f.update(black.data(),black.data());f.card_frame(false); // the card drops: the page ends this frame
+        CHECK(f.page==Page::other && f.slide==0 && f.hold==0 && !f.page_card);
+        f.update(black.data(),black.data());f.card_frame(false);CHECK(f.page==Page::other && f.slide==0);
+        // A one-frame memory gap while the card stays: the page stays and slides on.
+        Tracker g;g.clan_side=true;g.memory={true,Page::info};
+        for(int k=0;k<3;++k){g.update(black.data(),black.data());g.card_frame(true);}
+        g.memory={true,Page::other};g.update(black.data(),black.data());g.card_frame(true);
+        g.memory={true,Page::info};g.update(black.data(),black.data());g.card_frame(true);
+        CHECK(g.page==Page::info && g.hold==viewer_hud::Tracker::hold_frames);
+        // A page without a card (party Unit Info side slot) keeps the hold as before.
+        Tracker u;u.clan_side=true;u.memory={true,Page::info};
+        for(int k=0;k<3;++k){u.update(black.data(),black.data());u.card_frame(false);}
+        u.memory={true,Page::other};u.update(black.data(),black.data());u.card_frame(false);
+        CHECK(u.page==Page::info && !u.page_card);
+        for(unsigned k=0;k<viewer_hud::Tracker::hold_frames;++k){u.update(black.data(),black.data());u.card_frame(false);}
+        CHECK(u.page==Page::other);
+        // The card dropping while memory still says Unit Info changes nothing; without memory nothing changes either.
+        Tracker v;v.clan_side=true;v.memory={true,Page::info};
+        v.update(black.data(),black.data());v.card_frame(true);v.update(black.data(),black.data());v.card_frame(false);
+        CHECK(v.page==Page::info);
+        Tracker w;w.clan_side=true;w.memory={true,Page::info};
+        w.update(black.data(),black.data());w.card_frame(true);
+        w.memory={false,Page::other};w.update(black.data(),black.data());w.card_frame(false);
+        CHECK(w.page==Page::info && w.hold==viewer_hud::Tracker::hold_frames-1);
     }
     // Fill list: lip, marker and helm drawn inside the battlefield.
     int fills=0;bool gold=false;
@@ -407,6 +518,37 @@ static void check_weakness_chips(){
     // No preview on the lower screen: no chips.
     auto n=std::make_unique<Tracker>();const auto plain=blank(0x203040);for(int i=0;i<3;++i)n->update(upper.data(),plain.data());
     CHECK(!n->preview && plan(1280,800,*n,false,false).chip_dst[0].w==0);
+
+    // v0.4.3 (audit #37): in a 16:9 window the edge mover moves the preview with the attacker's
+    // nameplate (-43 DS px on a 342-wide frame), so the 256-wide lower screen no longer has it at
+    // its DS place. The tracker finds it in the widened frame and the chips follow it.
+    CHECK(!hit_preview_shift(plain.data()).has_value() && hit_preview_shift(lower.data())==0);
+    for(const int dx:{-43,43,44}){
+        std::vector<uint32_t> wide(342*192,0x203040);
+        auto wput=[&](int x,int y,uint32_t c){wide[static_cast<size_t>(y)*342+x]=c;};
+        const int o=43+dx;
+        wput(o+110,120,0xe7a645);wput(o+116,120,0x343434);wput(o+140,120,0x343434);wput(o+164,120,0xd7ef45);
+        CHECK(hit_preview_shift(plain.data(),wide.data(),342)==dx);
+        CHECK(!hit_preview_shift(plain.data(),wide.data(),256).has_value()); // no widened frame: DS place only
+        auto w=std::make_unique<Tracker>();for(int i=0;i<3;++i)w->update(upper.data(),plain.data(),wide.data(),342);
+        CHECK(w->preview && w->preview_dx==dx);
+        const Plan q=plan(1280,720,*w,false,false,342);
+        const Rect& mm=q.base.main;
+        int moved=0;
+        for(size_t i=0;i<4;++i)if(q.chip_dst[i].w>0){
+            ++moved;
+            CHECK(inside(q.chip_dst[i],1280,720) && q.chip_dst[i].x+q.chip_dst[i].w<=mm.x+mm.w);
+            if(dx<0)CHECK(q.chip_dst[i].x>=mm.x+ds_to_px(q,170+dx) && q.chip_dst[i].x<mm.x+ds_to_px(q,176)); // beside the moved damage number
+            CHECK(q.chip_dst[i].y+q.chip_dst[i].h<=mm.y+ds_to_px(q,138));
+        }
+        CHECK(moved==2);
+        // Leaving the battle page clears the shift with the chips.
+        const auto other=blank(0x102030);for(unsigned i=0;i<=Tracker::hold_frames;++i)w->update(other.data(),plain.data());
+        CHECK(!w->preview && w->preview_dx==0 && w->chips[0].w==0);
+    }
+    // The old behaviour stays: a preview at its DS place on the lower screen has no shift.
+    auto d=std::make_unique<Tracker>();for(int i=0;i<3;++i)d->update(upper.data(),lower.data(),nullptr,342);
+    CHECK(d->preview && d->preview_dx==0);
 }
 
 static void check_widescreen(){

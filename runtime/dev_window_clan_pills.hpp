@@ -2,8 +2,9 @@
 
 // A DS footer meets the side of the screen. Complete its missing cap using
 // the opposite cap at the same pixel size. Keep the game's own glyphs.
-inline void clan_back_pill(const uint32_t* lower,std::vector<uint32_t>& canvas,Layout& hits){
-    int top=168;
+// `from`: the first row to look for the pill (v0.4.3: Clan Territory's sits higher, at row 112).
+inline void clan_back_pill(const uint32_t* lower,std::vector<uint32_t>& canvas,Layout& hits,int from=168){
+    int top=from;
     while(top<192 && (lower[top*256+250]&0xffffffu)!=0x652c0cu)++top;
     if(top==192)return;
     int first=250;

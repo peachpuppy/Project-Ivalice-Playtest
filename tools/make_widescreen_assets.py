@@ -48,6 +48,8 @@ File format ("IVWA" version 1, little-endian):
   'EQFX': the 83 equipment effect lines, the same layout as 'LAWF'.
   'FNTI' / 'FNTC' / 'FNTW': the font image, character table and width table as stored.
   'JDGB' / 'JDGP': the Judge's 20 sprite tiles (640 bytes) and palette (32 bytes).
+  'FACE': private Jobs portraits. Count, then origin x/y on the stock lower screen,
+  width and height (all u16), the 256-colour palette and trimmed indexed pixels.
 
 usage: python tools/make_widescreen_assets.py --rom ROM --out FILE
 Exit codes: 0 written, 1 bad input (nothing written).
@@ -129,6 +131,56 @@ def group_strings(group):
         raw = group[offset:offset + length]
         out.append(raw.split(b'\0', 1)[0])
     return out
+
+
+def job_portraits(entry):
+    """Assemble the face archive pieces at their original offsets and pixel size."""
+    pak = entry('menu/face_rom/face.pak')
+    index = entry('menu/face_rom/face_rom.idx')
+    # Unlike the message archive, this index has an empty slot before its first face.
+    portraits = {}
+    for offset in range(4, len(index) - 5, 6):
+        record = int.from_bytes(index[offset:offset + 6], 'little')
+        kind = record & 7
+        if kind == 7:
+            continue
+        if kind != 0:
+            raise ValueError('unexpected portrait archive member kind')
+        start, size = ((record >> 3) & 0xffffff) * 4, (record >> 27) * 4
+        if size < 8 or start + size > len(pak):
+            raise ValueError('portrait outside archive')
+        face = pak[start:start + size]
+        fmt, sw, sh, mode, pieces = struct.unpack_from('<HHHBB', face)
+        data = 8 + 16 * pieces
+        if fmt != 0x200 or mode != 2 or not pieces or data + sw * sh + 512 != len(face):
+            raise ValueError('unexpected portrait format')
+        source = list(struct.iter_unpack('<4H', face[8:8 + 8 * pieces]))
+        target = list(struct.iter_unpack('<4H', face[8 + 8 * pieces:data]))
+        width = max(x + w for x, up, w, h in target)
+        height = max(up for x, up, w, h in target)
+        if not (0 < width <= 256 and 0 < height <= 188):
+            raise ValueError('unexpected portrait dimensions')
+        pixels = bytearray(width * height)
+        for (sx, sy, w, h), (x, up, tw, th) in zip(source, target):
+            if (w, h) != (tw, th) or sx + w > sw or sy + h > sh or up < h:
+                raise ValueError('invalid portrait piece')
+            for row in range(h):
+                src = data + (sy + row) * sw + sx
+                dst = (height - up + row) * width + x
+                for col, colour in enumerate(face[src:src + w]):
+                    if colour:
+                        pixels[dst + col] = colour
+        used = [i for i, value in enumerate(pixels) if value]
+        if not used:
+            continue
+        left, right = min(i % width for i in used), max(i % width for i in used) + 1
+        top, bottom = used[0] // width, used[-1] // width + 1
+        header = struct.pack('<4H', left, 188 - height + top, right - left, bottom - top)
+        cropped = b''.join(pixels[y * width + left:y * width + right] for y in range(top, bottom))
+        portraits[header + face[-512:] + cropped] = None
+    if not portraits:
+        raise ValueError('empty portrait archive')
+    return struct.pack('<H', len(portraits)) + b''.join(portraits)
 
 
 def encode(text):
@@ -230,6 +282,7 @@ def build(rom_path):
     page_art = optional('Unit Info page art', lambda: unit_info_page_art(entry))
     font_files = optional('the game font', lambda: font(entry))
     judge = optional('Judge art', lambda: judge_art(entry))
+    portraits = optional('Job portraits', lambda: job_portraits(entry))
     sections = []
     binary = [(b'ICON', sheets[0] + sheets[1]), (b'ICPL', palettes)]
     if page_art:
@@ -238,6 +291,8 @@ def build(rom_path):
         binary += [(b'FNTI', font_files[0]), (b'FNTC', font_files[1]), (b'FNTW', font_files[2])]
     if judge:
         binary += [(b'JDGB', judge[0]), (b'JDGP', judge[1])]
+    if portraits:
+        binary.append((b'FACE', portraits))
     for tag, body in binary:
         sections.append(tag + struct.pack('<I', len(body)) + body)
     lists = [(b'LAWF', forbidden), (b'LAWP', privilege)] + ([(b'EQFX', effects)] if effects else [])

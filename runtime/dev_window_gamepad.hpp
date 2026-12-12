@@ -10,7 +10,9 @@
  *   Square / Xbox X      -> Y              Triangle / Xbox Y -> X
  *   L1 / LB              -> L              R1 / RB          -> R
  *   Options / Start      -> Start          Create / Back    -> Select
- *   L2 / LT, R2 / RT     -> nothing (a controls file can map them)
+ *   L2 / LT              -> nothing (a controls file can map it)
+ *   R2 / RT              -> hold to fast-forward (host only, like Tab), unless
+ *                           a controls file maps R2 to a DS button
  *   L3 (left stick click)   -> viewer law panel toggle (host only)
  *   R3 (right stick click)  -> viewer info toggle (host only, never sent
  *                              to the game; see VIEWER_HOST_INFO)
@@ -51,7 +53,7 @@ enum : uint32_t {
 };
 // Host-only viewer buttons live above the 12 DS bits. The viewer removes
 // them (DS_BUTTON_MASK) before anything reaches the game.
-enum : uint32_t {DS_BUTTON_MASK=0x0FFFu,VIEWER_HOST_INFO=1u<<16,VIEWER_HOST_LAW=1u<<17};
+enum : uint32_t {DS_BUTTON_MASK=0x0FFFu,VIEWER_HOST_INFO=1u<<16,VIEWER_HOST_LAW=1u<<17,VIEWER_HOST_FAST=1u<<18};
 enum class Layout : uint8_t {none,usb,bluetooth,bluetooth_simple};
 struct DualSenseState {
     Layout layout=Layout::none;
@@ -137,6 +139,11 @@ struct PadMap {
         for(unsigned bit=0;bit<12;++bit)if(physical&pad[bit])out|=1u<<bit;
         if(physical&PAD_R3)out|=VIEWER_HOST_INFO;
         if(physical&PAD_L3)out|=VIEWER_HOST_LAW;
+        // R2 fast-forwards only while no DS button uses it (players may map it).
+        if(physical&PAD_R2){
+            bool mapped=false;for(unsigned bit=0;bit<12;++bit)if(pad[bit]&PAD_R2)mapped=true;
+            if(!mapped)out|=VIEWER_HOST_FAST;
+        }
         return out;
     }
 };

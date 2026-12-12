@@ -65,6 +65,32 @@ int main(){
     std::vector<uint8_t> bad=file;bad[0]='X';Assets b;CHECK(!b.parse(bad.data(),bad.size()) && !b.ok());
     CHECK(!b.parse(file.data(),file.size()/2));                            // cut short
     CHECK(!a.icons.ok());                                                  // an older file: no icons
+    {   // Jobs matches the art already present on the original lower screen.
+        std::vector<uint32_t> screen(256*192,0),output(32*32,0);
+        viewer_shop::Canvas canvas{output.data(),32,32};
+        CHECK(!a.jobs_portraits.draw(screen.data(),canvas,0,32));          // old cache
+        std::vector<uint8_t> face={0,0,105,0,24,0,24,0};
+        face.resize(520,0);face[10]=31;                                   // colour 1 = red
+        face.resize(520+24*24,1);face.back()=0;                           // transparent corner
+        std::vector<uint8_t> section={1,0};
+        section.insert(section.end(),face.begin(),face.end());
+        viewer_jobs_portrait::Catalog portraits;
+        CHECK(portraits.set(section.data(),section.size()));
+        CHECK(!portraits.match(nullptr) && !portraits.match(screen.data()));
+        for(int y=105;y<129;++y)for(int x=0;x<24;++x)screen[y*256+x]=0xff0000;
+        CHECK(portraits.draw(screen.data(),canvas,2,30));
+        std::vector<uint32_t> wide_screen(342*192);
+        for(int y=105;y<129;++y)for(int x=0;x<24;++x)wide_screen[y*342+x]=0xff0000;
+        CHECK(portraits.match(wide_screen.data(),342)==portraits.match(screen.data()));
+        CHECK(!portraits.match(wide_screen.data(),255));
+        CHECK(output[6*32+2]==0xff0000 && output[29*32+25]==0 && output[5*32+2]==0);
+        screen[105*256]=0; CHECK(!portraits.match(screen.data()));          // overlay or different unit
+        screen[105*256]=0xff0000;
+        section[0]=2;section.insert(section.end(),face.begin(),face.end());
+        CHECK(portraits.set(section.data(),section.size()) && !portraits.match(screen.data())); // ambiguous
+        section.pop_back();
+        CHECK(!portraits.set(section.data(),section.size()) && !portraits.match(screen.data()));
+    }
     {   // v0.4: 'ICON' + 'ICPL' sections (authored bytes) give the item icons.
         std::vector<uint8_t> with=file;with[6]=4;
         auto section=[&](const char* tag,size_t n,uint8_t fill){
@@ -173,6 +199,19 @@ int main(){
         CHECK(judge_px==1);                                                              // the Judge drawn from the game's sprite
         cs.grant[0]=0;card.assign(card.size(),0);render_card(cs,ca,card.data(),222,66);
         CHECK(at(41,51)==k_paper);                                                        // no privilege: its row stays paper
+        // v0.4.3 gap 6: the narrow privilege-menu tab ('A' 5 px, space 4 px; 69 px for the objective).
+        CHECK(wrap_text(f,"AA AA",9,2).size()==2 && wrap_text(f,"",50,2).size()==1 && wrap_text(f,"AA AA AA",9,1).size()==1);
+        CHECK(wrap_text(f,"AA AA AA AA AA",69,2).size()==1 && wrap_text(f,"AA AA AA AA AA AA",69,2).size()==2);
+        std::memcpy(cs.objective,"AA AA AA AA AA AA",18);
+        const int th=tab_height(cs,ca);CHECK(th==58);                                     // two bar lines, one law line
+        std::vector<uint32_t> tabpx(static_cast<size_t>(tab_w)*th,0);
+        render_tab(cs,ca,tabpx.data(),tab_w,th);
+        auto tp=[&](int x,int y){return tabpx[static_cast<size_t>(y)*tab_w+x];};
+        CHECK(tp(0,0)==card_clear && tp(tab_w-1,0)==card_clear && tp(0,th-1)==card_clear && tp(tab_w-1,th-1)==card_clear);
+        CHECK(tp(90,8)==k_bar && tp(90,24)==k_bar && tp(90,33)==k_bar_edge && tp(90,36)==k_strip && tp(90,45)==k_paper && tp(90,56)==k_rule);
+        CHECK(tp(29,3)==ink_objective.ink && tp(29,19)==ink_objective.ink);              // both objective lines
+        CHECK(tp(41,43)==ink_law.ink);                                                    // the law under FORBIDDEN
+        std::memcpy(cs.objective,"AA",3);CHECK(tab_height(cs,ca)==42);                    // one line: as short as the card's rows
     }
     std::puts("dev_window_law: assets, reads, decoding (icons, arrows), checks, drawing, Judge card PASS");
     return 0;

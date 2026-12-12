@@ -555,6 +555,11 @@ int main(){
         for(int f:{180,120,60,0})s.step(true,f,10);CHECK(s.slide==5 && !s.redraw);
         for(int k=0;k<5;++k)s.step(false,0,10);CHECK(s.slide==0 && !s.good);          // gone; the next opening starts afresh
         s.step(true,256,10);CHECK(s.slide==1 && s.redraw);
+        CHECK(s.replaces_native_side);
+        s.step(false,0,10,true);CHECK(s.slide==0 && s.replaces_native_side);
+        s.step(false,0,10,true);CHECK(s.replaces_native_side);
+        s.step(false,0,10,false);CHECK(!s.replaces_native_side);
+        s.step(false,0,10,true);CHECK(!s.replaces_native_side); // another page never owned by this panel
     }
     std::puts("dev_window_fitting: record, stat rule, steps, Unit Info menu, enter/leave, drawing, wide battle panel PASS");
     return 0;

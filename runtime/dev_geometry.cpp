@@ -15,6 +15,7 @@
 #include "dev_ui_shift.hpp"
 #include "dev_ui_system.hpp"
 #include "dev_wide_effect.hpp"
+#include "dev_render_scale.hpp"
 #include <memory>
 #include <array>
 #include <vector>
@@ -1086,13 +1087,15 @@ static void limit_overworld_camera(OverworldScene& ow,int extra){
 // ---- widescreen battle HUD shift (see dev_geometry.h) ----
 static unsigned ui_shift;
 constexpr int32_t ui_layer_depth=3000000; // HUD cards ~0.4M-0.6M, target cursor ~1.5K; world >= 13.7M
+// v0.4.3: the cards the previous shifted frame moved (dev_ui::remember_moved); presentation only.
+static std::array<dev_ui::Moved,dev_ui::max_moved> ui_prev_moved;static int ui_prev_moved_n;
 static void shift_ui(){
     ui_moved_count=0;
     if(poly_dump_now)std::fprintf(stderr,"DEV_UI_SHIFT active=%u width=%u\n",ui_shift,device().GetRenderWidth());
-    if(!ui_shift)return;
+    if(!ui_shift){ui_prev_moved_n=0;return;}
     auto& gpu=device();
     const int extra=static_cast<int>(ui_shift),mid=static_cast<int>(gpu.GetRenderWidth()-256u)/2;
-    if(mid!=extra)return;
+    if(mid!=extra){ui_prev_moved_n=0;return;}
     if(menu_backdrop_count)save_page_text(extra); // v0.4.0: Save/Load page text at its DS spacing ("Loading", not "Loadng")
     // Grouping (bars stay; edge groups move): dev_ui_shift.hpp, unit-tested.
     static std::array<dev_ui::Card,dev_ui::max_cards> card;static std::array<unsigned,dev_ui::max_cards> index;
@@ -1126,7 +1129,9 @@ static void shift_ui(){
             card[static_cast<size_t>(m)]=card[static_cast<size_t>(k)];index[static_cast<size_t>(m)]=index[static_cast<size_t>(k)];++m;}
         n=m;}
     const bool framed=widen_menu_frame(extra); // area map: strips ending at an old edge meet the moved frame
-    dev_ui::plan(card.data(),n,extra,plan);
+    dev_ui::plan(card.data(),n,extra,plan,ui_prev_moved.data(),ui_prev_moved_n);
+    dev_ui::ease_moves(card.data(),n,plan,ui_prev_moved.data(),ui_prev_moved_n);      // v0.4.3: sliding boxes and banners glide
+    ui_prev_moved_n=dev_ui::remember_moved(card.data(),n,plan,ui_prev_moved.data());
     for(int k=0;k<n;++k){
         const size_t u=static_cast<size_t>(k);
         if(plan.bar[u] || !plan.dx[u] || plan.root[u]!=k)continue; // one record per moved group
@@ -1152,6 +1157,23 @@ static void shift_ui(){
     }
     if(poly_dump_now)for(int k=0;k<n;++k){const size_t u=static_cast<size_t>(k);
         std::fprintf(stderr,"DEV_UI_CARD %u box=%d,%d..%d,%d root=%d dx=%d bar=%d\n",index[u],card[u].x0,card[u].y0,card[u].x1,card[u].y1,plan.root[u],plan.dx[u],plan.bar[u]?1:0);}
+    // v0.4.3: a wide slice kept as a sliding card reaches the widened edge like a bar's end
+    // (dev_ui::card_end_right), so easing it into place never uncovers the scenery at the edge.
+    for(int k=0;k<n;++k){
+        const size_t u=static_cast<size_t>(k);const dev_ui::Card& c=card[u];
+        if(plan.bar[u] || c.pointer || !dev_ui::bar_core(c))continue;
+        const int r=dev_ui::card_end_right(c,plan.dx[u],extra),l=dev_ui::card_end_left(c,plan.dx[u],extra);
+        if(!r && !l)continue;
+        melonDS::Polygon* p=gpu.RenderPolygonRAM[index[u]];
+        const int x0=c.x0+extra,x1=c.x1+1+extra;
+        for(unsigned v=0;v<p->NumVertices;++v){
+            melonDS::Vertex* q=p->Vertices[v];
+            const int d=q->FinalPosition[0]==x1?r:q->FinalPosition[0]==x0?l:0;
+            q->FinalPosition[0]+=d;q->HiresPosition[0]+=d*16;
+        }
+        if(p->XTop==x1)p->XTop+=r;else if(p->XTop==x0)p->XTop+=l;
+        if(p->XBottom==x1)p->XBottom+=r;else if(p->XBottom==x0)p->XBottom+=l;
+    }
     // Move each vertex once (strips share vertices).
     static std::array<melonDS::Vertex*,2048> moved;unsigned moved_n=0;
     for(int k=0;k<n;++k){
@@ -1310,4 +1332,56 @@ extern "C" unsigned dev_geometry_stall_ticks(){return static_cast<unsigned>(std:
 extern "C" int dev_geometry_peek_toon(uint32_t a,uint8_t* value){
     if(!machine || a<0x04000380u || a>=0x040003c0u)return 0;
     *value=reinterpret_cast<const uint8_t*>(device().ToonTable)[a-0x04000380u];return 1;
+}
+// Presentation-only internal render scale (dev_render_scale.hpp). Called after the last scanline
+// of the picture was composed and before the VBlank swap: the polygon list and the texture
+// snapshot are still the ones that picture was drawn from, and every row is finished.
+static dev_render_scale::Renderer scaled_3d;
+static unsigned long long scaled_refused[dev_render_scale::REFUSE_COUNT],scaled_checked,scaled_check_diffs;
+static void scaled_tile_setting(){
+    static bool done=false;if(done)return;done=true;
+    // IVALICE_DEV_RENDER_SCALE_TILE=WxH (diagnostic): smaller tiles, to test the seams.
+    if(const char* v=std::getenv("IVALICE_DEV_RENDER_SCALE_TILE");v && *v){
+        int w=0,h=0;if(std::sscanf(v,"%dx%d",&w,&h)!=2 || w<8 || h<8)dev_fail("IVALICE_DEV_RENDER_SCALE_TILE must be WxH");
+        scaled_3d.set_tile(w,h);
+    }
+    // IVALICE_DEV_SPRITE_PACK=<file>.ivsp: hand-made high-resolution unit art, drawn only in the scaled picture.
+    if(const char* v=std::getenv("IVALICE_DEV_SPRITE_PACK");v && *v){
+        if(!scaled_3d.load_pack(v)){std::fprintf(stderr,"DEV_SPRITE_PACK error=%s\n",scaled_3d.pack_error().c_str());dev_fail("IVALICE_DEV_SPRITE_PACK could not be loaded");}
+        std::fprintf(stderr,"DEV_SPRITE_PACK entries=%zu\n",scaled_3d.pack_entries());
+    }
+}
+extern "C" const uint32_t* dev_geometry_scaled_frame(unsigned scale,unsigned* width,unsigned* height,unsigned* refused){
+    if(!machine || scale<1 || scale>4)return nullptr;
+    scaled_tile_setting();
+    unsigned why=0;const uint32_t* frame=scaled_3d.render(machine->GPU,device().GetRenderWidth(),scale,&why);
+    if(refused)*refused=why;
+    if(!frame){++scaled_refused[why];return nullptr;}
+    if(width)*width=scaled_3d.width();
+    if(height)*height=scaled_3d.height();
+    return frame;
+}
+extern "C" unsigned long long dev_geometry_scaled_check(){
+    if(!machine || device().AbortFrame)return 0;
+    unsigned w=0,h=0,why=0;const uint32_t* frame=dev_geometry_scaled_frame(1u,&w,&h,&why);
+    if(!frame)return 0;
+    unsigned long long diffs=0;int first_x=-1,first_y=-1;
+    for(int y=0;y<192;++y){const uint32_t* row=device().GetLine(y);
+        for(unsigned x=0;x<w;++x)if(row[x]!=frame[static_cast<size_t>(y)*w+x]){if(!diffs){first_x=static_cast<int>(x);first_y=y;}++diffs;}}
+    ++scaled_checked;scaled_check_diffs+=diffs;
+    if(diffs)std::fprintf(stderr,"DEV_RENDER_SCALE_CHECK frame_diffs=%llu first=%d,%d\n",diffs,first_x,first_y);
+    return diffs;
+}
+extern "C" void dev_geometry_scaled_report(){
+    std::fprintf(stderr,"DEV_RENDER_SCALE frames=%llu tiles=%llu checked=%llu check_diffs=%llu pack_replaced=%llu pack_no_room=%llu",
+        scaled_3d.frames_drawn(),scaled_3d.tiles_drawn(),scaled_checked,scaled_check_diffs,scaled_3d.pack_replaced(),scaled_3d.pack_no_room());
+    for(unsigned i=1;i<dev_render_scale::REFUSE_COUNT;++i)if(scaled_refused[i])
+        std::fprintf(stderr," refused_%s=%llu",dev_render_scale::refusal_name(i),scaled_refused[i]);
+    std::fprintf(stderr,"\n");
+}
+extern "C" void dev_geometry_sprite_dump(const char* path){
+    if(!machine)return;
+    std::FILE* out=std::fopen(path,"w");if(!out)dev_fail("sprite dump open");
+    dev_render_scale::Renderer::dump_sprites(machine->GPU,out);
+    std::fclose(out);
 }

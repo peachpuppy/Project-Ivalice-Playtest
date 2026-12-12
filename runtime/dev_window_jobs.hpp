@@ -42,6 +42,81 @@ constexpr viewer_shop::Stat job_change_stat[job_change_count]={viewer_shop::move
                                                                viewer_shop::evasion,viewer_shop::speed};
 constexpr int job_change_limit=99;
 
+enum class UnitMenuPage {unknown,ability_slots,ability_choices,jobs,job_confirmation,ability_transition};
+struct UnitMenuState {
+    UnitMenuPage page=UnitMenuPage::unknown;
+    int row=-1;       // Absolute highlighted row in the list, including its scroll offset.
+    int choice=-1;    // The game's active Yes/Cancel choice during a job confirmation.
+    int first=0,length=0; // Visible Jobs rows begin at first; the stylus uses display rows.
+    bool shows_abilities() const{return page==UnitMenuPage::ability_slots || page==UnitMenuPage::ability_choices ||
+                                        page==UnitMenuPage::ability_transition;}
+};
+
+inline int job_confirmation(const viewer_shop::Ram& r){
+    const uint32_t modal=r.u32(0x021299f0),manager=r.u32(0x021299ec);
+    if(modal%4 || !r.ok(modal,0x324) || manager%4 || !r.ok(manager,4) ||
+       r.u32(modal+0x274)!=modal || r.u32(modal+0x288)!=7 || r.u32(modal+0x270)!=0x76 ||
+       r.u8(modal+0x318)!=2 || r.u16(modal+0x320)!=16 || r.u16(modal+0x322)!=17)return -1;
+    const int choice=r.u16(modal+0x31c);
+    if(choice>1)return -1;
+    bool found=false;
+    uint32_t node=r.u32(manager),previous=0;
+    for(unsigned i=0;node;++i){
+        if(i>=128 || node%4 || !r.ok(node,8) || r.u32(node)!=previous)return -1;
+        found|=node==modal;previous=node;node=r.u32(node+4);
+    }
+    return found?choice:-1;
+}
+
+// The caller has verified the selected unit and nonmerchant context. Allocated
+// widgets can outlive a menu; current step, focus and list bounds matter.
+inline UnitMenuState read_unit_menu(const viewer_shop::Ram& r,uint32_t step,bool following_abilities=false){
+    if(step!=0 && step!=change_jobs_step)return {};
+    const uint32_t count=r.u32(0x021310a8);
+    if(count==0 || count>28)return {};
+    bool inactive_slots=false,slot_present=false,ability_footer=false;
+    UnitMenuState result;
+    for(uint32_t i=0;i<count;++i){
+        const uint32_t widget=r.u32(0x02130fc8+4*i);
+        if(widget%4 || !r.ok(widget,4))return {};
+        const auto type=r.u32(widget);
+        // Both selectors can be unfocused while they exchange control. The
+        // game's 200x16 footer keeps ID 0x20 through that slide, including
+        // Back out of the ability page, and changes to 0x23 on the Unit Menu.
+        if(following_abilities && step==0 && i==5 && type==0x020deb14 && r.ok(widget,0x80))
+            ability_footer=r.u32(widget+0x20)==0x001000c8 && r.u32(widget+0x7c)==0x20;
+        const bool slots=step==0 && type==0x021367e4;
+        const bool choices=step==0 && type==0x0213b864;
+        const bool jobs=step==change_jobs_step && type==0x0213c79c;
+        if(!slots && !choices && !jobs)continue;
+        if(!r.ok(widget,0x7c))return {};
+        const auto list=r.u32(widget+8);
+        if(list%4 || !r.ok(list,0xc8) || r.u32(list)!=0x020b31e8)return {};
+        const int length=r.u16(list+0x9c),row=r.u16(list+0xa4),scroll=r.u16(list+0xa6);
+        if(length<1 || length>128 || row+scroll>=length || (slots && (length!=4 || scroll!=0)))return {};
+        const bool focus=(r.u32(list+0xc4)&0x10)!=0;
+        const auto flags=r.u32(widget+0x78);
+        if(slots && (flags==3 || flags==7 || flags==0x107 || flags==0x11f))slot_present=true;
+        if(slots && !focus && flags==3)inactive_slots=true;
+        UnitMenuState match;
+        if(flags==7 && focus){
+            match={slots?UnitMenuPage::ability_slots:choices?UnitMenuPage::ability_choices:UnitMenuPage::jobs,row+scroll};
+        }else if(jobs && flags==3 && !focus){
+            const int selected=job_confirmation(r);
+            if(selected>=0)match={UnitMenuPage::job_confirmation,row+scroll,selected};
+        }
+        if(match.page!=UnitMenuPage::unknown){
+            if(result.page!=UnitMenuPage::unknown)return {};
+            match.first=scroll;match.length=length;
+            result=match;
+        }
+    }
+    if(result.page==UnitMenuPage::ability_choices && !inactive_slots)return {};
+    if(result.page==UnitMenuPage::unknown && slot_present && ability_footer)
+        return {UnitMenuPage::ability_transition}; // Original upper stays live; neither list has a valid cursor.
+    return result;
+}
+
 // The change column of the highlighted job.
 struct JobChange {
     bool ok=false;

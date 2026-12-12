@@ -28,12 +28,28 @@ def start(name,at=10,maximum=256,wait=3,enabled=True,step_name='interactive-step
     child=subprocess.Popen([str(exe)],env=env,stdout=output,stderr=error)
     return dict(work=work,session=session,child=child,streams=(output,error))
 def state(run,seq):
-    path=run['session']/('state-%04d.json'%seq);until=time.monotonic()+15
-    while time.monotonic()<until:
-        if path.is_file():return json.loads(path.read_text())
-        if run['child'].poll() is not None:raise AssertionError((run['work'],(run['work']/'stderr.log').read_text()))
+    path=run['session']/('state-%04d.json'%seq)
+    deadline=time.monotonic()+15
+    while True:
+        # Poll before reading so a child that writes its final state and exits
+        # between these two operations still gets its acknowledgement read.
+        exit_code=run['child'].poll()
+        try:
+            return json.loads(path.read_text(encoding='utf-8'))
+        except FileNotFoundError as missing:
+            if exit_code is not None:
+                stderr=(run['work']/'stderr.log').read_text()
+                raise AssertionError(f'{path}: host exited {exit_code} before acknowledgement\n{stderr}') from missing
+            if time.monotonic()>=deadline:
+                raise AssertionError(f'timed out waiting for {path}') from missing
+        except (PermissionError,json.JSONDecodeError) as unreadable:
+            # A newly published acknowledgement can be briefly locked on Windows.
+            # Give an unreadable record at most one second of the original budget.
+            now=time.monotonic()
+            deadline=min(deadline,now+1)
+            if now>=deadline:
+                raise AssertionError(f'could not read {path}: {unreadable}') from unreadable
         time.sleep(.01)
-    raise AssertionError('authored step acknowledgement timeout')
 def command(run,seq,text):
     directory=run['session']/'commands'
     temporary=directory/('command-%04d.tmp'%seq)

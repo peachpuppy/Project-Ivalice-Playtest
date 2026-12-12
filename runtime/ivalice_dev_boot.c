@@ -2409,6 +2409,7 @@ void dev_boot_run(const DevBootProfile* p,DevBootReport* report){
     if(dev_window_requested()){
         host_window=dev_window_create(dev_audio_output);require(host_window!=NULL,"local window adapter unavailable");
         dev_window_guest_ram(host_window,locate(0,0x02000000u,0x400000u,DEV_R)); /* read-only, presentation panels */
+        if(dev_video_render_scale()>1u)dev_window_scaled_source(host_window,dev_video_presented_scaled,dev_video_render_scale());
         /* One message from the launcher at the start (play.py: a save recovered from a session that
          * did not close normally), shown like the save-state notices. Window only; the game never sees it. */
         const char* start_notice=getenv("IVALICE_DEV_START_NOTICE");

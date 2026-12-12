@@ -57,6 +57,14 @@ int main(int argc,char** argv){
     dev_video_time(2130ull*(263+192));CHECK(dev_geometry_polygons()==1);
     CHECK(dev_geometry_line(96)[128]==0x1f00003f);CHECK((dev_geometry_line(10)[10]>>24)==0);
     if(argc>1)dev_video_capture_presented(argv[1]);
+    if(argc>2)dev_video_capture_step_pair(argv[2]);
+    if(argc>4){
+        // Put the 3D engine on the lower screen for the widescreen capture case.
+        dev_video_write(0,0x04000304,0x020f,2);
+        dev_video_time(2130ull*(526+192));
+        dev_video_capture_presented(argv[3]);
+        dev_video_capture_step_pair(argv[4]);
+    }
     dev_video_shutdown();setup();write(0x04000060,1);texture(0x801f);triangle(true);
     dev_video_time(2130ull*(263+192));CHECK(dev_geometry_line(96)[128]==0x1f00003f);
     texture(0xfc00);triangle(true);dev_video_time(2130ull*(526+192));

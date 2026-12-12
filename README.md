@@ -13,11 +13,13 @@ progress: for a polished playthrough from start to finish, play the original two
 It's playable from New Game well into the story, and I'm looking for playtesters to find what
 breaks.
 
-**New in v0.4.2** — Two fixes for Widescreen. The Fitting Room gives the character
-selector more room and keeps equipped reaction and passive abilities clear of the stats.
-In shops, the right card stays visible when opening Item Info and returning to the item list.
-[v0.4.2 release notes](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.2) ·
-[v0.4.1 (redesigned widescreen menus)](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.1)
+**New in v0.4.3** — Much more of the game in Widescreen. The Unit Menu, Change Jobs,
+Set Abilities and Equipment (with Help) are widescreen cards, and so are Dispatch, Equip Units,
+the Pub's quests and Clan Trials, Clan Territory, Clan Privileges and the Bazaar. In battle the
+Judge card shows during COMMENCE. R3 shows the two original screens, and holding R2 / RT (or Tab)
+fast-forwards up to 3x.
+[v0.4.3 release notes](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.3) ·
+[v0.4.2](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.2)
 
 ## Download and play (Windows 10/11, 64-bit)
 
@@ -36,7 +38,7 @@ checksum and rejects other dumps. We don’t supply ROMs or game files.
 
 1. Download **Project-Ivalice-Playtest.zip** from the
    [latest release](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/latest)
-   (about 145 MB) and unzip it.
+   (about 150 MB) and unzip it.
 2. Double-click `Setup.cmd`, pick your own game file and wait for the progress bar (about
    5-15 minutes, once). It needs about 6 GB of free space while building and about 1 GB
    afterwards. Nothing is downloaded. Setup uses all CPU cores at low priority, so your PC stays usable

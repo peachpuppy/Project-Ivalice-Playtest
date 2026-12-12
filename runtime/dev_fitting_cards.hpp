@@ -290,6 +290,13 @@ inline int wrap(Canvas& c,const DrawData& d,const std::string& value,int x,int y
         word(c,d,x,y+i*13,value.substr(a,n));
     });
 }
+// The game draws an AP gauge (frame and fill) on rows 14..16 under an ability it is teaching this job;
+// otherwise those rows are the sheet's plain teal (measured on Luso's Bronze Shield, frame 4410).
+inline bool ap_gauge(const uint32_t* upper,int sy){
+    int ink=0;
+    for(int y=sy+14;y<sy+17;++y)for(int x=150;x<220;++x){const uint32_t v=px(upper,x,y);ink+=v!=0x08b2b2 && v!=0x30c39a;}
+    return ink>=40;
+}
 inline void slot_page(Canvas& c,Layout& h,const DrawData& d,const Tracker& t,
                       const uint32_t* lower,const uint32_t* upper,const std::string& description){
     metadata(c,d,t);
@@ -331,7 +338,9 @@ inline void slot_page(Canvas& c,Layout& h,const DrawData& d,const Tracker& t,
                 const int both=viewer_shop_cards::advance(d,t.shown.ability_name[i].data())+
                                viewer_shop_cards::advance(d,t.shown.job_name[i].data())+4;
                 right(c,d,369,both<=165?y-1:y+9,t.shown.job_name[i].data());
-                if(item_sheet(upper))viewer_shop_cards::ink(upper,c,{144,sy+13,85,8},200,y+12,
+                // v0.4.3: only a row with an AP gauge; for a job the unit is not learning (Warrior, Fencer on
+                // Luso's Bronze Shield) the strip held just the top edge of the job badge, a stray blue line.
+                if(item_sheet(upper) && ap_gauge(upper,sy))viewer_shop_cards::ink(upper,c,{144,sy+13,85,8},200,y+12,
                     [](uint32_t v){return v!=0x08b2b2 && v!=0x30c39a;});
                 y+=20;
             }
@@ -352,25 +361,33 @@ inline void page_sprite(Canvas& c,const viewer_shop::PageArt& art,const viewer_s
 constexpr int roster_top=4,roster_bottom=213,roster_footer=roster_bottom-18;
 constexpr Rect roster_scene{91,0,158,131};
 constexpr int roster_scene_x=14,roster_scene_y=36;
-inline void roster_picture(Canvas& c,const uint32_t* lower){
+inline void roster_picture(Canvas& c,const uint32_t* lower,Layout* hits=nullptr){
     // Keep the party at native size. The native back control covers a corner of
     // the scene; it has its own control in the footer, so leave it out here.
     constexpr Rect scene=roster_scene;
-    for(int j=0;j<scene.h;j++)for(int i=0;i<scene.w;i++)
-        {
+    for(int j=0;j<scene.h;++j){
+        const int inset=viewer_clan::rounded_inset(j,scene.h,viewer_clan::card_inner_radius);
+        const int end=scene.w-inset;
+        for(int i=inset;i<end;++i){
             const int sx=scene.x+i,sy=scene.y+j;
             // Behind the B pill is a regular, 64-pixel-wide repeat of the floor.
             c[(roster_scene_y+j)*width+roster_scene_x+i]=px(lower,sx>=222 && sy<20?sx-192:sx,sy);
         }
+        if(hits){
+            // Painted floor replacing the native Back pill is decorative.
+            const int touch_end=j<20?std::min(end,222-scene.x):end;
+            const Rect row{scene.x+inset,scene.y+j,touch_end-inset,1};
+            if(j && hits->pieces.back().source.x==row.x && hits->pieces.back().source.w==row.w)
+                ++hits->pieces.back().source.h;
+            else hits->map(row,roster_scene_x+inset,roster_scene_y+j);
+        }
+    }
 }
 inline void roster_page(Canvas& c,Layout& h,const DrawData& d,const Tracker& t,
                         const uint32_t* lower,const uint32_t* upper){
     metadata(c,d,t,roster_top+6);
-    panel(c,12,34,162,135);
-    roster_picture(c,lower);
-    // The replaced native Back pill is floor here. Only the footer can go Back.
-    h.map({roster_scene.x,0,222-roster_scene.x,20},roster_scene_x,roster_scene_y);
-    h.map({roster_scene.x,20,roster_scene.w,roster_scene.h-20},roster_scene_x,roster_scene_y+20);
+    viewer_clan::card(c,roster_scene_x-2,roster_scene_y-2,roster_scene.w+4,roster_scene.h+4);
+    roster_picture(c,lower,&h);
     word(c,d,15,173,"HP "+health(t.unit.hp,t.unit.max_hp));
     word(c,d,88,173,"MP "+health(t.unit.mp,t.unit.max_mp));
     viewer_shop_cards::ink(upper,c,{98,176,26,8},139,178,[&](uint32_t v){return v!=px(upper,94,175);});
@@ -499,6 +516,16 @@ inline int total_top(const uint32_t* lower){
             return y;
     return -1;
 }
+// v0.4.3 (owner playtest #6, "partial duplicate Bronze Shield" with Luso): opening a stock list, the game
+// slides the list panel up into place and its description panel separately (about six frames) while the
+// TOTAL bar stays put. Rows, the type line and the description were copied from the moving panels: half
+// rows, a stray strip of the unit sprites and a cut "Shield" line over the description. Both have landed
+// when the list's header band starts at row 25 and the description panel's top edge is 6 rows below TOTAL
+// (measured on the spare: Shields and Edged Weapons lists, every frame of the slide).
+inline bool list_landed(const uint32_t* lower,int total){
+    return total>=0 && px(lower,60,24)!=0x4d1c1c && px(lower,60,25)==0x4d1c1c && px(lower,200,25)==0x4d1c1c &&
+           px(lower,4,total+6)==0x24241c && px(lower,4,total+8)==0x000000 && px(lower,4,total+9)==0x965134;
+}
 // A cart can be showing a description before its text table is available to
 // the viewer. Reflow complete visible native words, including those beyond
 // the new column's right edge.
@@ -587,6 +614,7 @@ inline void compare_page(Canvas& c,Layout& h,const DrawData& d,const Tracker& t,
 }
 enum class Page{none,opening,roster,slots,compare,jobs,info,help};
 struct State{
+    static constexpr unsigned settle_frames=12; // v0.4.3: longest hold of a stock list that has not landed
     bool visible=false;
     Page page=Page::none;
     Canvas canvas;
@@ -594,7 +622,7 @@ struct State{
     void reset(){
         visible=false;page=Page::none;canvas.clear();previous.clear();last_dialog.clear();base.clear();roster_base.clear();paper_known=false;
         hits.pieces.clear();money={};reader.reset();buttons.clear();lr={};back_art={};has_unit=false;
-        original_unit=0;original_slot=-1;
+        original_unit=0;original_slot=-1;settle=0;
     }
     uint32_t key_at(int x,int y)const{
         for(const auto& b:buttons)if(b.area.contains(x,y))return b.key;
@@ -661,6 +689,10 @@ struct State{
             if(roster_banner(lower)){canvas=last_dialog;return;}
             last_dialog.clear();
         }
+        // v0.4.3: while a stock list is still sliding in, keep the last page (never copy its moving rows).
+        // A list that never matches the landed pattern is drawn after settle_frames, so nothing can stick.
+        if(list && compare && !list_landed(lower,total) && settle<settle_frames){++settle;hold(upper,lower);return;}
+        if(!list || list_landed(lower,total))settle=0;
         if(jobs && list && compare){
             shell();word(canvas,draw,19,23,"Fitting Room",false);viewer_shop_cards::category(lower,canvas,hits,112,23);
             panel(canvas,12,47,99,131);
@@ -749,6 +781,7 @@ private:
     std::vector<Button> buttons;
     Money money;viewer_item_description::Reader reader;Canvas previous,last_dialog,base,roster_base,roster_lower,roster_upper;bool paper_known=false;
     Tracker last_unit;bool has_unit=false;
+    unsigned settle=0; // frames a sliding stock list was held (settle_frames at most)
     uint32_t original_unit=0;int original_slot=-1;
     void shell(){canvas=base;}
     void hold(const uint32_t* upper,const uint32_t* lower){

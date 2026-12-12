@@ -67,16 +67,21 @@ inline void band(std::vector<uint32_t>& canvas,int x,int y,int w,int h,uint32_t 
     for(int row=0;row<h;++row)std::fill_n(canvas.data()+(y+row)*width+x,w,color);
 }
 // Stepped corners and quiet, continuous edges on the game's native pixel grid.
+inline int rounded_inset(int row,int h,int radius){
+    const int d=std::min(row,h-1-row);
+    return d>=radius?0:(radius-d)*(radius-d)/radius;
+}
 inline void rounded(std::vector<uint32_t>& c,int x,int y,int w,int h,int radius,uint32_t color){
     for(int r=0;r<h;++r){
-        const int d=std::min(r,h-1-r),inset=d>=radius?0:(radius-d)*(radius-d)/(radius?radius:1);
+        const int inset=rounded_inset(r,h,radius);
         band(c,x+inset,y+r,w-2*inset,1,color);
     }
 }
+constexpr int card_inner_radius=4;
 inline void card(std::vector<uint32_t>& c,int x,int y,int w,int h){
     rounded(c,x,y,w,h,6,0x91623e);
     rounded(c,x+1,y+1,w-2,h-2,5,0xf2d394);
-    rounded(c,x+2,y+2,w-4,h-4,4,0xe8cc90);
+    rounded(c,x+2,y+2,w-4,h-4,card_inner_radius,0xe8cc90);
 }
 // System pages may be visited before the player has ever opened Clan Home.
 // The live Save/Load framebuffer already contains a header and is not blank paper.
@@ -259,6 +264,7 @@ inline void home_ledger(const uint32_t* upper,const uint32_t* lower,std::vector<
 #include "dev_window_clan_ledger.hpp"
 #include "dev_window_clan_report.hpp"
 #include "dev_window_clan_quests.hpp"
+#include "dev_window_clan_territory.hpp"
 
 inline Page page(const uint32_t* upper,const uint32_t* lower){
     const auto matches=[&](int x,int y,uint32_t rgb){return viewer_hud::close_to(lower[y*256+x],rgb,6);};
@@ -281,7 +287,11 @@ inline void compose(const uint32_t* upper,const uint32_t* lower,std::vector<uint
         case Page::quest_report:draw_report(upper,lower,canvas,hits,data);break;
         case Page::quest_list:draw_quests(upper,lower,canvas,hits,data);break;
         case Page::ledger:draw_ledger(upper,lower,canvas,hits,data);break;
-        case Page::other:hits.add({0,0,256,192},64,12);break;
+        case Page::other:
+            // v0.4.3: Clan Territory has its own 16:9 layout; the full quest detail keeps the game's page.
+            if(territory_page(lower))draw_territory(upper,lower,canvas,hits,data);
+            else hits.add({0,0,256,192},64,12);
+            break;
     }
     for(const Piece& q:hits.pieces)if(q.paint)copy(lower,q,canvas);
 }

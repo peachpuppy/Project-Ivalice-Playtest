@@ -122,12 +122,15 @@ struct Paint {
         }
     }
 };
-inline void background(Canvas& canvas){
+// `retire`: the START / Retire button. The lot preview has none yet (the DS shows it only from
+// the first round on), so its card leaves that place as plain card paper.
+inline void background(Canvas& canvas,bool retire=true){
     viewer_clan::system_paper(nullptr,canvas);
     viewer_clan::card(canvas,3,1,376,214);
     viewer_clan::rounded(canvas,6,2,253,16,4,0x813e2c);
     viewer_clan::rounded(canvas,261,1,115,30,4,0x813e2c);
     for(Rect r:{pass_slot,retire_slot}){
+        if(!retire && r.x==retire_slot.x)continue;
         viewer_clan::rounded(canvas,r.x,r.y,r.w,r.h,6,0x7d451c);
         viewer_clan::rounded(canvas,r.x+1,r.y+1,r.w-2,r.h-2,5,0xeaa534);
     }
@@ -163,20 +166,33 @@ struct Card {
                          const FaceKeys& token_keys=native_positions,bool positional_pad=false){
         paint(upper,lower,upper_light,lower_light,token_keys,positional_pad,false);
     }
+    // v0.4.3 (top-screen audit gap 8): the lot preview ("The auction is about to begin." Take
+    // Part / Skip). The DS shows this round's board (round, area, the token each button bids,
+    // PASS and every clan's tokens) on its upper screen, the lot preview on its lower screen. The
+    // same card: the lower screen in the arena, the board read from the upper screen beside it,
+    // no Retire button. Stylus taps on the arena reach the game (Take Part / Skip); the card's
+    // own buttons are not live before the bidding. `board_light`: the board's brightness 0..16.
+    void draw_preview(Screen lot,Screen board,int board_light,
+                      const FaceKeys& token_keys=native_positions,bool positional_pad=false){
+        paint(lot,board,16,board_light,token_keys,positional_pad,false,true);
+        if(!canvas.empty() && board_light==16)hits.map({0,0,256,192},4,19);
+    }
 private:
-    Canvas base;
+    Canvas base,base_preview;
     FaceKeys keys{};
     bool interactive=false;
-    void paint(Screen upper,Screen lower,int upper_light,int lower_light,const FaceKeys& token_keys,bool pad,bool accept){
+    void paint(Screen upper,Screen lower,int upper_light,int lower_light,const FaceKeys& token_keys,bool pad,bool accept,
+               bool preview=false){
         using namespace drawing;
         if(!upper || !lower || upper_light<0 || upper_light>16 || lower_light<0 || lower_light>16){
             reset();return;
         }
-        if(base.empty())background(base);
+        Canvas& paper=preview?base_preview:base;
+        if(paper.empty())background(paper,!preview);
         canvas.resize(w*h);
-        if(lower_light==16)canvas=base;
+        if(lower_light==16)canvas=paper;
         else if(!lower_light)std::fill(canvas.begin(),canvas.end(),0);
-        else std::transform(base.begin(),base.end(),canvas.begin(),[&](uint32_t v){return shade(v,lower_light);});
+        else std::transform(paper.begin(),paper.end(),canvas.begin(),[&](uint32_t v){return shade(v,lower_light);});
         keys=token_keys;interactive=accept;hits.pieces.clear();
 
         // The entire 256 x 192 arena is reserved. The caller's already faded
@@ -191,6 +207,7 @@ private:
         p.controls(token_keys,pad);p.ledger();
         p.button({216,20,17,11},275,190);
         p.button({213,33,22,10},272,201);
+        if(preview)return; // the board has no START / Retire yet
         p.stamp({136,179,42,10},319,190,[&](uint32_t v){return v!=p.ledger_ground;});
         p.stamp({184,179,26,10},327,201,[&](uint32_t v){return v!=p.ledger_ground;});
     }

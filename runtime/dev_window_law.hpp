@@ -30,6 +30,7 @@
 #include <string>
 #include <vector>
 #include "dev_window_shop.hpp"
+#include "dev_jobs_portrait.hpp"
 #include "dev_ui_fade.hpp"
 #include "dev_window_hud.hpp" // the newly drawn Judge helm (viewer_hud::helm_art)
 
@@ -106,6 +107,7 @@ struct JudgeArt {
 };
 
 struct Assets {
+    viewer_jobs_portrait::Catalog jobs_portraits;
     std::vector<std::string> forbidden,privilege;
     Font font;JudgeArt judge; // v0.4 Judge card (optional: older files have neither)
     viewer_shop::ItemIcons icons; // 'ICON' + 'ICPL' (optional: older files have none)
@@ -114,7 +116,7 @@ struct Assets {
     bool ok() const{return static_cast<int>(forbidden.size())==forbidden_count && static_cast<int>(privilege.size())==privilege_count;}
     bool parse(const uint8_t* p,size_t n){
         forbidden.clear();privilege.clear();effects.clear();icons=viewer_shop::ItemIcons{};page_art=viewer_shop::PageArt{};
-        font=Font{};judge=JudgeArt{};
+        font=Font{};judge=JudgeArt{};jobs_portraits={};
         const uint8_t* fi=nullptr;const uint8_t* fc=nullptr;const uint8_t* fw=nullptr;const uint8_t* jb=nullptr;const uint8_t* jp=nullptr;
         size_t fi_n=0,fc_n=0,fw_n=0,jb_n=0,jp_n=0;
         const uint8_t* icon_data=nullptr;const uint8_t* icon_pal=nullptr;size_t icon_n=0,pal_n=0;
@@ -126,6 +128,7 @@ struct Assets {
         for(unsigned s=0;s<u16(6) && o+8<=n;++s){
             const size_t len=u32(o+4),body=o+8;
             if(body+len>n)return false;
+            if(std::memcmp(p+o,"FACE",4)==0)jobs_portraits.set(p+body,len);
             if(std::memcmp(p+o,"ICON",4)==0){icon_data=p+body;icon_n=len;}
             if(std::memcmp(p+o,"ICPL",4)==0){icon_pal=p+body;pal_n=len;}
             if(std::memcmp(p+o,"UIOB",4)==0){art_data=p+body;art_n=len;}
@@ -164,7 +167,10 @@ struct Assets {
 #endif
         if(!f)return false;
         std::vector<uint8_t> data;uint8_t buf[4096];size_t got;
-        while((got=std::fread(buf,1,sizeof buf,f))>0 && data.size()<(1u<<20))data.insert(data.end(),buf,buf+got);
+        while((got=std::fread(buf,1,sizeof buf,f))>0){
+            if(data.size()+got>(4u<<20)){std::fclose(f);return false;}
+            data.insert(data.end(),buf,buf+got);
+        }
         std::fclose(f);
         return parse(data.data(),data.size());
     }
@@ -174,6 +180,8 @@ struct Assets {
 // Panel characters beyond ASCII: arrows and comparison signs as control bytes,
 // inline element icons as 0x10 + element (1 fire .. 8 dark, the shop's order).
 constexpr char ch_up='\x01',ch_down='\x02',ch_le='\x03',ch_ge='\x04';
+static_assert(ch_up==viewer_shop::symbol_up && ch_down==viewer_shop::symbol_down,
+              "shop ability names use the card font's arrow codes");
 inline char from_codepoint(uint32_t cp){
     if(cp>=0x20 && cp<0x7f)return static_cast<char>(cp);
     switch(cp){
@@ -475,6 +483,74 @@ inline void render_card(const State& s,const Assets& a,uint32_t* out,int w,int h
         p.mark(o_mark,11,22,51,c_paper_light,c_mark_shade);
         if(a.font.ok())card_text(p,a.font,card_text_x,48,s.grant,ink_grant,text_right);
     }
+}
+
+// ---- the privilege-menu tab (v0.4.3 gap 6, owner choice B, Dec 8) --------------------------
+// Before a battle the game's "Select a clan privilege." list sits in the middle of the 16:9 field and
+// the Judge card (222 DS px) does not fit beside it (about 88 DS px free on the right). The same
+// objective and Forbidden law restacked as a narrow tab: the card's rows, colours, font, marks,
+// corners and soft edge, the text wrapped at spaces (a long objective such as "Defeat the Lord of
+// the Flowsand!" takes two lines). No Judge medallion and no privilege row (it is being chosen).
+constexpr int tab_w=100,tab_lines=2,tab_goal_x=28;
+inline int card_text_width(const Font& f,const char* s){
+    int w=0;
+    for(;s && *s;++s)w+=is_icon(*s)?8:f.advance(std::max(0,f.index(codepoint(*s))));
+    return w;
+}
+// Greedy wrap at spaces into at most `lines` lines of at most `width` px; the last line keeps the rest
+// (card_text cuts it at the edge). Always at least one line.
+inline std::vector<std::string> wrap_text(const Font& f,const char* s,int width,int lines){
+    std::vector<std::string> out(1);
+    for(const char* c=s;c && *c;){
+        const char* e=c;while(*e && *e!=' ')++e;
+        const std::string word(c,e);
+        std::string& line=out.back();
+        const std::string joined=line.empty()?word:line+" "+word;
+        if(line.empty() || card_text_width(f,joined.c_str())<=width || static_cast<int>(out.size())>=lines)line=joined;
+        else out.push_back(word);
+        c=*e?e+1:e;
+    }
+    return out;
+}
+struct TabRows {std::vector<std::string> goal,law;int bar=0,strip=0,paper=0,rule=0,h=0;};
+inline TabRows tab_rows(const State& s,const Assets& a,int w=tab_w){
+    TabRows t;
+    t.goal=wrap_text(a.font,s.objective,w-3-tab_goal_x,tab_lines);
+    t.law=wrap_text(a.font,s.law,w-3-card_text_x,tab_lines);
+    t.bar=16*static_cast<int>(t.goal.size());t.strip=t.bar+2;t.paper=t.strip+6;
+    t.rule=t.paper+16*static_cast<int>(t.law.size());t.h=t.rule+2;
+    return t;
+}
+inline int tab_height(const State& s,const Assets& a){return a.font.ok()?tab_rows(s,a).h:0;}
+inline void render_tab(const State& s,const Assets& a,uint32_t* out,int w,int h){
+    if(!out || w<=0 || h<=0 || !a.font.ok())return;
+    const Painter p{out,w,h};
+    p.box(0,0,w,h,card_clear);
+    const TabRows t=tab_rows(s,a,w);
+    auto row_colour=[&](int y){return y<t.bar?k_bar:y<t.strip?k_bar_edge:y<t.paper?k_strip:y<t.rule?k_paper:k_rule;};
+    for(int y=0;y<h;++y)for(int x=0;x<w;++x)if(card_inside(x,y,w,h))p.put(x,y,row_colour(y));
+    // The bar's bulge under the "!" tab and the tab itself, as on the card (one bar line lower per extra line).
+    for(int x=0;x<26;++x){
+        const double u=x/26.0;const int yb=t.bar+1+static_cast<int>(6.0*std::sqrt(std::max(0.0,1.0-u*u)));
+        for(int y=t.bar;y<yb+2 && y<h;++y)if(card_inside(x,y,w,h))p.put(x,y,y<yb?k_bar:k_bar_edge);
+    }
+    for(int y=0;y<21;++y)for(int x=0;x<24;++x){
+        const int dx=x-10,dy=y-6;
+        if(dx*dx+dy*dy<=13*13 && card_inside(x,y,w,h))p.put(x,y,k_tab);
+    }
+    for(int j=0;j<13;++j)for(int i=0;card_bang[j][i];++i)if(card_bang[j][i]=='#'){p.put(8+i,4+j,k_bang_shade);p.put(7+i,3+j,k_bang);}
+    auto inside=[&](int x,int y,int k){return dev_ui_fade::shape_inside(card_shape(w,h),x,y,k);};
+    dev_ui_fade::apply(out,w,h,k_paper,k_strip,1,inside);
+    dev_ui_fade::apply(out,w,h,k_bar,dev_ui_fade::light_of(k_bar),1,inside);
+    for(int y=0;y<h;++y)for(int x=0;x<w;++x)
+        if(card_inside(x,y,w,h) && (!card_inside(x-1,y,w,h) || !card_inside(x+1,y,w,h) || !card_inside(x,y-1,w,h) || !card_inside(x,y+1,w,h)))p.put(x,y,k_outline);
+    for(size_t i=0;i<t.goal.size();++i)card_text(p,a.font,tab_goal_x,16*static_cast<int>(i),t.goal[i].c_str(),ink_objective,w-3);
+    int lx=26; // FORBIDDEN in the shared pixel font, as on the card
+    for(const char* c="FORBIDDEN";*c;++c){const viewer_shop::Glyph* g=viewer_shop::glyph(*c);
+        for(int j=0;j<7 && g && g->row[j];++j)for(int i=0;g->row[j][i];++i)if(g->row[j][i]=='#')p.put(lx+i,t.strip+1+j,k_label_forbid);
+        lx+=viewer_shop::glyph_w(g)+1;}
+    p.mark(x_mark,11,22,t.strip+9,c_paper_light,c_mark_shade);
+    for(size_t i=0;i<t.law.size();++i)card_text(p,a.font,card_text_x,t.paper+16*static_cast<int>(i),t.law[i].c_str(),ink_law,w-3);
 }
 
 } // namespace viewer_law

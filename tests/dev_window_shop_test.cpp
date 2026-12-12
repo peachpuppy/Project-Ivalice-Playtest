@@ -61,7 +61,22 @@ static void copy(char* d,const char* s){std::snprintf(d,name_cap,"%s",s);}
 static std::vector<uint32_t> screen(uint32_t c){return std::vector<uint32_t>(256*192,c);}
 static void put(std::vector<uint32_t>& s,int x,int y,uint32_t c){s[static_cast<size_t>(y)*256+x]=c;}
 
+static void check_ability_arrows(){
+    // An authored list: the 53 letters, then up and down arrows (3 UTF-8 bytes each) and an accent.
+    std::vector<uint8_t> mem(ram_size,0);
+    const char list[]=" ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\xe2\x86\x91\xe2\x86\x93\xc3\x80";
+    const uint32_t at=ram_base+0x00340000;
+    std::memcpy(&mem[at-ram_base],list,sizeof(list));
+    const Ram r{mem.data()};
+    const uint8_t up=static_cast<uint8_t>(charset_head_len+1),down=up+1,accent=up+2;
+    CHECK(ability_char(r,at,up)==symbol_up && ability_char(r,at,down)==symbol_down);
+    CHECK(ability_char(r,at,accent)=='?' && ability_char(r,at,1)==' ' && ability_char(r,at,2)=='A');
+    CHECK(charset_char(r,at,up)=='?' && charset_char(r,at,down)=='?');   // other text keeps its old fallback
+    CHECK(ability_char(r,0,up)=='?' && ability_char(r,at,0)=='?');
+}
+
 int main(){
+    check_ability_arrows();
     // ---- layout: list at the left, panel at the right, whole-pixel grid ----
     {
         const Layout L=layout(1280,720);

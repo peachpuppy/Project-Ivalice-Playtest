@@ -259,6 +259,96 @@ int main(){
         CHECK(dev_ui::ribbon_next_block(0)==44 && dev_ui::ribbon_next_block(44)==104 && dev_ui::ribbon_next_block(104)==148);
         CHECK(dev_ui::ribbon_next_block(148)==-1 && dev_ui::ribbon_next_block(7)==-1);
     }
+    // v0.4.3 dialogue slide (owner: boxes overshoot, then settle). Bazaar tutorial, Wood Village
+    // shop, v043-fixes-02 polygon dump (frames 6416, 6420, 6424): the shopkeeper's box slides in
+    // from the right while it widens; the portrait follows. Texture identities as the runtime
+    // builds them (palette | format | depth): box 0x4e61ab, portrait 0x4681c5.
+    {
+        constexpr uint32_t box=0x4e61ab,face=0x4681c5;
+        auto card=[](int x0,int y0,int x1,int y1,uint32_t tex){Card c{x0,y0,x1,y1};c.tex=tex;return c;};
+        const std::vector<Card> f6416={card(187,18,298,81,box),card(159,18,186,81,box)};
+        const std::vector<Card> f6420={card(241,0,288,75,face),card(225,52,240,75,face),card(217,68,224,75,face),
+                                       card(92,18,288,81,box),card(64,18,91,81,box)};
+        const std::vector<Card> f6424={card(207,0,254,75,face),card(191,52,206,75,face),card(183,68,190,75,face),
+                                       card(58,18,254,81,box),card(30,18,57,81,box)};
+        std::array<dev_ui::Moved,dev_ui::max_moved> moved{};int moved_n=0;
+        auto frame=[&](const std::vector<Card>& f,dev_ui::Result& res,bool remember){
+            dev_ui::plan(f.data(),static_cast<int>(f.size()),43,res,remember?moved.data():nullptr,remember?moved_n:0);
+            if(remember)moved_n=dev_ui::remember_moved(f.data(),static_cast<int>(f.size()),res,moved.data());
+        };
+        // Before (no memory, the v0.4.2 rule): 6420 is taken for a banner and stays at its DS place.
+        dev_ui::Result a,b,c;
+        frame(f6416,a,false);frame(f6420,b,false);frame(f6424,c,false);
+        CHECK(a.dx[0]==43 && b.dx[3]==0 && b.bar[3] && c.dx[3]==44);
+        // The drawn left edge: 159+43=202, then 64 (past the resting 30+44=74), then 74: the overshoot.
+        CHECK(64+b.dx[4]<30+c.dx[4]);
+        // After: the box continues the card moved at 6416, so it moves with its portrait every frame.
+        frame(f6416,a,true);CHECK(moved_n==2);
+        frame(f6420,b,true);
+        for(size_t k=0;k<f6420.size();++k)CHECK(!b.bar[k] && b.dx[k]==43);
+        frame(f6424,c,true);
+        for(size_t k=0;k<f6424.size();++k)CHECK(!c.bar[k] && c.dx[k]==44);
+        // Monotonic: the left edge goes 202 -> 107 -> 74 and never passes its resting place.
+        CHECK(159+a.dx[1]>64+b.dx[4] && 64+b.dx[4]>30+c.dx[4]);
+        // Slide-out (the same frames in reverse): the box leaving past the edge stays a card too.
+        moved_n=0;frame(f6424,c,true);frame(f6420,b,true);
+        for(size_t k=0;k<f6420.size();++k)CHECK(!b.bar[k] && b.dx[k]==43);
+        // Banners never moved as cards stay bars; a moved card of another texture does not change that.
+        const Card banner=card(44,40,282,63,0x1234u);
+        const std::vector<Card> objective={banner};
+        moved_n=0;frame(f6424,c,true);frame(objective,a,true);CHECK(a.bar[0] && a.dx[0]==0);
+        // Same texture but elsewhere on the screen (no overlap): still a bar.
+        dev_ui::Moved far{0,150,40,170,0x1234u};
+        dev_ui::plan(objective.data(),1,43,a,&far,1);CHECK(a.bar[0]);
+        // The Attack header (frame 10790) after a frame that moved the height card: the header stays a bar.
+        std::vector<Card> hc=height_card,hb=header_bar;
+        for(Card& x:hc)x.tex=0x77u;
+        for(Card& x:hb)x.tex=0x99u;
+        std::vector<Card> both=hc;both.insert(both.end(),hb.begin(),hb.end());
+        moved_n=0;frame(hc,a,true);CHECK(moved_n==static_cast<int>(hc.size()));
+        frame(both,b,true);
+        for(size_t k=0;k<hc.size();++k)CHECK(b.dx[k]==-43 && !b.bar[k]);
+        for(size_t k=hc.size();k<both.size();++k)CHECK(b.dx[k]==0 && b.bar[k]);
+    }
+    // v0.4.3 Klesta intro law banner (v043-fixes-02 dump, frames 24030, 24031, 24039): it slides in
+    // from the right as a card group (core < 192 px) moved +43; at 24031 the core is 193 px wide and
+    // past the old edge. Before: a bar at its DS place, a 43 px jump mid-slide. After: still the
+    // moved card; at its rest (-4..282, both old edges) the shift eases to 0 by ease_step per frame,
+    // then the bar rule takes over (and the kept core reached the widened edge all along).
+    {
+        constexpr uint32_t bar=0xfe2247,medal=0xee2247,text=0xde2247;
+        auto card=[](int x0,int y0,int x1,int y1,uint32_t tex){Card c{x0,y0,x1,y1};c.tex=tex;return c;};
+        const std::vector<Card> f24030={card(99,64,114,127,bar),card(115,64,298,127,bar),card(67,64,98,127,bar),
+                                        card(76,54,107,117,medal),card(71,44,111,126,medal),card(109,62,235,77,text)};
+        const std::vector<Card> f24031={card(90,64,105,127,bar),card(106,64,298,127,bar),card(58,64,89,127,bar),
+                                        card(67,54,98,117,medal),card(62,44,102,126,medal),card(100,62,226,77,text)};
+        const std::vector<Card> rest={card(44,64,282,127,bar),card(28,64,43,127,bar),card(-4,64,27,127,bar),
+                                      card(3,51,37,119,medal),card(38,62,164,77,text)};
+        std::array<dev_ui::Moved,dev_ui::max_moved> moved{};int moved_n=0;
+        auto frame=[&](const std::vector<Card>& f,dev_ui::Result& res){
+            dev_ui::plan(f.data(),static_cast<int>(f.size()),43,res,moved.data(),moved_n);
+            dev_ui::ease_moves(f.data(),static_cast<int>(f.size()),res,moved.data(),moved_n);
+            moved_n=dev_ui::remember_moved(f.data(),static_cast<int>(f.size()),res,moved.data());
+        };
+        dev_ui::Result a,b;
+        dev_ui::plan(f24031.data(),static_cast<int>(f24031.size()),43,b);CHECK(b.bar[1] && b.dx[1]==0); // the v0.4.2 jump
+        frame(f24030,a);for(size_t k=0;k<f24030.size();++k)CHECK(!a.bar[k] && a.dx[k]==43);
+        frame(f24031,b);for(size_t k=0;k<f24031.size();++k)CHECK(!b.bar[k] && b.dx[k]==43);
+        int left=58+43,shift=43;
+        for(int step=0;step<12;++step){
+            dev_ui::Result c;frame(rest,c);
+            const int d=c.bar[0]?0:c.dx[0];
+            for(size_t k=0;k<rest.size();++k)CHECK((c.bar[k]?0:c.dx[k])==d); // the composition moves as one
+            CHECK(d<=shift && shift-d<=dev_ui::ease_step && d>=0);            // never jumps, never overshoots
+            CHECK(-4+d<=left);left=-4+d;shift=d;
+            // The kept core's last column reaches the widened edge (298) at every step.
+            if(!c.bar[0])CHECK(282+d+dev_ui::card_end_right(rest[0],d,43)>=298);
+        }
+        CHECK(shift==0);
+        dev_ui::Result z;frame(rest,z);CHECK(z.bar[0] && z.dx[0]==0); // at rest: the ws6 bar again
+    }
+    std::puts("dev_ui_shift: Klesta law banner glides in, no 43 px jump PASS");
+    std::puts("dev_ui_shift: sliding dialogue box never taken for a banner (no overshoot) PASS");
     std::puts("dev_ui_shift: area map badge and location panel PASS");
     std::puts("dev_ui_shift: area map frame pieces PASS");
     std::puts("dev_ui_shift: bar ends reach the widened edge PASS");

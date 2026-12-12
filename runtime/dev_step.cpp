@@ -81,7 +81,7 @@ void snapshot(uint64_t frame){
         require(fs::remove(slot/"top.bmp") && fs::remove(slot/"bottom.bmp") && fs::remove(slot),"step snapshot rotation failed");
     }
     require(dev_video_frames()==frame,"step framebuffer is not current");
-    dev_video_capture_presented(slot.string().c_str());
+    dev_video_capture_step_pair(slot.string().c_str());
 }
 void publish(uint64_t frame,const char* status,const char* reason,bool captured,bool transitions){
     const fs::path output=session.root/numbered("state-",session.seq,".json");

@@ -6,7 +6,9 @@
 
 namespace viewer_auction_bidding {
 
-enum class Presentation { native,live,hold,black,modal,closing_modal };
+// `preview` (v0.4.3, gap 8): the lot preview before a round, decided by the viewer from game
+// memory (dev_auction_preview.hpp); State::update never returns it.
+enum class Presentation { native,live,hold,black,modal,closing_modal,preview };
 struct Sample {unsigned x,y;uint32_t color;};
 // The board frame, its striped background and six fixed row labels are independent
 // of bids, clan names, the number of participants and the moving bonus markers.

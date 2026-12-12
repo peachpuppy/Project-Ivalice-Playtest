@@ -7,6 +7,7 @@
 #include "vram.h"
 #include "dev_snapshot.h"
 #include "dev_effect_bg.hpp"
+#include "dev_scaled_composite.hpp"
 #include "host_profile.h"
 #include "emu_profile.h"
 extern "C" {
@@ -36,6 +37,8 @@ static std::string sample_directory;
 static void configure_frame_samples();
 static void capture_sample_frame();
 static void capture_visible_if_requested();
+static bool render_scale_check();
+static std::string frame_directory(const char* variable); // reads one environment value (getenv_s on Windows)
 static std::chrono::steady_clock::time_point started;
 static double wall_seconds=5.0;
 int dev_set_wall_seconds(unsigned seconds){if(seconds>7200)return 0;wall_seconds=seconds?seconds:5;return 1;}
@@ -241,6 +244,7 @@ void dev_video_time(uint64_t ticks){
                 if(wide3d_width>256u && video_wide_gate_enabled())wide_gate_update();capture_visible_if_requested();
                 if(sample_next<sample_count && completed_frames==sample_frames[sample_next])capture_sample_frame();
                 if(vblank_callback)vblank_callback();
+                if(render_scale_check())dev_geometry_scaled_check();
                 dev_geometry_raster(192);dev_perf_frame(completed_frames);}
         }
         // Match the selected renderer's scanline latch point, before status HBlank.
@@ -489,7 +493,115 @@ const uint32_t* dev_video_presented_wide(unsigned screen,unsigned* width){
     ++wide_own_frames;
     return wide_own.data();
 }
+// Internal render scale (IVALICE_DEV_RENDER_SCALE=1..4, default 1 = off; presentation only,
+// runtime/dev_render_scale.hpp). IVALICE_DEV_RENDER_SCALE_CHECK=1 also draws every frame through
+// the tile path at scale 1 and compares it with the game's own 3D picture (self-test).
+unsigned dev_video_render_scale(){
+    static const unsigned scale=[]{const std::string text=frame_directory("IVALICE_DEV_RENDER_SCALE");const char* v=text.c_str();
+        if(!*v)return 1u;
+        if(v[1] || v[0]<'1' || v[0]>'4')dev_fail("IVALICE_DEV_RENDER_SCALE must be 1, 2, 3 or 4");
+        return static_cast<unsigned>(v[0]-'0');}();
+    return scale;
+}
+static bool render_scale_check(){
+    static const bool on=frame_directory("IVALICE_DEV_RENDER_SCALE_CHECK")=="1";
+    return on;
+}
+static std::vector<uint32_t> scaled_own;
+static unsigned long long scaled_frames,scaled_refused_frames,scaled_px_3d,scaled_px_all;
+static uint64_t fine_live_samples, fine_raster_ns, fine_compose_ns;
+static uint64_t fine_clock_ns(){
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+// Diagnostic for captures: which presented pixels used the scaled 3D render (mask), why the others did not.
+static std::vector<uint32_t> scaled_mask;static unsigned scaled_no_alpha,scaled_mismatch,scaled_samples;
+// What the presented picture shows for a 3D-layer colour at wide column `col` of row `y` when no
+// 2D layer covers it: the same conversion, light layer, BLDY fade and master brightness the wide
+// side strips use (dev_video_presented_wide).
+static uint32_t present_3d(uint32_t c,unsigned col,unsigned y,unsigned slot){
+    return master_bright(blend_bright(rgb_from_3d(effect_frame[slot]?light_rows[slot][y].combine(c,col):c),frame_regs[slot][1],frame_regs[slot][2]),frame_master[slot]);
+}
+// Called right after a frame is complete (line 192, before the VBlank swap), like the capture and
+// the viewer's present. Each presented pixel that equals the 3D layer's own colour there (no 2D
+// layer on top, no blend) is replaced by the N x N pixels of the sharper 3D render; every other
+// pixel (2D text and panels, blends) is enlarged with nearest neighbour.
+static const uint32_t* presented_scaled(const uint32_t* presented,unsigned w1,
+                                        unsigned* width,unsigned* height,bool capture_diagnostics){
+    const unsigned n=dev_video_render_scale();
+    if(n<2u || !completed_frames)return nullptr;
+    if(!presented || w1<256u || w1>448u)return nullptr;
+    const unsigned rw=dev_geometry_enabled()?dev_geometry_width():256u;
+    static const bool measure=[]{
+        const char* value=std::getenv("IVALICE_DEV_FINE_TIMING");
+        return value && !std::strcmp(value,"1");
+    }();
+    const bool timed=measure && !capture_diagnostics;
+    const uint64_t raster_start=timed?fine_clock_ns():0;
+    unsigned hw=0,hh=0,refused=0;
+    const uint32_t* hi=(dev_geometry_enabled() && w1<=rw)?dev_geometry_scaled_frame(n,&hw,&hh,&refused):nullptr;
+    const uint64_t compose_start=timed?fine_clock_ns():0;
+    if(!hi)++scaled_refused_frames;
+    // Windows can draw the original frame directly when the scene cannot use
+    // the fine renderer. Diagnostic captures still emit the enlarged fallback.
+    if(!hi && !capture_diagnostics)return nullptr;
+    const unsigned off=hi?(rw-w1)/2u:0u,ow=w1*n,slot=static_cast<unsigned>((completed_frames-1u)&1u);
+    scaled_own.resize(static_cast<size_t>(ow)*192u*n);
+    if(capture_diagnostics){
+        scaled_mask.resize(static_cast<size_t>(w1)*192u);
+        scaled_no_alpha=scaled_mismatch=scaled_samples=0;
+    }
+    for(unsigned y=0;y<192u;++y){
+        const uint32_t* line3d=hi?dev_geometry_wide_line(static_cast<int>(y)):nullptr;
+        for(unsigned x=0;x<w1;++x){
+            const uint32_t c=presented[static_cast<size_t>(y)*w1+x]&0xffffffu; // the 2D composite sets the top byte; compare colour only
+            const unsigned col=x+off;
+            const bool pure=line3d && (line3d[col]>>24) && present_3d(line3d[col],col,y,slot)==c;
+            scaled_px_3d+=pure;++scaled_px_all;
+            if(capture_diagnostics){
+                const bool has_geometry=line3d && (line3d[col]>>24);
+                scaled_mask[static_cast<size_t>(y)*w1+x]=pure?0xffffffu:has_geometry?0x800000u:0x000080u;
+                if(line3d && !has_geometry)++scaled_no_alpha;
+                if(has_geometry && !pure){
+                    ++scaled_mismatch;
+                    if(scaled_samples<6 && !(x%37) && !(y%23)){
+                        ++scaled_samples;
+                        std::fprintf(stderr,"DEV_RENDER_SCALE_MISMATCH x=%u y=%u presented=%06x expected=%06x raw3d=%08x\n",
+                                     x,y,c,present_3d(line3d[col],col,y,slot),line3d[col]);
+                    }
+                }
+            }
+            auto* dst=scaled_own.data()+static_cast<size_t>(y)*n*ow+x*n;
+            const auto* src=pure?hi+static_cast<size_t>(y)*n*hw+col*n:nullptr;
+            scaled_composite::write_block(dst,ow,n,c,src,hw,[&](uint32_t pixel){
+                return present_3d(pixel,col,y,slot);
+            });
+        }
+    }
+    ++scaled_frames;
+    if(timed){
+        ++fine_live_samples;
+        fine_raster_ns+=compose_start-raster_start;
+        fine_compose_ns+=fine_clock_ns()-compose_start;
+    }
+    if(width)*width=ow;
+    if(height)*height=192u*n;
+    return scaled_own.data();
+}
+const uint32_t* dev_video_presented_scaled(const uint32_t* native,unsigned native_width,unsigned* width,unsigned* height){
+    return presented_scaled(native,native_width,width,height,false);
+}
 void dev_video_shutdown(){
+    if(fine_live_samples)
+        std::fprintf(stderr,"DEV_FINE_TIMING live=%llu raster_ms_per_frame=%.3f compose_ms_per_frame=%.3f\n",
+            static_cast<unsigned long long>(fine_live_samples),
+            static_cast<double>(fine_raster_ns)/(1e6*fine_live_samples),
+            static_cast<double>(fine_compose_ns)/(1e6*fine_live_samples));
+    if(dev_video_render_scale()>1u || render_scale_check()){
+        dev_geometry_scaled_report();
+        std::fprintf(stderr,"DEV_RENDER_SCALE_PRESENT scale=%u frames=%llu refused=%llu pixels_3d=%llu pixels=%llu\n",
+            dev_video_render_scale(),scaled_frames,scaled_refused_frames,scaled_px_3d,scaled_px_all);
+    }
     if(effect_trace)std::fprintf(stderr,"DEV_EFFECT_VERIFY_TOTAL frames=%llu rows=%llu differing_pixels=%llu\n",
         checked_light_frames,checked_light_rows,light_pixels_different);
     if(wide3d_width>256u){
@@ -572,7 +684,7 @@ uint32_t dev_video_read(unsigned cpu,uint32_t a,unsigned n){
     if((a&0xfffu)>=0x68 && (a&0xfffu)<0x6c)dev_fail("main-memory display FIFO unsupported");
     return nds_gpu2d_read(a,n);
 }
-static void save_framebuffer(const char* directory);
+static void save_framebuffer(const char* directory,bool diagnostics=true);
 static std::string frame_directory(const char* variable){
 #ifdef _WIN32
     size_t size=0;if(getenv_s(&size,nullptr,0,variable) || !size || size>32768)return {};
@@ -651,14 +763,18 @@ void dev_video_snapshot_loaded(){
     if(sample_next<sample_count && sample_frames[sample_next]==completed_frames)capture_sample_frame();
 }
 void dev_video_capture_presented(const char* directory){if(!completed_frames)dev_fail("no completed video frame");save_framebuffer(directory);}
+void dev_video_capture_step_pair(const char* directory){
+    if(!completed_frames)dev_fail("no completed video frame");
+    save_framebuffer(directory,false);
+}
 void dev_video_capture(const char* directory){
     nds_gpu2d_start_frame();nds_gpu2d_render_frame();nds_gpu2d_vblank();nds_gpu2d_finish_frame();
     save_framebuffer(directory);
 }
-static void save_bmp(const std::filesystem::path& path,const uint32_t* pixels,unsigned width){
-    std::vector<uint8_t> rgba(static_cast<size_t>(width)*192u*4u);
-    for(size_t i=0;i<static_cast<size_t>(width)*192u;++i){rgba[4*i]=static_cast<uint8_t>(pixels[i]>>16);rgba[4*i+1]=static_cast<uint8_t>(pixels[i]>>8);rgba[4*i+2]=static_cast<uint8_t>(pixels[i]);rgba[4*i+3]=255;}
-    FrameRgba8 f{rgba.data(),rgba.size(),width,192,width*4u};auto size=frame_bmp_size(&f);
+static void save_bmp(const std::filesystem::path& path,const uint32_t* pixels,unsigned width,unsigned height=192u){
+    std::vector<uint8_t> rgba(static_cast<size_t>(width)*height*4u);
+    for(size_t i=0;i<static_cast<size_t>(width)*height;++i){rgba[4*i]=static_cast<uint8_t>(pixels[i]>>16);rgba[4*i+1]=static_cast<uint8_t>(pixels[i]>>8);rgba[4*i+2]=static_cast<uint8_t>(pixels[i]);rgba[4*i+3]=255;}
+    FrameRgba8 f{rgba.data(),rgba.size(),width,height,width*4u};auto size=frame_bmp_size(&f);
     if(size.status!=FRAME_BMP_OK)dev_fail("BMP size");
     std::vector<uint8_t> encoded(size.size);
     if(frame_bmp_encode(&f,encoded.data(),encoded.size()).status!=FRAME_BMP_OK)dev_fail("BMP encode");
@@ -672,10 +788,12 @@ static void save_bmp(const std::filesystem::path& path,const uint32_t* pixels,un
     auto written=std::fwrite(encoded.data(),1,encoded.size(),file);auto closed=std::fclose(file);
     if(written!=encoded.size() || closed)dev_fail("BMP write");
 }
-static void save_framebuffer(const char* directory){
+static void save_framebuffer(const char* directory,bool diagnostics){
     std::filesystem::path out(directory);
     if(!std::filesystem::create_directory(out))dev_fail("capture output must be fresh");
     for(int screen=0;screen<2;++screen)save_bmp(out/(screen?"bottom.bmp":"top.bmp"),nds_gpu2d_framebuffer(screen),256u);
+    // The interactive controller recycles exactly these two files in each slot.
+    if(!diagnostics)return;
     // Widescreen prototype: also the presented wide lower screen (diagnostic; the
     // guest's own 256-pixel screens above are unchanged).
     if(wide3d_width>256u && completed_frames){
@@ -699,5 +817,17 @@ static void save_framebuffer(const char* directory){
         }
         std::fprintf(stderr,"DEV_VIDEO_WIDE_FRAME frame=%llu presented=%u gate=%d cover_left=%u%% cover_right=%u%%\n",
             static_cast<unsigned long long>(completed_frames),width,wide_gate,wide_cover[0],wide_cover[1]);
+    }
+    if(frame_directory("IVALICE_DEV_SPRITE_DUMP")=="1")dev_geometry_sprite_dump((out/"sprites.txt").string().c_str());
+    // Internal render scale: the presented lower screen at scale (scaled.bmp).
+    if(dev_video_render_scale()>1u && completed_frames){
+        unsigned width=0,height=0,native_width=256;
+        const uint32_t* native=dev_video_presented_wide(1u,&native_width);
+        const uint32_t* scaled=presented_scaled(native,native_width,&width,&height,true);
+        if(scaled)save_bmp(out/"scaled.bmp",scaled,width,height);
+        if(scaled && !scaled_mask.empty())save_bmp(out/"scaled-mask.bmp",scaled_mask.data(),width/dev_video_render_scale());
+        std::fprintf(stderr,"DEV_RENDER_SCALE_PIXELS no_3d=%u not_equal=%u\n",scaled_no_alpha,scaled_mismatch);
+        std::fprintf(stderr,"DEV_RENDER_SCALE_FRAME frame=%llu scale=%u size=%ux%u\n",
+            static_cast<unsigned long long>(completed_frames),dev_video_render_scale(),width,height);
     }
 }

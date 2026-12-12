@@ -79,7 +79,11 @@ int main(){
         Pacer pacer;pacer.origin=FakeClock::current;uint64_t frame=0;
         pacer.press();
         const auto fast=run(pacer,frame,600,microseconds(2000));
-        check(fast==600*microseconds(2000),"held fast-forward runs unpaced");
+        const auto cap=std::chrono::duration_cast<FakeClock::duration>(viewer_pacing::fast_period);
+        check(fast>=599*cap && fast<=600*cap,"held fast-forward on a fast host is capped at 3x real time");
+        check(3*fast>=600*period-period && 3*fast<=600*period+period,"600 capped frames take a third of their real time");
+        const auto slow=run(pacer,frame,600,microseconds(8000));
+        check(slow==600*microseconds(8000),"a host slower than 3x fast-forwards as fast as it can");
         pacer.release();
         const auto after=run(pacer,frame,600,microseconds(2000));
         check(after>=600*period-period && after<=600*period,"release returns to real time without burst");
@@ -105,7 +109,10 @@ int main(){
     {   // A player holding fast-forward during F8 stays unpaced until key-up.
         Pacer pacer;const auto now=FakeClock::current;
         pacer.press();pacer.snapshot_loaded();
-        check(pacer.deadline(19300,now)==now && pacer.deadline(19301,now)==now,"F8 preserves held fast-forward");
+        const auto cap=std::chrono::duration_cast<FakeClock::duration>(viewer_pacing::fast_period);
+        check(pacer.deadline(19300,now)==now && pacer.deadline(19301,now)==now+cap,"F8 preserves held fast-forward (3x timeline)");
+        pacer.snapshot_loaded();
+        check(pacer.deadline(400,now)==now && pacer.deadline(401,now)==now+cap,"F8 during fast-forward restarts the fast timeline, no stall");
         pacer.release();
         check(pacer.deadline(19302,now)==now && pacer.deadline(19303,now)==now+period,"release after F8 resumes normal pacing");
     }
@@ -159,6 +166,22 @@ int main(){
             return pacer.rebases;
         };
         check(overruns(true)==overruns(false) && overruns(true)>0,"overrunning frames rebase alike in both orders");
+    }
+    { // fast-forward drawing: about one picture per frame period, every frame otherwise
+        using FastPaint=viewer_pacing::FastPaint<FakeClock>;
+        FastPaint paint;
+        int drawn=0;
+        for(int i=0;i<60;++i){FakeClock::current+=milliseconds(16);if(paint.due(false,FakeClock::current))++drawn;}
+        check(drawn==60 && paint.skipped==0,"normal speed draws every frame");
+        // A screen limited to its refresh would hold each draw; fast-forward frames take 4 ms
+        // of game work, so 250 run in one second, of which only every fifth is drawn.
+        drawn=0;int frames=0;
+        for(int i=0;i<250;++i){FakeClock::current+=milliseconds(4);++frames;if(paint.due(true,FakeClock::current))++drawn;}
+        check(drawn>=45 && drawn<=61,"fast-forward draws at most about 60 pictures per second");
+        check(paint.skipped==static_cast<uint64_t>(frames-drawn),"every undrawn fast-forward frame is counted");
+        // Releasing fast-forward draws the very next frame.
+        FakeClock::current+=milliseconds(1);
+        check(paint.due(false,FakeClock::current),"releasing fast-forward draws the next frame at once");
     }
     if(failures){std::fprintf(stderr,"dev_window_pacing: %d failure(s)\n",failures);return EXIT_FAILURE;}
     std::puts("dev_window_pacing: all checks passed");

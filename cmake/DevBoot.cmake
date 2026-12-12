@@ -168,6 +168,14 @@ if(BUILD_TESTING)
     "$<TARGET_FILE:dev_mods_test>" "${CMAKE_CURRENT_BINARY_DIR}/dev_mods_fixture")
   add_test(NAME mod_planner_python COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tests"
     -p "test_ivalice_mods.py")
+  add_executable(dev_scaled_composite_test tests/dev_scaled_composite_test.cpp)
+  target_include_directories(dev_scaled_composite_test PRIVATE runtime)
+  target_compile_features(dev_scaled_composite_test PRIVATE cxx_std_20)
+  ivalice_warnings(dev_scaled_composite_test)
+  add_test(NAME dev_scaled_composite COMMAND dev_scaled_composite_test)
+  # High-resolution sprite pack builder (tools/make_sprite_pack.py; authored data only).
+  add_test(NAME sprite_pack_python COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+    -p "test_sprite_pack.py")
   # Native slice scheduler policy (header-only; docs/DESIGN_NATIVE_SLICE_01.md).
   add_executable(dev_native_slice_test tests/dev_native_slice_test.c)
   target_include_directories(dev_native_slice_test PRIVATE runtime)
@@ -237,12 +245,21 @@ if(BUILD_TESTING)
   add_test(NAME dev_perf_cpu COMMAND dev_perf_cpu_test)
   # Portable viewer helpers: gamepad decoding, audio stretcher, speed readout, pacing,
   # pacing wait (its Windows timer part is compiled only on Windows), screen layout.
-  foreach(viewer_helper IN ITEMS gamepad stretch speed pacing wait layout hud shop shop_cards item_cards fitting_cards auction_bidding auction_bidding_state auction_bidding_controls clan system)
+  foreach(viewer_helper IN ITEMS gamepad stretch speed pacing wait layout hud law shop shop_cards item_cards fitting fitting_cards jobs auction_bidding auction_bidding_state auction_bidding_controls auction_preview pub_trials clan system)
     add_executable(dev_window_${viewer_helper}_test tests/dev_window_${viewer_helper}_test.cpp)
     target_include_directories(dev_window_${viewer_helper}_test PRIVATE runtime)
     target_compile_features(dev_window_${viewer_helper}_test PRIVATE cxx_std_20)
     ivalice_warnings(dev_window_${viewer_helper}_test)
     add_test(NAME dev_window_${viewer_helper} COMMAND dev_window_${viewer_helper}_test)
+  endforeach()
+  # 16:9 battle HUD grouping (dev_ui_shift.hpp) and System menu layout (dev_ui_system.hpp):
+  # header-only, measured on real polygon dumps; until v0.4.3 these were built by hand.
+  foreach(ui_helper IN ITEMS ui_shift ui_system)
+    add_executable(dev_${ui_helper}_test tests/dev_${ui_helper}_test.cpp)
+    target_include_directories(dev_${ui_helper}_test PRIVATE runtime)
+    target_compile_features(dev_${ui_helper}_test PRIVATE cxx_std_20)
+    ivalice_warnings(dev_${ui_helper}_test)
+    add_test(NAME dev_${ui_helper} COMMAND dev_${ui_helper}_test)
   endforeach()
   # Shared sound playback (Windows: WASAPI output; Linux: SDL output through
   # runtime/dev_window_audio_compat.hpp). The test uses a fake output on both.
@@ -256,6 +273,13 @@ if(BUILD_TESTING)
     target_compile_features(dev_window_paint_test PRIVATE cxx_std_20)
     target_link_libraries(dev_window_paint_test PRIVATE user32 gdi32 ole32 dev_perf)
     add_test(NAME dev_window_paint COMMAND dev_window_paint_test)
+    # v0.4.3 Direct3D 11 presenter: the same pictures through GDI and the GPU must be identical
+    # (WARP is used where no hardware device exists; no window is shown).
+    add_executable(dev_window_gpu_present_test tests/dev_window_gpu_present_test.cpp runtime/dev_window_audio.cpp)
+    target_include_directories(dev_window_gpu_present_test PRIVATE runtime)
+    target_compile_features(dev_window_gpu_present_test PRIVATE cxx_std_20)
+    target_link_libraries(dev_window_gpu_present_test PRIVATE user32 gdi32 ole32 dev_perf)
+    add_test(NAME dev_window_gpu_present COMMAND dev_window_gpu_present_test)
   endif()
 endif()
 option(IVALICE_DEV_SOFTWARE_3D "Optional local-development GPL3+ software geometry device" OFF)

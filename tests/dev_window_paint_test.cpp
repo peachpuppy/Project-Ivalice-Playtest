@@ -147,7 +147,13 @@ static void check_single(){
       bool gold=false;for(int x=hp.lip.x;x<hp.lip.x+hp.lip.w;++x)gold|=at(x,hp.lip.y+viewer_hud::ds_to_px(hp,1)+1)==RGB(0xf7,0xdf,0x65);
       CHECK(gold);                                                                      // marker inside the lip
       CHECK(at(hp.helm.x+viewer_hud::ds_to_px(hp,1)+1,hp.helm.y+viewer_hud::ds_to_px(hp,6))==RGB(0x14,0x4d,0x7d)); // helm plate
-      CHECK(at(hp.law.x+hp.law.w/2,hp.law.y+hp.law.h/2)==RGB(0xeb,0xd3,0x8a)); } // law panel (header)
+      CHECK(at(hp.law.x+hp.law.w/2,hp.law.y+hp.law.h/2)==RGB(0xeb,0xd3,0x8a)); // law panel (header)
+      // Widescreen (owner, 2026-12-06: never an older draft): the law is not readable here
+      // (law.ok false), so no panel at all; the battlefield shows where the old crop was.
+      CHECK(!window.law.ok);window.wide_mode=true;CHECK(compose_frame(&window,target,area));
+      CHECK(at(hp.law.x+hp.law.w/2,hp.law.y+hp.law.h/2)==RGB(255,0,0));
+      CHECK(at(hp.law.x+4,hp.law.y+4)==RGB(255,0,0));
+      window.wide_mode=false;CHECK(compose_frame(&window,target,area)); }
     std::fill(window.pixels.begin(),window.pixels.begin()+256*192,0x00002830);   // blue info page
     window.pixels[4*256+60]=0x000082a2;window.pixels[4*256+200]=0x0000598a;
     for(int i=0;i<10;++i)window.hud.update(window.pixels.data());CHECK(window.hud.page==viewer_hud::Page::info);
@@ -355,7 +361,7 @@ static void check_dpi_and_place(){
     }else std::fprintf(stderr,"paint test: saved place not used here (%s)\n",chosen.source);
     // A place on a monitor that is gone is ignored: the default size, on a monitor.
     std::filesystem::remove(place,ignore);
-    {std::ofstream out(place,std::ios::binary);out<<"[single]\nx = -100000\ny = 50\nwidth = 320\nheight = 180\n";}
+    {std::ofstream out(std::filesystem::path(place),std::ios::binary);out<<"[single]\nx = -100000\ny = 50\nwidth = 320\nheight = 180\n";}
     chosen=choose_placement(&window);
     CHECK(std::strcmp(chosen.source,"default-saved-offscreen")==0 && chosen.w%16==0 && chosen.h*16==chosen.w*10);
     std::vector<MonitorArea> monitors;EnumDisplayMonitors(nullptr,nullptr,add_monitor,reinterpret_cast<LPARAM>(&monitors));
@@ -366,6 +372,13 @@ static void check_dpi_and_place(){
     window.layout=viewer_layout::Options{};CHECK(std::strcmp(place_section(&window),"standard")==0);
     window.layout=viewer_layout::parse("single-hud");window.wide_mode=true;CHECK(std::strcmp(place_section(&window),"widescreen")==0);
     chosen=choose_placement(&window);CHECK(chosen.w*9==chosen.h*16); // exact 16:9 by default
+    // Battle in 16:9: the edge cards move outward, except in the R3 / I classic view, which shows
+    // the true DS lower screen (owner, 2026-12-06).
+    window.wide_w=342;window.hud.battle_open=true;
+    CHECK(dev_window_wide_hud(&window));
+    window.layout.info=true;CHECK(classic_view(&window) && !dev_window_wide_hud(&window));
+    window.layout.info=false;CHECK(dev_window_wide_hud(&window));
+    window.hud.battle_open=false;window.wide_w=256;
     window.layout=viewer_layout::parse("single");window.wide_mode=false;
     window.place_path.clear();
     CHECK(DestroyWindow(handle));CHECK(UnregisterClassW(type.lpszClassName,instance));

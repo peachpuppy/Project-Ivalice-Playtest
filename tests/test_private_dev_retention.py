@@ -72,6 +72,46 @@ class RetentionTests(unittest.TestCase):
             with self.assertRaises(ValueError): self.call()
         self.assertFalse(list(self.root.glob('*.lock')))
 
+    def dead_pid(self):
+        import subprocess
+        child = subprocess.Popen([sys.executable, '-c', 'pass'])
+        child.wait()
+        return child.pid
+
+    def test_process_liveness(self):
+        import os
+        self.assertTrue(retention.pid_alive(os.getpid()))
+        self.assertFalse(retention.pid_alive(self.dead_pid()))
+        self.assertFalse(retention.pid_alive(0))
+
+    def test_crashed_session_with_reused_id_does_not_block_the_next_run(self):
+        import os
+        stale = self.root / ('.ivalice-active-run-%d.lock' % os.getpid())
+        stale.write_text(str(os.getpid()))
+        with retention.activity(self.root, 'run'):
+            self.assertTrue(stale.exists())
+            with self.assertRaises(FileExistsError):
+                with retention.activity(self.root, 'run'): pass  # Same live process: still refused.
+        self.assertFalse(list(self.root.glob('*.lock')))
+
+    def test_exclusive_replaces_only_a_dead_holder(self):
+        import os
+        lock = self.root / retention.LOCK
+        lock.write_text(str(self.dead_pid()))
+        with retention.exclusive(self.root):
+            self.assertEqual(lock.read_text(), str(os.getpid()))
+        self.assertFalse(lock.exists())
+        for holder in (str(os.getppid()), 'not-a-pid'):
+            lock.write_text(holder)
+            with self.assertRaises(FileExistsError):
+                with retention.exclusive(self.root): pass
+            self.assertEqual(lock.read_text(), holder)
+            lock.unlink()
+        stale_other = self.root / '.ivalice-active-run-42.lock'
+        stale_other.touch()  # Another id's lease still blocks cleanup; it never blocks a new run.
+        with retention.activity(self.root, 'run'): pass
+        with self.assertRaises(ValueError): self.call()
+
     def test_missing_manifest_or_existing_manifest_deletes_nothing(self):
         with self.assertRaises(ValueError): self.call(apply=True)
         self.manifest.write_text('existing evidence')

@@ -169,6 +169,72 @@ void check_audio(DevWindow* window) {
     audio.close();CHECK(!audio.enabled());
     out.shutdown();out.shutdown();CHECK(!out.device && !out.initialized);
 }
+uint32_t pixel_at(DevWindow* window,int x,int y) {
+    uint32_t value=0;const SDL_Rect one{x,y,1,1};
+    CHECK(SDL_RenderReadPixels(window->renderer,&one,SDL_PIXELFORMAT_RGB888,&value,4)==0);
+    return value&0xffffff;
+}
+// v0.4.3 widescreen on Linux: the same 16:9 card rule as the Windows viewer (a ready card fills the
+// 16:9 box), the classic two-screen view, and the developer capture switch writing the presented picture.
+void check_widescreen() {
+    SDL_setenv("IVALICE_DEV_LAYOUT","single-hud",1);SDL_setenv("IVALICE_DEV_WIDE","1",1);
+    SDL_setenv("IVALICE_DEV_WIDE_ASSETS","/nonexistent/wide-assets.ivwa",1);
+    const auto dir=std::filesystem::temp_directory_path()/("ivalice-sdl-capture-"+std::to_string(static_cast<long long>(SDL_GetTicks())));
+    std::filesystem::create_directories(dir);
+    SDL_setenv("IVALICE_DEV_WINDOW_CAPTURE_DIR",dir.string().c_str(),1);
+    SDL_setenv("IVALICE_DEV_WINDOW_CAPTURE_FRAMES","7,8",1);
+    DevWindow* window=dev_window_create(nullptr);CHECK(window);
+    CHECK(window->wide_mode && hud_mode(window) && window->captures.pending.size()==2);
+    SDL_SetWindowSize(window->handle,1280,800);pump(window);
+    int w=0,h=0;output_size(window,w,h);CHECK(w==1280 && h==800);
+    const viewer_layout::Rect box=layout_box(window,w,h);CHECK(box.w==1280 && box.h==720 && box.y==40);
+    // A ready card covers the whole 16:9 box; the bars outside it stay black.
+    std::fill(window->pixels.begin(),window->pixels.begin()+256*192,0x00ff0000);
+    std::fill(window->pixels.begin()+256*192,window->pixels.end(),0x000000ff);
+    window->jobs_cards.visible=true;
+    window->jobs_cards.canvas.assign(static_cast<size_t>(viewer_clan::width)*viewer_clan::height,0x00123456);
+    window->jobs_cards.canvas[0]=0x00abcdef; // the card's own top-left pixel lands at the box's corner
+    CHECK(menu_view(window).canvas==&window->jobs_cards.canvas);
+    CHECK(render_frame(window));
+    CHECK(pixel_at(window,640,400)==0x123456 && pixel_at(window,1279,759)==0x123456);
+    CHECK(pixel_at(window,0,40)==0xabcdef && pixel_at(window,2,42)==0xabcdef);
+    CHECK(pixel_at(window,640,10)==0 && pixel_at(window,640,790)==0);
+    // A card button press reaches the game as a latched DS button only through the card's own map.
+    CHECK(menu_button_at(window,box.w,box.h,-1,10)==0);
+    // Classic view (I / R3): both original screens side by side, upper left, lower (stylus) right.
+    window->jobs_cards.visible=false;window->layout.info=true;
+    CHECK(classic_view(window) && render_frame(window));
+    CHECK(pixel_at(window,320,400)==0xff0000 && pixel_at(window,960,400)==0x0000ff);
+    window->layout.info=false;
+    // Capture: the requested frames are written once, at the presented size.
+    std::array<uint32_t,256*192> upper{},lower{};upper.fill(0x00ff0000);lower.fill(0x000000ff);
+    focus(window,true);
+    for(uint64_t frame=6;frame<=9;++frame)CHECK(dev_window_present(window,upper.data(),lower.data(),frame));
+    for(int frame:{7,8}){
+        const auto file=dir/("window-frame-"+std::to_string(frame)+".bmp");
+        std::error_code ec;
+        CHECK(std::filesystem::file_size(file,ec)==54u+1280u*800u*4u);
+        std::filesystem::remove(file,ec);
+    }
+    CHECK(window->captures.pending.empty() && window->presented_single);
+    // A held frame (previous picture kept on screen) is saved as the last presented picture.
+    {
+        viewer_capture::Frames held;held.directory=dir;held.pending={20,30,400};
+        CHECK(!held.near(150) && held.near(19) && held.near(30) && !held.near(31,100));
+        CHECK(!held.save_kept(20) && held.pending.size()==2); // nothing presented yet: dropped, not invented
+        const std::array<uint32_t,4> px{1,2,3,4};held.keep(px.data(),2,2);
+        CHECK(held.save_kept(30) && held.pending.size()==1);
+        const auto file=dir/"window-frame-30.bmp";std::error_code ec;
+        CHECK(std::filesystem::file_size(file,ec)==54u+16u);
+        std::filesystem::remove(file,ec);
+    }
+    CHECK(!dev_window_wide_hud(window)); // no battle on screen: the runtime keeps every HUD piece at its DS place
+    dev_window_snapshot_loaded(window);CHECK(!window->presented_single && !window->jobs_cards.visible);
+    dev_window_destroy(window);
+    std::error_code ec;std::filesystem::remove(dir,ec);
+    for(const char* name:{"IVALICE_DEV_LAYOUT","IVALICE_DEV_WIDE","IVALICE_DEV_WIDE_ASSETS",
+                          "IVALICE_DEV_WINDOW_CAPTURE_DIR","IVALICE_DEV_WINDOW_CAPTURE_FRAMES"})CHECK(::unsetenv(name)==0);
+}
 } // namespace
 
 int main() {
@@ -190,5 +256,7 @@ int main() {
     window=dev_window_create(nullptr);CHECK(window);
     CHECK(std::strcmp(std::getenv("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD"),"1")==0);
     dev_window_destroy(window);
-    std::puts("SDL viewer authored pixels, input, pacing, audio and lifecycle: PASS");
+    check_widescreen();
+    CHECK(SDL_WasInit(SDL_INIT_VIDEO|SDL_INIT_GAMECONTROLLER|SDL_INIT_AUDIO)==0);
+    std::puts("SDL viewer authored pixels, input, pacing, audio, widescreen cards, capture and lifecycle: PASS");
 }

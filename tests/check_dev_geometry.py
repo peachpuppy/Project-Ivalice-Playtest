@@ -1,6 +1,7 @@
 """Check authored 3D pixels after the existing 2D compositor and BMP writer."""
 from collections import Counter
 from pathlib import Path
+import os
 import struct
 import subprocess
 import sys
@@ -8,8 +9,25 @@ import tempfile
 
 with tempfile.TemporaryDirectory(prefix='authored-gx-', dir=sys.argv[2]) as temporary:
     output = Path(temporary) / 'frame'
-    result = subprocess.run([sys.argv[1], str(output)], capture_output=True, text=True, timeout=10)
+    step = Path(temporary) / 'step'
+    wide = Path(temporary) / 'wide'
+    wide_step = Path(temporary) / 'wide-step'
+    wide_test = os.environ.get('IVALICE_DEV_WIDE') == '1'
+    args = [sys.argv[1], str(output), str(step)]
+    if wide_test:
+        args.extend((str(wide), str(wide_step)))
+    result = subprocess.run(args, capture_output=True, text=True, timeout=10,
+                            env=dict(os.environ, IVALICE_DEV_SPRITE_DUMP='1', IVALICE_DEV_WIDE_GATE='0'))
     assert result.returncode == 0, (result.stdout, result.stderr)
+    assert (output / 'sprites.txt').is_file()
+    if wide_test:
+        assert (wide / 'wide.bmp').is_file()
+        assert {p.name for p in wide_step.iterdir()} == {'top.bmp', 'bottom.bmp'}
+        for name in ('top.bmp', 'bottom.bmp'):
+            assert (wide_step / name).read_bytes() == (wide / name).read_bytes()
+    assert {p.name for p in step.iterdir()} == {'top.bmp', 'bottom.bmp'}
+    for name in ('top.bmp', 'bottom.bmp'):
+        assert (step / name).read_bytes() == (output / name).read_bytes()
     raw = (output / 'top.bmp').read_bytes()
     offset = struct.unpack_from('<I', raw, 10)[0]
     assert struct.unpack_from('<ii', raw, 18) == (256, 192)

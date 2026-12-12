@@ -8,7 +8,7 @@ using viewer_clan::width;
 using Canvas=std::vector<uint32_t>;
 using Screen=const uint32_t*;
 enum class Page { none,list,jobs,abilities,help,hint,sort };
-enum class Owner { unknown,item_list,roster };
+enum class Owner { unknown,item_list,roster,equipment };
 constexpr int pixels=256*192;
 inline Owner menu_owner(const uint8_t* ram){
     const viewer_shop::Ram r{ram};
@@ -25,9 +25,84 @@ inline Owner menu_owner(const uint8_t* ram){
         types[i]=r.u32(address);
         if(types[i]%4 || !r.ok(types[i],4))return Owner::unknown;
     }
-    if(count==roster_widgets.size() && std::equal(roster_widgets.begin(),roster_widgets.end(),types.begin()))return Owner::roster;
+    if(std::equal(roster_widgets.begin(),roster_widgets.end(),types.begin())){
+        if(count==roster_widgets.size())return Owner::roster;
+        // The equipment inventory reuses the Item List controls. Its six-row
+        // slot picker (five worn items + Optimize) and footer precede them.
+        // Those children can still be allocated after Back. Treating them as
+        // the standalone Item List freezes its parent picture indefinitely.
+        if(count>=13 && types[7]==0x021367e4 && types[8]==0x020deb14 &&
+           std::equal(item_widgets.begin(),item_widgets.end(),types.begin()+9)){
+            const auto slots=r.u32(widget_base+7*4);
+            const auto list=r.u32(slots+8);
+            if(r.ok(list,0xa0) && r.u32(list)==0x020b31e8 && r.u16(list+0x9c)==6){
+                // After returning to the party, X reopens the same allocated
+                // inventory for the standalone Item List. The parent footer
+                // changes from equipment (0x20) to the Unit Menu (0x23).
+                // The list stays drawn and active during its first-use hint
+                // and sort question even though its selection loses focus.
+                const auto parent_footer=r.u32(widget_base+5*4);
+                const auto items=r.u32(widget_base+9*4);
+                if(r.u32(0x021326d4)==0 && r.u32(parent_footer+0x7c)==0x23)
+                    return (r.u32(items+0x78)&4)?Owner::item_list:Owner::roster;
+                return Owner::equipment;
+            }
+        }
+    }
     return std::search(types.begin(),types.begin()+count,item_widgets.begin(),item_widgets.end())!=types.begin()+count?
         Owner::item_list:Owner::unknown;
+}
+struct ItemDialog {
+    Page page=Page::none;
+    bool settled=false;
+    int cursor=-1;
+    bool inspected=false;
+};
+// The Item List owns a first-visit instruction and a two-choice sort prompt.
+// Its Ability Help uses the same message box with a different mode. A live
+// node identifies the dialog before its text appears and throughout Back.
+inline ItemDialog item_dialog(const uint8_t* ram){
+    const viewer_shop::Ram r{ram};
+    const uint32_t manager=r.u32(0x021299ec);
+    if(manager%4 || !r.ok(manager,4))return {};
+    const uint32_t modal=r.u32(0x021299f0);
+    uint32_t node=r.u32(manager),previous=0;
+    ItemDialog found;
+    for(unsigned count=0;node;++count){
+        // Verify the entire doubly-linked list before trusting any match.
+        if(count>=128 || node%4 || !r.ok(node,8) || r.u32(node)!=previous)return {};
+        if(r.ok(node,0x358) && r.u32(node+0x274)==node){
+            const auto mode=r.u32(node+0x270),phase=r.u32(node+0x288);
+            const auto choices=r.u8(node+0x318);
+            const auto first=r.u16(node+0x320),second=r.u16(node+0x322);
+            ItemDialog match;
+            // Answer slots are allocated by the message manager. The same
+            // sort question used 3/4 directly and 12/13 after Equipment.
+            // Its native box is 233x72 at (11,16) in both entry routes.
+            if((mode==0x166 || mode==0x176 || mode==0x170) && choices==2 &&
+               first!=0xffff && second!=0xffff && first!=second &&
+               r.u32(node+0x10)==0x0010000b && r.u32(node+0x14)==0x004800e9){
+                match.page=Page::sort;
+                const int row=r.u16(node+0x31c);
+                if(phase==7 && mode==0x176 && modal==node && row<2){
+                    match.settled=true;match.cursor=row;
+                }
+            }else if((mode==0x106 || mode==0x100) && !choices && first==0xffff && second==0xffff &&
+                     modal!=node && r.u32(node+0x350)==1 && r.u16(node+0x356)==0xffff &&
+                     r.u32(node+0x10)==0x00100031 && r.u32(node+0x14)==0x0018009e){
+                // The first-use sort hint is the centered 158x24 message at (49,16).
+                // Its one inline Y button has a runtime slot (+354), which changes
+                // after another menu uses the message manager and is freed on Back.
+                match={Page::hint,phase==2 && mode==0x106 && r.u16(node+0x354)!=0xffff};
+            }
+            if(match.page!=Page::none){
+                if(found.page!=Page::none)return {};
+                found=match;
+            }
+        }
+        previous=node;node=r.u32(node+4);
+    }
+    found.inspected=true;return found;
 }
 inline uint32_t at(Screen s,int x,int y){return s[y*256+x]&0xffffffu;}
 inline bool glyph(uint32_t p){return p==0x1c243c || p==0xcfe7df;}
@@ -342,7 +417,7 @@ struct Painter {
         }
         mask(upper,{0,175,256,14},left,top+116,[&](uint32_t p)->int{return p==colors.legend?0x63402c:-1;});
     }
-    void dialog(Screen lower,Rect box,Page mode){
+    void dialog(Screen lower,Rect box,Page mode,int cursor=-1){
         // Retain the game's inline symbols, selection, translated words and
         // soft glyph outlines. Discard its square blue frame and backing.
         const int w=mode==Page::sort?300:box.w+18,h=box.h+16,x=(width-w)/2,y=(216-h)/2;
@@ -360,9 +435,26 @@ struct Painter {
             const int first=box.y+box.h-34;
             mask(lower,{body.x,body.y,body.w,first-body.y},x+13,y+7,message_ink);
             line(x+12,y+45,w-24);
+            // Both stock cursor tiles stay available on the screen. Reuse them
+            // and the original glyph outlines at the selection the game owns.
+            const int tile_width=14;
+            int highlighted=-1;
+            if(cursor>=0){
+                for(int row=0;row<2;++row)
+                    if(any(lower,{body.x,first+row*16,tile_width,16},pointer))highlighted=row;
+            }
             for(int row=0;row<2;++row){
                 const int sx=body.x,sy=first+row*16,dx=x+45+row*142;
-                mask(lower,{sx,sy,90,16},dx,y+55,message_ink);
+                if(cursor<0)mask(lower,{sx,sy,90,16},dx,y+55,message_ink);
+                else{
+                    const int tile=highlighted<0?row:(row==cursor?highlighted:1-highlighted);
+                    mask(lower,{sx,first+tile*16,tile_width,16},dx,y+55,message_ink);
+                    mask(lower,{sx+tile_width,sy,90-tile_width,16},dx+tile_width,y+55,[&](uint32_t p){
+                        if(p==0x1c243c || p==0xff4d0c)return row==cursor?0x9e3e19:0xd8ba80;
+                        if(p==0xcfe7df || p==0xffcf6d)return row==cursor?0xffcf6d:0x563323;
+                        return message_ink(p);
+                    });
+                }
                 map({sx,sy,90,16},dx-12,y+51,109,22);
             }
         }else{
@@ -407,7 +499,7 @@ struct State {
     void update(Screen upper,Screen lower,const viewer_shop::Tracker& shop,const viewer_law::Assets* assets,
                 Screen parchment=nullptr,bool returned_to_roster=false,const uint8_t* ram=nullptr){
         const Owner widget=menu_owner(ram);
-        if(!upper || !lower || shop.visit.list){reset();return;}
+        if(!upper || !lower || shop.visit.list || widget==Owner::equipment){reset();return;}
         const bool owned=widget==Owner::item_list;
         if(owned && !had_item_widget && !visible && !dismissed)entering=true;
         had_item_widget=owned;
@@ -432,13 +524,21 @@ struct State {
         const bool jobs=grid.light!=0;
         const bool owner=widget==Owner::item_list || shop.unit_list || ((main || modal) && (top || jobs));
         const Rect box=(modal || visible || owner)?message_box(lower):Rect{};
+        const ItemDialog dialog=owned?item_dialog(ram):ItemDialog{};
+        const bool moving=dialog.page!=Page::none &&
+            (!dialog.settled || (dialog.page==Page::sort && box.h<35) || !message_text(lower,box));
+        if(moving && visible){
+            hits.pieces.clear();return; // Keep the complete previous card while the native body moves.
+        }
         Page next=Page::none;
         const bool info=viewer_shop::item_info(lower);
-        if(owner && (main || modal)){
-            if(modal && box.w)next=box.h>40?Page::sort:Page::hint;
-            else if(main && (top || jobs || (widget==Owner::item_list && page==Page::none)))next=jobs?Page::jobs:Page::list;
+        if(dialog.page!=Page::none){
+            if(!moving)next=dialog.page;
+        }else if(owner && (main || modal)){
+            if(modal && box.w && !dialog.inspected)next=box.h>40?Page::sort:Page::hint;
+            else if(!modal && main && (top || jobs || (widget==Owner::item_list && page==Page::none)))next=jobs?Page::jobs:Page::list;
         }else if(owner && info)next=Page::abilities;
-        if(owner && box.w && !main && !modal){
+        if(dialog.page==Page::none && owner && box.w && !main && !modal){
             const bool live_abilities=any(lower,{124,64,117,14},glyph) &&
                 viewer_shop::close_to(at(lower,103,150),0x3c6dd7,20);
             if((!ability.empty() && (page==Page::abilities || page==Page::help)) || live_abilities){
@@ -446,7 +546,7 @@ struct State {
                 if(ability.empty())ability.assign(lower,lower+pixels);
             }
         }
-        if((next==Page::help || next==Page::hint || next==Page::sort) && !message_text(lower,box))next=Page::none;
+        if(dialog.page==Page::none && (next==Page::help || next==Page::hint || next==Page::sort) && !message_text(lower,box))next=Page::none;
         if(next==Page::none){
             hits.pieces.clear();
             if(widget==Owner::item_list){
@@ -505,7 +605,8 @@ struct State {
             hits.pieces.clear();paint.abilities(ability.data(),shop.item);paint.footer(lower,true);
         }else if(!list.empty())paint.footer(list.data(),false);
         if(next==Page::hint || next==Page::sort || next==Page::help){
-            paint.dialog(lower,box,next);
+            paint.dialog(lower,box,next,dialog.cursor);
+            if(owned && !dialog.inspected && (next==Page::sort || next==Page::hint))hits.pieces.clear();
             if(next==Page::help)paint.map({160,178,42,12},302,184,68,15);
         }
         if(next==Page::jobs && grid.light<246)hits.pieces.clear();

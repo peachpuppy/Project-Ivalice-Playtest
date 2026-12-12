@@ -51,8 +51,35 @@ struct Result {
 inline bool bar_core(const Card& c){
     return c.x1-c.x0+1>=bar_core_width && ((c.x0<=8 && c.x1>=247) || c.x0<0 || c.x1>255);
 }
-// `cards[0..n)`; `extra` = side width in DS px.
-inline void plan(const Card* cards,int n,int extra,Result& r){
+// v0.4.3 (owner: "dialogue boxes sliding in overshoot their place, then settle"). A portrait
+// dialogue box opens by sliding in from an edge while it widens. For the frame (or two) where its
+// middle slice is >= 192 px wide and still runs past the old edge, bar_core() took it for a banner:
+// it stayed at its DS place while the frames before and after moved it by the side width, so it
+// jumped 43 px too far and snapped back (bazaar tutorial, v043-fixes-02 dump: 6416 box 159..298
+// moved +43, 6420 box 64..288 a "bar", 6424 box 30..254 moved +44). The Klesta intro's law banner
+// does the same while it slides in from the right (dump 24030: core 115..298, 184 px, a card moved
+// +43; 24031: core 106..298, 193 px, a bar at its DS place: a 43 px jump mid-slide).
+// Rule, decided from the previous frame (the caller remembers it): a wide slice that continues a
+// card the previous frame moved (same texture identity, overlapping place) is still that card, not
+// a bar. Its group's shift then changes by at most ease_step px per frame (ease_moves), so a group
+// whose edge rule flips while it slides (the banner reaching its rest across both edges) glides into
+// place instead of jumping. Once its shift is 0 it is not remembered and the bar rule takes over.
+struct Moved {int x0=0,y0=0,x1=-1,y1=-1;uint32_t tex=0;int dx=0;};
+constexpr int max_moved=64;
+constexpr int ease_step=8; // DS px per frame: the side width (43) in about six frames
+// The remembered card `c` continues (index into moved), or -1.
+inline int continued(const Card& c,const Moved* moved,int moved_n){
+    if(!c.tex || !moved)return -1;
+    for(int k=0;k<moved_n;++k){
+        const Moved& m=moved[k];
+        if(m.tex==c.tex && c.x0<=m.x1 && m.x0<=c.x1 && c.y0<=m.y1 && m.y0<=c.y1)return k;
+    }
+    return -1;
+}
+inline bool continues_moved(const Card& c,const Moved* moved,int moved_n){return continued(c,moved,moved_n)>=0;}
+// `cards[0..n)`; `extra` = side width in DS px; `moved[0..moved_n)`: the textured cards the
+// previous frame moved (remember_moved), or none.
+inline void plan(const Card* cards,int n,int extra,Result& r,const Moved* moved=nullptr,int moved_n=0){
     n=std::min(n,max_cards);
     std::array<int,max_cards> parent{};
     auto find=[&](int k){while(parent[static_cast<size_t>(k)]!=k)k=parent[static_cast<size_t>(k)]=parent[static_cast<size_t>(parent[static_cast<size_t>(k)])];return k;};
@@ -63,7 +90,7 @@ inline void plan(const Card* cards,int n,int extra,Result& r){
     std::array<Card,32> band{};std::array<uint32_t,32> band_tex{};int bands=0;
     for(int k=0;k<n && bands<static_cast<int>(band.size());++k){
         const Card& c=cards[k];
-        if(c.pointer || !bar_core(c))continue;
+        if(c.pointer || !bar_core(c) || continues_moved(c,moved,moved_n))continue;
         bool merged=false;
         for(int b=0;b<bands && !merged;++b)if(near(band[static_cast<size_t>(b)],c)){
             Card& o=band[static_cast<size_t>(b)];
@@ -150,6 +177,35 @@ inline void plan(const Card* cards,int n,int extra,Result& r){
         }
     }
 }
+// After plan(): a group that continues cards the previous frame moved changes its shift by at most
+// `step` px toward this frame's target (all its cards together); new groups take the target at once.
+inline void ease_moves(const Card* cards,int n,Result& r,const Moved* moved,int moved_n,int step=ease_step){
+    n=std::min(n,max_cards);
+    std::array<int,max_cards> prev{};std::array<bool,max_cards> has{};
+    for(int k=0;k<n;++k){
+        const size_t u=static_cast<size_t>(k);
+        if(r.bar[u] || cards[k].pointer)continue;
+        const int m=continued(cards[k],moved,moved_n);
+        const size_t g=static_cast<size_t>(r.root[u]);
+        if(m>=0 && !has[g]){has[g]=true;prev[g]=moved[m].dx;}
+    }
+    for(int k=0;k<n;++k){
+        const size_t u=static_cast<size_t>(k);
+        if(r.bar[u] || cards[k].pointer)continue;
+        const size_t g=static_cast<size_t>(r.root[u]);
+        if(!has[g])continue;
+        r.dx[u]=prev[g]+std::clamp(r.dx[u]-prev[g],-step,step);
+    }
+}
+// The textured cards this frame moved (DS places before the move, applied shift), for the next frame.
+inline int remember_moved(const Card* cards,int n,const Result& r,Moved* out){
+    int m=0;
+    for(int k=0;k<n && k<max_cards && m<max_moved;++k){
+        const Card& c=cards[k];const size_t u=static_cast<size_t>(k);
+        if(!r.bar[u] && r.dx[u] && c.tex)out[m++]={c.x0,c.y0,c.x1,c.y1,c.tex,r.dx[u]};
+    }
+    return m;
+}
 // ws6 (2026-11-28): a bar's middle slice that already ran past an old 4:3 edge
 // (so its end was never visible on the DS) would show a blunt end inside the
 // 16:9 view (Larva Den objective banner: end at DS 282, view edge 298). Its end
@@ -163,6 +219,14 @@ inline int bar_end_right(int x1,int extra){
     return std::min(255+extra,255+2*(x1-255));
 }
 inline int bar_end_left(int x0,int extra){return 255-bar_end_right(255-x0,extra);}
+// A wide slice kept as a moving card (not a bar) still reaches the widened edge like a bar's end
+// once its shift no longer carries it there: the extra px for its last column (0 = none).
+inline int card_end_right(const Card& c,int dx,int extra){
+    return c.x1>255?std::max(0,bar_end_right(c.x1,extra)-(c.x1+dx)):0;
+}
+inline int card_end_left(const Card& c,int dx,int extra){
+    return c.x0<0?std::min(0,bar_end_left(c.x0,extra)-(c.x0+dx)):0;
+}
 // ---- menu frame (ws6, owner: area map "extend its parchment") ----
 // The area map draws a 4:3 frame from one texture (depth ~8.3M, behind the
 // screen cards): 6 px side borders on the old edges, corner pieces, and thin

@@ -1,4 +1,5 @@
 #include "dev_auction_bidding.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 
@@ -74,4 +75,49 @@ int main(){
     CHECK(std::count(card.canvas.begin(),card.canvas.end(),0xffe169u)==1);
     CHECK(card.canvas.front()==0 && card.canvas.back()==0);
     CHECK(card.key_at(319,8)==0 && card.key_at(284,201)==0 && card.hits.pieces.empty());
+
+    // v0.4.3 gap 8, the lot preview: the DS lower screen (Take Part / Skip over the area map) in
+    // the arena, this round's board read from the DS upper screen beside it, no Retire button.
+    Canvas lot(native_w*192,0x8a5030),board(native_w*192,0x493879);
+    lot[0]=0x123456;lot.back()=0x654321;
+    for(int i=0;i<4;++i){
+        const auto coin=drawing::tokens[i];
+        board[(coin.y+2)*256+coin.x+3]=0x55aaff+i;
+    }
+    for(int row=0;row<4;++row){
+        const int sy=81+row*16;
+        board[(sy+3)*256+17]=drawing::cream;
+        board[(sy+4)*256+144]=drawing::orange;
+    }
+    board[(179+4)*256+150]=0xabcdef; // START / Retire ink: must not be copied in the preview
+    Card live;live.draw(lot.data(),board.data());
+    card.draw_preview(lot.data(),board.data(),16);
+    CHECK(card.canvas.size()==wide_w*viewer_clan::height);
+    for(int y=0;y<192;++y)for(int x=0;x<256;++x)
+        CHECK(card.canvas[(19+y)*wide_w+4+x]==lot[y*256+x]);
+    CHECK(card.canvas[(32-1+3)*wide_w+271]==drawing::cream);       // a clan row
+    CHECK(card.canvas[(32+11+2)*wide_w+274]==0xffdc9a);             // its token count
+    CHECK(std::count(card.canvas.begin(),card.canvas.end(),0xabcdefu)==0);
+    CHECK(std::count(live.canvas.begin(),live.canvas.end(),0xabcdefu)==1);
+    // Retire's place is plain card paper; PASS keeps its button.
+    const auto& rs=retire_slot;
+    CHECK(card.canvas[(rs.y+rs.h/2)*wide_w+rs.x+rs.w/2]!=live.canvas[(rs.y+rs.h/2)*wide_w+rs.x+rs.w/2]);
+    CHECK(card.canvas[(rs.y+rs.h/2)*wide_w+rs.x+rs.w/2]==0xe8cc90); // the card's inner paper
+    CHECK(card.canvas[(pass_slot.y+2)*wide_w+pass_slot.x+pass_slot.w/2]==live.canvas[(pass_slot.y+2)*wide_w+pass_slot.x+pass_slot.w/2]);
+    // No live token, PASS or Retire buttons; taps on the arena reach the lower screen.
+    for(unsigned i=0;i<4;++i)CHECK(card.key_at(face_slots[i].x+face_slots[i].w/2,face_slots[i].y+8)==0);
+    CHECK(card.key_at(284,201)==0 && card.key_at(340,199)==0);
+    CHECK(card.hits.pieces.size()==1);
+    const auto tap=viewer_clan::touch(card.hits,wide_w,viewer_clan::height,4+120,19+90);
+    CHECK(tap.x==120 && tap.y==192+90);
+    CHECK(viewer_clan::touch(card.hits,wide_w,viewer_clan::height,300,100).x<0); // the board is not a stylus area
+    // Fading in or out: the board's chrome follows the board's light; no taps until it is lit.
+    std::vector<uint32_t> dim(board);for(auto& v:dim)v=drawing::shade(v,6);
+    card.draw_preview(lot.data(),dim.data(),6);
+    CHECK(card.hits.pieces.empty() && card.canvas[(19)*wide_w+4]==lot.front());
+    CHECK(card.canvas[(32+11+2)*wide_w+274]==drawing::shade(0xffdc9a,6));
+    card.draw_preview(lot.data(),board.data(),0);
+    CHECK(card.canvas[7*wide_w+200]==0 && card.canvas[19*wide_w+4]==lot.front());
+    card.draw_preview(nullptr,board.data(),16);
+    CHECK(card.canvas.empty() && card.hits.pieces.empty());
 }

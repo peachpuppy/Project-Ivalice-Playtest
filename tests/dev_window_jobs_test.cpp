@@ -2,6 +2,11 @@
 // Authored data only (a made-up RAM image and screens); no game data.
 #include "dev_window_fitting.hpp"
 #include "dev_window_jobs.hpp"
+#include "dev_selected_unit_state.hpp"
+#include "dev_selected_unit_cards.hpp"
+#include "dev_jobs_cards.hpp"
+#include "dev_ability_list.hpp"
+#include "dev_ability_card_state.hpp"
 #include "dev_window_layout.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -17,6 +22,161 @@ static std::vector<uint8_t> ram(ram_size,0);
 static void w8(uint32_t a,uint8_t v){ram[a-ram_base]=v;}
 static void w16(uint32_t a,uint16_t v){w8(a,v&255);w8(a+1,v>>8);}
 static void w32(uint32_t a,uint32_t v){w16(a,v&0xffff);w16(a+2,v>>16);}
+static constexpr uint32_t sample_widget=0x02030000,sample_list=0x02031000;
+static void menu_widget(unsigned slot,uint32_t type,unsigned flags,bool focus,int count,int row,int scroll=0){
+    const uint32_t widget=sample_widget+slot*0x200,list=sample_list+slot*0x200;
+    w32(0x02130fc8+slot*4,widget);w32(widget,type);w32(widget+8,list);w32(widget+0x78,flags);
+    w32(list,0x020b31e8);w16(list+0x9c,count);w16(list+0xa4,row);w16(list+0xa6,scroll);w32(list+0xc4,focus?0x10:0);
+}
+static void test_job_widget(){
+    using namespace viewer_jobs;
+    const Ram r{ram.data()};
+    w32(0x021310a8,1);menu_widget(0,0x0213c79c,7,true,13,4,8);
+    CHECK(read_unit_menu(r,3).page==UnitMenuPage::jobs && read_unit_menu(r,3).row==12);
+    {
+        const auto model=read_unit_menu(r,3);
+        CHECK(model.first==8 && model.length==13);
+        std::vector<uint32_t> lower(256*192),canvas(384*216);
+        // The visible right rim does not prove the native list has finished
+        // sliding. With ten pixels left to travel, sampling would lose the cursor.
+        lower[135*256+245]=0x2486a6;lower[136*256+245]=0x14559e;
+        lower[128*256+76]=0x0c1424;lower[128*256+77]=0x55c7d7;
+        CHECK(!viewer_jobs_cards::list_landed(lower.data()));
+        lower[128*256+66]=0x0c1424;lower[128*256+67]=0x55c7d7;
+        CHECK(viewer_jobs_cards::list_landed(lower.data()));
+        viewer_clan::Layout hits;
+        viewer_jobs_cards::list(canvas,{},hits,lower.data(),model,true);
+        auto hit=[&](int x,int y){return viewer_clan::touch(hits,384,216,x,y);};
+        // Rows 8..12 are displayed but the underlying control still expects rows 0..4.
+        for(int i=0;i<5;++i){
+            auto p=hit(65,35+15*i);CHECK(p.x==139 && p.y==192+61+16*i);
+        }
+        CHECK(hit(149,35).x<0 && hit(60,105).x<0);
+        hits.pieces.clear();viewer_jobs_cards::list(canvas,{},hits,lower.data(),model,false);
+        CHECK(hit(65,35).x<0);
+        viewer_jobs_cards::State card;card.visible=card.can_help=card.can_back=true;
+        card.update_list_job(4);card.list_pixels.assign(1,0xcfe700);
+        card.update_list_job(4);CHECK(card.list_pixels.size()==1);
+        card.update_list_job(8);CHECK(card.list_pixels.empty());
+        CHECK(card.key_at(348,201)==DEV_BUTTON_Y && card.key_at(261,201)==DEV_BUTTON_B);
+        CHECK(!card.key_at(295,201) && !card.key_at(348,210) && !card.key_at(261,210));
+        card.can_help=false;CHECK(!card.key_at(348,201) && card.key_at(261,201)==DEV_BUTTON_B);
+        card.can_back=false;CHECK(!card.key_at(261,201));
+        viewer_layout::Rect area{4,18,246,68};
+        viewer_jobs_cards::draw_dialog(canvas,hits,lower.data(),area,{viewer_jobs_cards::Overlay::confirm,false});
+        CHECK(hits.pieces.empty());
+        viewer_jobs_cards::draw_dialog(canvas,hits,lower.data(),area,{viewer_jobs_cards::Overlay::help,true});
+        CHECK(hits.pieces.empty());
+        viewer_jobs_cards::draw_dialog(canvas,hits,lower.data(),area,{viewer_jobs_cards::Overlay::confirm,true});
+        // Aligned panel interior starts at 156. The old tap at x 144 now belongs to the vitals card.
+        CHECK(hit(144,182).x<0 && hit(144,198).x<0 && hit(160,160).x<0 && hit(24,64).x<0);
+        CHECK(hit(160,182).x==8 && hit(160,182).y==192+59 && hit(370,198).y==192+75);
+        CHECK(hit(371,198).x<0);
+        // Two native lines, with the first line's last word wrapping ahead of the second line.
+        std::fill(lower.begin(),lower.end(),0x247d86);
+        constexpr uint32_t glyph=0xcfe7df,untouched=0x123456;
+        for(int x=8;x<174;++x)lower[24*256+x]=glyph;
+        for(int x=180;x<200;++x)lower[24*256+x]=glyph;
+        for(int x=8;x<21;++x)lower[40*256+x]=glyph;
+        std::fill(canvas.begin(),canvas.end(),untouched);
+        viewer_jobs_cards::draw_dialog(canvas,hits,lower.data(),area,{viewer_jobs_cards::Overlay::confirm,true});
+        CHECK(canvas[147*384+160]==glyph && canvas[147*384+325]==glyph);
+        CHECK(canvas[163*384+160]==glyph && canvas[163*384+179]==glyph);
+        CHECK(canvas[163*384+183]==glyph && canvas[163*384+195]==glyph);
+        CHECK(canvas[163*384+144]==untouched && canvas[163*384+182]!=glyph);
+    }
+    CHECK(read_unit_menu(r,0).page==UnitMenuPage::unknown); // Help still shown over the Unit Menu after Back.
+    w16(sample_list+0xa6,9);CHECK(read_unit_menu(r,3).page==UnitMenuPage::unknown);
+    menu_widget(0,0x0213c79c,3,false,13,1);
+    const uint32_t manager=0x02033000,modal=0x02034000;
+    w32(0x021299ec,manager);w32(manager,modal);w32(0x021299f0,modal);
+    w32(modal+0x274,modal);w32(modal+0x288,7);w32(modal+0x270,0x76);
+    w8(modal+0x318,2);w16(modal+0x320,16);w16(modal+0x322,17);
+    for(unsigned answer:{1u,0u}){
+        w16(modal+0x31c,answer);
+        const auto state=read_unit_menu(r,3);
+        CHECK(state.page==UnitMenuPage::job_confirmation && state.row==1 && state.choice==static_cast<int>(answer));
+    }
+    w32(manager,0);CHECK(read_unit_menu(r,3).page==UnitMenuPage::unknown);
+    w32(manager,modal);w16(modal+0x320,3);CHECK(read_unit_menu(r,3).page==UnitMenuPage::unknown);
+    w32(0x021310a8,0);w32(0x021299f0,0);w32(0x021299ec,0);
+}
+static void test_ability_handover(){
+    using Page=viewer_jobs::UnitMenuPage;
+    viewer_ability_cards::State state;
+    viewer_fitting_room::Tracker tracker;
+    tracker.unit.ok=tracker.active=tracker.unit_menu=true;
+    tracker.unit.record=sample_widget;
+    tracker.menu_state.page=Page::ability_transition;
+    viewer_law::Assets assets;
+    assets.font.chars.push_back(' ');
+    assets.page_art.tiles.resize(viewer_shop::page_art_tiles*viewer_shop::page_art_tile_bytes);
+    viewer_jobs::RosterBackdrop floor;
+    std::vector<uint32_t> upper(256*192),lower(256*192);
+    auto tick=[&](){state.update(upper.data(),lower.data(),nullptr,0,tracker,assets,floor,ram.data());};
+    tick();CHECK(!state.visible && state.holding_parent); // The new page and the portrait have yet to arrive.
+    state.face.pixels={1};
+    tick();CHECK(!state.visible && state.holding_parent && !state.interactive);
+    state.base.assign(384*216,0x123456);state.hits.map({0,0,4,4},0,0);
+    tick();CHECK(state.visible && state.picture()==state.base && state.hits.pieces.empty() && state.key_at(300,198)==0);
+    upper[120*256+255]=42;lower[125*256+6]=0x1c969e;
+    lower[125*256+15]=lower[160*256+40]=0x006da6;
+    tick();CHECK(!state.visible && !state.holding_parent && state.base.empty()); // The native R detail owns the screen.
+    tracker.menu_state={};tick();CHECK(!state.visible && !state.holding_parent); // Back to the roster.
+    // Help can remain open while Back closes the chooser. The Help text and
+    // list owner must change together, and covered controls must remain inert.
+    std::fill(upper.begin(),upper.end(),0x1882cb);upper[96*256+13]=0x08b2b2;
+    std::fill(lower.begin(),lower.end(),0x1c969e);
+    for(int y=6;y<58;++y)std::fill_n(lower.data()+y*256+5,245,0x247d86);
+    lower[145*256+130]=0x0c1424;lower[145*256+131]=0x1ce7e7;
+    lower[154*256+245]=0x146d86;lower[155*256+245]=0x0c1424;
+    const uint32_t manager=0x02033000,modal=0x02034000;
+    w32(0x021299ec,manager);w32(manager,modal);w32(modal+0x274,modal);
+    w32(modal+0x270,0x1066);w32(modal+0x288,2);w32(modal+0x318,0);w32(modal+0x320,0xffffffffu);
+    state.chooser=true;state.base.assign(384*216,42);assets.font.image.assign(12,0);
+    tracker.menu_state={Page::ability_slots,1,-1,0,4};
+    tick();CHECK(state.visible && state.help_open && !state.chooser && state.hits.pieces.empty());
+    CHECK(state.key_at(210,195)==0 && state.key_at(335,195)==DEV_BUTTON_Y);
+    w32(0x021299ec,0);
+    // First-use tutorial: a passive text window (not Help) that the game keeps on
+    // the lower screen until A or a tap. Draw its words, let a tap on them reach
+    // the original box, and keep the covered card buttons inert.
+    for(int y=6;y<58;++y)std::fill_n(lower.data()+y*256+5,245,0x1c969e);
+    for(int y=16;y<72;++y)std::fill_n(lower.data()+y*256+5,245,0x247d86);
+    for(int x=12;x<40;++x)lower[30*256+x]=0xcfe7df;
+    const uint32_t lesson=0x02035000;
+    w32(0x021299f0,0);w32(0x021299ec,manager);w32(manager,lesson);w32(lesson,0);w32(lesson+4,0);
+    w32(lesson+0x274,lesson);w32(lesson+0x270,6);w32(lesson+0x288,2);
+    w32(lesson+0x10,0x00100004);w32(lesson+0x14,0x003800f7); // Spare memory, frame 3220.
+    w32(lesson+0x318,0);w32(lesson+0x320,0xffffffffu);
+    state.base.assign(384*216,42);
+    tick();CHECK(state.visible && state.help_open && state.tutorial_open && state.interactive);
+    CHECK(std::count(state.canvas.begin(),state.canvas.end(),0xcfe7dfu)>=28 && state.canvas[141*384+165]==0xcfe7df);
+    CHECK(state.key_at(335,195)==0 && state.key_at(210,195)==0);
+    {const auto tap=viewer_clan::touch(state.hits,384,216,165,141);CHECK(tap.x==12 && tap.y==192+30);}
+    CHECK(viewer_clan::touch(state.hits,384,216,40,40).x<0); // The card outside the box stays inert.
+    w32(lesson+0x288,1);tick(); // Still revealing its text: shown, but no input yet.
+    CHECK(state.visible && state.tutorial_open && !state.interactive && state.hits.pieces.empty());
+    w32(lesson+0x288,2);w32(0x021299f0,lesson);tick();CHECK(state.tutorial_open && !state.interactive);
+    w32(0x021299f0,0);
+    w32(lesson+0x270,0x1066);tick(); // Ordinary Y Help keeps its own Y/B behaviour.
+    CHECK(state.help_open && !state.tutorial_open && state.key_at(335,195)==DEV_BUTTON_Y);
+    w32(lesson+0x270,6);w32(lesson+0x10,0x00500004);tick();CHECK(!state.tutorial_open); // Another window.
+    w32(lesson+0x10,0x00100000);w32(lesson+0x14,0x003800ff);tick();CHECK(state.tutorial_open); // Parent menu width.
+    w32(lesson+0x288,4);tick();CHECK(state.tutorial_open && !state.interactive); // Closing (A at 3400).
+    w32(lesson+0x288,2);w32(lesson+0x14,0x003000f7);tick();CHECK(!state.tutorial_open); // Shorter: not this window.
+    // A tutorial before this visit's card exists shows the original pair, never the held roster.
+    state.base.clear();w32(lesson+0x14,0x003800f7);tick();
+    CHECK(!state.visible && !state.holding_parent);
+    w32(0x021299ec,0);
+    // The native help text stays in the lower right of the card. A long line
+    // expands left so both its first letter and its last symbol survive.
+    std::vector<uint32_t> help(384*216,0);
+    lower[10*256+6]=0xcfe7df;lower[10*256+242]=0xffcf6d;
+    viewer_ability_cards::draw_help(help,lower.data(),{4,5,246,50},true);
+    auto first=std::find(help.begin(),help.end(),0xcfe7df);
+    CHECK(first!=help.end() && (first-help.begin())/384>100 && first[236]==0xffcf6d);
+}
 static const char authored_charset[]=" ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 static uint8_t code(char c){const char* p=std::strchr(charset_head,c);return p && c?static_cast<uint8_t>(p-charset_head+1):1;}
 static void group(uint32_t a,int count,const std::vector<std::pair<int,std::string>>& names){
@@ -73,7 +233,184 @@ static int column_pixels(const std::vector<uint32_t>& p,int pw,uint32_t ink){
     return n;
 }
 
+// Authored RAM and artificial widgets; no private inputs.
+static void test_selected_unit_commands(){
+    std::fill(ram.begin(),ram.end(),0);
+    constexpr uint32_t manager=0x02007000,command=0x02008000,desc=0x02009000;
+    constexpr uint32_t party=0x02006000,roster=0x02006010,rows=0x0200a000;
+    w32(0x021310a8,7);w32(0x02130fc8+12,party);w32(party,0x02132fc0);
+    w32(0x02130fc8+16,roster);w32(roster,0x020ddc10);w32(0x021299ec,manager);
+    auto read=[](){return viewer_selected_unit::read({ram.data()});};
+    CHECK(!read().visible); // Just browsing a party member.
+    w32(manager,desc);w32(desc+4,command);w32(command,desc);
+    w32(desc+0x270,0x1066);w32(desc+0x274,desc);w32(desc+0x288,2);
+    w16(desc+0x14,252);w16(desc+0x12,4);w32(0x021299f0,command);
+    w32(command+0x10,0x0048009c);w32(command+0x14,0x00640064);
+    w32(command+0x270,0x616);w16(command+0x68c,0x0505);
+    w32(command+0x69c,0x00050003);w32(command+0x6a0,0x00070006);w16(command+0x6a4,8);
+    for(int i=0;i<5;++i){
+        const auto line=rows+i*0x200;
+        w32(command+0x274+i*4,line);w32(line+0x11c,line+0x130);
+        w32(line+0x120,command);w16(line+0x124,i==4?0x4210:0x7fff);
+    }
+    for(int i=0;i<5;++i){
+        w8(command+0x68e,static_cast<uint8_t>(i));
+        const auto s=read();
+        CHECK(s.visible && s.interactive && !s.closing && !s.opening && s.row==i);
+        CHECK(s.x==156 && s.y==72 && s.description_ready && !s.enabled[4] && s.enabled[0]);
+    }
+    w16(command+0x10,256);
+    CHECK(read().pre_entry && !read().visible && !read().interactive && !read().description_ready);
+    w32(0x021299f0,0);CHECK(!read().pre_entry);w32(0x021299f0,command);
+    w16(command+0x10,240);CHECK(!read().pre_entry && read().visible && read().opening);
+    w16(command+0x10,156);
+    // Generic command help can sit lower than the job description (Set Abilities).
+    w16(desc+0x12,16);CHECK(read().description_ready);
+    w16(desc+0x12,100);CHECK(!read().description_ready);w16(desc+0x12,4);
+    w32(desc+0x288,1);CHECK(!read().description_ready);
+    w32(0x021299f0,desc);CHECK(!read().visible); // Another dialog now owns input.
+    w32(0x021299f0,command);w32(command+0x270,0x610);w16(command+0x10,220);
+    CHECK(read().visible && read().opening && !read().interactive);
+    w32(0x021299f0,0);w32(command+0x270,0x606);
+    CHECK(read().visible && read().closing && !read().interactive);
+    // The selected command remains at rest behind a text-only explanation.
+    // This is distinct from a closing menu and must refresh the Help words.
+    w16(command+0x10,156);w32(desc+0x270,6);w32(desc+0x288,2);
+    w32(desc+0x10,0x00100000);w32(desc+0x14,0x003800ff);
+    CHECK(read().passive_help && read().description_ready && !read().interactive);
+    viewer_clan::Layout targets;
+    auto touch=[&](int x,int y){return viewer_clan::touch(targets,384,216,x,y);};
+    viewer_selected_unit::map_help(targets,read(),false,false);
+    CHECK(touch(76,106).x==75 && touch(76,106).y==192+40); // Native tutorial tap.
+    CHECK(touch(143,124).x>=0); // Empty space inside the description still belongs to it.
+    CHECK(touch(22,47).x<0 && touch(203,201).x<0 && touch(346,201).x<0);
+    targets.pieces.clear();
+    viewer_selected_unit::map_help(targets,read(),true,true);
+    CHECK(touch(372,12).x>=7 && touch(372,12).x<249);
+    CHECK(touch(145,41).x>=0 && touch(146,41).x<0 && touch(22,47).x<0);
+    w32(desc+0x288,1);CHECK(!read().passive_help && !read().description_ready);w32(desc+0x288,2);
+    w16(command+0x10,220);CHECK(!read().passive_help);
+    targets.pieces.clear();viewer_selected_unit::map_help(targets,read(),false,false);
+    CHECK(targets.pieces.empty()); // Closing list slides, no tutorial underneath.
+    w16(command+0x10,256);w32(command+0x270,0x600);CHECK(!read().visible);
+    w16(command+0x10,156);w32(command+0x270,0x616);w32(0x021299f0,command);
+    w32(0x021326d4,3);CHECK(!read().visible);w32(0x021326d4,0);
+    w32(0x02132434,1);CHECK(!read().visible);w32(0x02132434,0);
+    w32(rows+0x120,desc);CHECK(!read().visible);w32(rows+0x120,command);
+    w32(command+4,command);CHECK(!read().visible);w32(command+4,0);
+    w32(command+0x69c,0x00050004);CHECK(!read().visible);w32(command+0x69c,0x00050003);
+    CHECK(read().visible && read().commands==5);
+    // Dispatch > Equip Units: four commands in a 100x84 window at y 88 (main PC, 10905-11002).
+    w32(command+0x14,0x00540064);CHECK(!read().visible);          // four-row size, five-row fields
+    w16(command+0x68c,0x0404);w16(command+0x6a4,0);CHECK(!read().visible); // still at y 72
+    w16(command+0x12,88);w8(command+0x68e,3);
+    CHECK(read().visible && read().interactive && read().commands==4 && read().row==3 && read().y==88);
+    w8(command+0x68e,4);CHECK(!read().visible);                     // no fifth row
+    w8(command+0x68e,0);w16(command+0x10,256);CHECK(read().pre_entry && read().commands==4);
+    CHECK(!viewer_selected_unit::read({nullptr}).visible);
+    std::fill(ram.begin(),ram.end(),0);
+}
+// Roster mode (authored pixels only): the field is copied whole from the 16:9
+// frame, the game's own 2D pieces stay out, and taps keep their DS point.
+static void test_selected_unit_roster(){
+    namespace su=viewer_selected_unit;
+    std::fill(ram.begin(),ram.end(),0);
+    constexpr uint32_t party=0x02006000,roster=0x02006010;
+    w32(0x021310a8,7);w32(0x02130fc8+12,party);w32(party,0x02132fc0);
+    w32(0x02130fc8+16,roster);w32(roster,0x020ddc10);
+    CHECK(su::roster_idle({ram.data()}));
+    w32(0x021299f0,0x02007000);CHECK(!su::roster_idle({ram.data()})); // a dialog owns input
+    {   // a focused command window parked wholly off-screen (x 256) blocks nothing
+        constexpr uint32_t manager=0x02007100,parked=0x02007200;
+        w32(0x021299ec,manager);w32(manager,parked);w32(parked,0);w32(parked+4,0);w16(parked+0x10,256);w16(parked+0x12,88);
+        w32(0x021299f0,parked);CHECK(su::roster_idle({ram.data()}));
+        w16(parked+0x10,152);CHECK(!su::roster_idle({ram.data()}));
+        w32(0x021299ec,0);
+    }
+    w32(0x021299f0,0);w32(0x021326d4,2);CHECK(!su::roster_idle({ram.data()})); // a child page
+    w32(0x021326d4,0);w32(roster,0x020ddc14);CHECK(!su::roster_idle({ram.data()})); // another scene
+    constexpr int stride=342,margin=(stride-256)/2;
+    std::vector<uint32_t> wide(stride*192);
+    for(int y=0;y<192;++y)for(int x=0;x<stride;++x)wide[y*stride+x]=(x%32)<16?0x8a9669:0xa2ae79;
+    auto at=[&](int dsx,int y)->uint32_t&{return wide[y*stride+margin+dsx];};
+    at(105,60)=0x111111;   // left end of the top bar: canvas x 0
+    at(250,60)=0x222222;   // right end of the top bar
+    at(104,60)=0x333333;   // left of the screen edge: not drawn
+    at(120,150)=0x444444;  // inside the name/HP plate: left out
+    at(230,10)=0x555555;   // the native B tab: left out
+    at(200,170)=0x666666;  // the native Select/Item List tabs: left out
+    at(110,30)=0x777777;   // a portrait pixel: left out
+    at(112,30)=0x888888;   // field beside the portrait's transparent pixel
+    viewer_jobs_portrait::Portrait face{};
+    face.left=100;face.top=20;face.width=12;face.height=20;
+    face.pixels.assign(12*20,0);face.pixels[(30-20)*12+(110-100)]=1;
+    std::vector<uint32_t> c(viewer_clan::width*viewer_clan::height,0);
+    viewer_clan::Layout hits;
+    su::roster_field(c,hits,wide.data(),stride,face);
+    auto out=[&](int x,int y){return c[y*viewer_clan::width+x];};
+    CHECK(out(0,60)==0x111111 && out(145,60)==0x222222);
+    CHECK(out(15,150)==0 && out(125,10)==0 && out(95,170)==0 && out(5,30)==0);
+    CHECK(out(7,30)==0x888888);
+    CHECK(out(40,100)==0); // floor is left to the backdrop
+    const auto tap=viewer_clan::touch(hits,384,216,40,60);
+    CHECK(tap.x==145 && tap.y==192+60);
+    CHECK(viewer_clan::touch(hits,384,216,125,10).x<0); // no tap target where B sat
+    // Units 13-24 stand on bars 3 and 4, which start left of DS x 105: the
+    // field pans while one of them is selected; units 1-12 keep the view.
+    CHECK(su::roster_left(1)==105 && su::roster_left(7)==105 && su::roster_left(12)==105);
+    CHECK(su::roster_left(13)==73 && su::roster_left(18)==73);
+    CHECK(su::roster_left(19)==41 && su::roster_left(24)==41);
+    CHECK(su::roster_left(0)==105 && su::roster_left(25)==105);
+    at(41,100)=0x999999;   // bar 4's first slot region
+    std::fill(c.begin(),c.end(),0);
+    su::roster_field(c,hits,wide.data(),stride,face,41);
+    CHECK(out(0,100)==0x999999);
+    CHECK(out(64,60)==0x111111);   // DS 105 now sits 64 px in
+    CHECK(out(209,60)==0);         // DS 250 lies past the field's last column (DS 191)
+    const auto panned=viewer_clan::touch(hits,384,216,40,100);
+    CHECK(panned.x==81 && panned.y==192+100);
+    CHECK(viewer_clan::touch(hits,384,216,175,10).x<0);
+}
 int main(){
+    test_selected_unit_roster();
+    test_selected_unit_commands();
+    {
+        constexpr int w=256;
+        constexpr uint32_t base=0x1882cb,rim=0x1861cb;
+        std::vector<uint32_t> src(w*192,base),scratch;
+        for(int y=96;y<192;++y){src[y*w+13]=0x08b2b2;src[y*w+14]=src[y*w+255]=rim;}
+        CHECK(viewer_ability_list::compose(src.data(),scratch)==src.data());
+        for(int i=0;i<8;++i){
+            int x=i%2?146:18,y=96+(i/2)*24;
+            src[y*w+x]=10+i;src[(y+12)*w+x+5]=20+i;
+        }
+        auto result=viewer_ability_list::compose(src.data(),scratch);
+        CHECK(result!=src.data() && std::equal(src.begin(),src.begin()+96*w,result));
+        for(int i=0;i<8;++i){
+            CHECK(result[(96+i*12)*w+18]==10u+i && result[(96+i*12)*w+249]==20u+i);
+        }
+        // Replace the whole page with one partly learned ability. Old mastered rows disappear.
+        for(int y=96;y<192;++y)std::fill_n(src.data()+y*w+15,240,base);
+        src[96*w+146]=0x1234;src[108*w+175]=0x5678;src[108*w+176]=0x2345;
+        result=viewer_ability_list::compose(src.data(),scratch);
+        CHECK(result[96*w+18]==0x1234 && result[96*w+248]==0x5678 && result[96*w+249]==0x2345);
+        CHECK(result[108*w+18]==base && result[180*w+249]==base);
+          src[107*w+175]=0x3456; // Low letter touches the progress band on a short page.
+          result=viewer_ability_list::compose(src.data(),scratch);
+          CHECK(result!=src.data() && result[107*w+47]==0x3456 && result[108*w+47]==0x5678);
+          src[107*w+175]=base;
+        // A dimmer copy of the same shaped page keeps its layout through a fade.
+        auto dim=src;
+        for(auto& px:dim)px=(px>>1)&0x7f7f7fu;
+        result=viewer_ability_list::compose(dim.data(),scratch);
+        CHECK(result!=dim.data() && result[96*w+18]==dim[96*w+146]);
+        src[100*w+142]=0x8765; // A different layout spans the columns.
+        CHECK(viewer_ability_list::compose(src.data(),scratch)==src.data());
+        src[100*w+142]=base;
+        std::fill_n(src.data()+96*w+15,127,11);
+        std::fill_n(src.data()+108*w+15,127,22);
+        CHECK(viewer_ability_list::compose(src.data(),scratch)==src.data()); // The two runs would collide.
+    }
     build_ram();
     auto info=screen(0x00405a);put(info,60,4,0x0082a2);put(info,200,4,0x00598a);put(info,128,20,0x002830);
     const auto scene=screen(0x6d8a5a);
@@ -207,6 +544,13 @@ int main(){
         }
         viewer_fitting_room::render(j,held.data(),L.pw,L.ph);
         CHECK(held==held_before);
+        auto resumed=j;
+        w32(0x021310a8,1);menu_widget(0,0x0213c79c,7,true,13,1);
+        resumed.update(old_page.data(),scene.data(),ram.data());
+        CHECK(resumed.unit.job==3); // The old values are still explicitly visible.
+        resumed.update(info.data(),scene.data(),ram.data());
+        CHECK(resumed.menu_state.page==viewer_jobs::UnitMenuPage::jobs && resumed.unit.job==4);
+        w32(0x021310a8,0);
         // The list returns: the game redraws its page for the new unit (no column): so does the panel,
         // on that frame, with every row known (Evasion and Attack read from the game's new page).
         column(0,0,0,0);
@@ -311,6 +655,34 @@ int main(){
         viewer_fitting_room::Tracker a;
         for(unsigned i=0;i<viewer_fitting_room::Tracker::evasion_retry_frames+viewer_shop::Tracker::scan_frames+4;++i)a.update(info.data(),scene.data(),ram.data());
         CHECK(a.active && !viewer_fitting_room::shows_game_page(a));
+        test_job_widget();
+        test_ability_handover();
+        using viewer_jobs::UnitMenuPage;
+        w32(0x021310a8,1);
+        menu_widget(0,0x021367e4,0x11f,false,4,1);
+        a.update(info.data(),scene.data(),ram.data());CHECK(!a.set_abilities); // Allocated before native entry.
+        for(int row=0;row<4;++row){
+            menu_widget(0,0x021367e4,7,true,4,row);
+            a.update(info.data(),scene.data(),ram.data()); // No category-arrow pixels on most of these pages.
+            CHECK(a.active && a.set_abilities && a.menu_state.page==UnitMenuPage::ability_slots && a.menu_state.row==row);
+        }
+        menu_widget(0,0x021367e4,3,false,4,1);menu_widget(1,0x0213b864,7,true,3,2);w32(0x021310a8,2);
+        a.update(info.data(),scene.data(),ram.data());
+        CHECK(a.set_abilities && a.menu_state.page==UnitMenuPage::ability_choices && a.menu_state.row==2);
+        // During Back, neither list has focus. The original upper screen
+        // still shows the ability and must keep animating until the parent changes.
+        menu_widget(1,0x0213b864,3,false,3,2);
+        for(unsigned i=2;i<6;++i)menu_widget(i,0x020deb14,3,false,1,0);
+        const uint32_t footer=sample_widget+5*0x200;
+        w32(footer+0x20,0x001000c8);w32(footer+0x7c,0x20);w32(0x021310a8,6);
+        a.update(info.data(),scene.data(),ram.data());
+        CHECK(a.set_abilities && a.menu_state.page==UnitMenuPage::ability_transition && a.menu_state.row==-1);
+        CHECK(viewer_jobs::read_unit_menu(Ram{ram.data()},0).page==UnitMenuPage::unknown);
+        w32(footer+0x7c,0x23);a.update(info.data(),scene.data(),ram.data());CHECK(!a.set_abilities);
+        w32(0x021310a8,1);a.update(info.data(),scene.data(),ram.data());CHECK(!a.set_abilities); // Child closed, parent remains allocated.
+        menu_widget(0,0x021367e4,7,true,4,3);w32(viewer_fitting_room::fitting_room_flag_addr,1);
+        a.update(info.data(),scene.data(),ram.data());CHECK(!a.set_abilities); // Merchant negative.
+        w32(0x021310a8,0);w32(viewer_fitting_room::fitting_room_flag_addr,0);
         for(int k=0;k<10;++k)w16(0x02240000u+2u*k,0);               // the game drops its page values meanwhile
         for(int i=0;i<200;++i){
             a.update(abil.data(),scene.data(),ram.data());

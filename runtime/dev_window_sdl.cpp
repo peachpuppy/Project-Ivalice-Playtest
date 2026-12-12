@@ -10,15 +10,51 @@
  *   gamepad   face buttons by position, as viewer_pad maps XInput/DualSense:
  *             bottom A, right B, left Y, top X; left stick also moves
  *   title     viewer_speed readout (fps and % of DS speed)
- * None of this reads or writes guest state; headless runs never create it. */
+ *   widescreen (v0.4.3, Linux/SteamOS): the same 16:9 menu cards, battle HUD,
+ *             Judge card, Clan/System/Pub/Trials/Bazaar/Dispatch/auction pages
+ *             and the same per-frame card rules as the Windows viewer. The card
+ *             headers are shared; only drawing (SDL renderer instead of GDI or
+ *             Direct3D 11) and window/input plumbing live here. SDL draws no text:
+ *             the Windows viewer's small hint texts go to the window title.
+ * None of this reads or writes guest state except the read-only main RAM view
+ * (dev_window_guest_ram); headless runs never create it. */
 #include "dev_window.h"
 #include "dev_window_touch.hpp"
+#include "dev_title_crest.hpp"
 #include "dev_window_audio.hpp"
 #include "dev_window_gamepad.hpp"
 #include "dev_window_pacing.hpp"
 #include "dev_window_speed.hpp"
 #include "dev_window_layout.hpp"
 #include "dev_window_hud.hpp"
+#include "dev_window_page_memory.hpp"
+#include "dev_menu_sprite.hpp"
+#include "dev_window_clan.hpp"
+#include "dev_clan_transition.hpp"
+#include "dev_system_menu.hpp"
+#include "dev_system_config.hpp"
+#include "dev_system_slots.hpp"
+#include "dev_system_transition.hpp"
+#include "dev_window_capture.hpp"
+#include "dev_window_shop.hpp"
+#include "dev_shop_cards.hpp"
+#include "dev_item_cards.hpp"
+#include "dev_fitting_cards.hpp"
+#include "dev_window_card_owner.hpp"
+#include "dev_jobs_cards.hpp"
+#include "dev_selected_unit_view.hpp"
+#include "dev_party_equipment_view.hpp"
+#include "dev_pub_cards.hpp"
+#include "dev_bazaar_cards.hpp"
+#include "dev_dispatch_view.hpp"
+#include "dev_pub_trials.hpp"
+#include "dev_ability_list.hpp"
+#include "dev_ability_card_state.hpp"
+#include "dev_auction_bidding.hpp"
+#include "dev_auction_bidding_controls.hpp"
+#include "dev_auction_bidding_state.hpp"
+#include "dev_auction_preview.hpp"
+#include "dev_window_law.hpp"
 #include "dev_window_controls.hpp"
 #include "dev_input.h"
 #include "dev_perf.h"
@@ -29,14 +65,21 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <map>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace viewer_sdl {
 bool enabled(const char* name) {
     const char* value=std::getenv(name);
     return value && value[0]=='1' && !value[1];
+}
+bool present(const char* name) { // set to anything of two or more characters, like getenv_s length>1 on Windows
+    const char* value=std::getenv(name);
+    return value && value[0];
 }
 
 using Clock=std::chrono::steady_clock;
@@ -128,6 +171,76 @@ struct Controller {
     uint32_t stick=0;   // left stick as D-pad bits (with hysteresis)
     int x=0,y=0;        // left stick, -128..127, +y down
 };
+
+// Pictures for the single-screen layouts. Every scaled element follows the Windows viewer's
+// rule ("keep it all relative", crisp, no uneven 2/3-pixel rows): the source is first
+// enlarged by whole pixels on the CPU, then the graphics card scales that by less than 2x
+// with linear filtering, so a colour only blends across the edge between two source pixels
+// (as viewer_gpu / EnlargedPixels do on Windows). Shrinking uses linear filtering directly.
+// Pictures with see-through pixels (`clear`) are uploaded with alpha and blended.
+struct Painter {
+    SDL_Renderer* renderer=nullptr;
+    int ox=0,oy=0;              // origin of the 16:9 box in output pixels
+    bool failed=false;
+    std::map<std::pair<int,int>,SDL_Texture*> opaque,alpha; // exact sizes: linear sampling never reads past the picture
+    std::vector<uint32_t> big;
+    void release(){
+        for(auto& t:opaque)SDL_DestroyTexture(t.second);
+        for(auto& t:alpha)SDL_DestroyTexture(t.second);
+        opaque.clear();alpha.clear();
+    }
+    ~Painter(){release();}
+    SDL_Texture* texture(bool keyed,int w,int h){
+        auto& cache=keyed?alpha:opaque;
+        const auto key=std::make_pair(w,h);
+        if(auto found=cache.find(key);found!=cache.end())return found->second;
+        if(cache.size()>=48){for(auto& t:cache)SDL_DestroyTexture(t.second);cache.clear();}
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"1"); // read when the texture is created
+        SDL_Texture* t=SDL_CreateTexture(renderer,keyed?SDL_PIXELFORMAT_ARGB8888:SDL_PIXELFORMAT_RGB888,SDL_TEXTUREACCESS_STREAMING,w,h);
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"0");
+        if(!t)return nullptr;
+        SDL_SetTextureBlendMode(t,keyed?SDL_BLENDMODE_BLEND:SDL_BLENDMODE_NONE);
+        cache[key]=t;
+        return t;
+    }
+    void fill(const viewer_layout::Rect& r,uint32_t rgb){
+        if(r.w<=0 || r.h<=0)return;
+        SDL_SetRenderDrawColor(renderer,(rgb>>16)&255,(rgb>>8)&255,rgb&255,255);
+        const SDL_Rect box{ox+r.x,oy+r.y,r.w,r.h};
+        SDL_RenderFillRect(renderer,&box);
+    }
+    // Source rectangle (sx,sy,sw,sh) of a top-down 0x00RRGGBB picture (row stride `stride`) into
+    // (dx,dy,dw,dh). keyed: pixels equal to `clear` are not drawn.
+    void image(int dx,int dy,int dw,int dh,const uint32_t* src,int stride,int sx,int sy,int sw,int sh,
+               bool keyed=false,uint32_t clear=0){
+        if(dw<=0 || dh<=0 || sw<=0 || sh<=0 || !src || failed)return;
+        const bool enlarge=dw>=sw && dh>=sh;
+        const int kx=enlarge?std::max(1,dw/sw):1,ky=enlarge?std::max(1,dh/sh):1;
+        const int bw=sw*kx,bh=sh*ky;
+        big.resize(static_cast<size_t>(bw)*static_cast<size_t>(bh));
+        for(int y=0;y<sh;++y){
+            const uint32_t* row=src+static_cast<size_t>(sy+y)*static_cast<size_t>(stride)+static_cast<size_t>(sx);
+            uint32_t* out=big.data()+static_cast<size_t>(y)*static_cast<size_t>(ky)*static_cast<size_t>(bw);
+            for(int x=0;x<sw;++x){
+                uint32_t v=row[x];
+                if(keyed)v=v==clear?0u:(0xff000000u|(v&0xffffffu));
+                for(int j=0;j<kx;++j)out[x*kx+j]=v;
+            }
+            for(int j=1;j<ky;++j)std::memcpy(out+static_cast<size_t>(j)*bw,out,static_cast<size_t>(bw)*4);
+        }
+        SDL_Texture* t=texture(keyed,bw,bh);
+        if(!t || SDL_UpdateTexture(t,nullptr,big.data(),bw*4)!=0){failed=true;return;}
+        const SDL_Rect to{ox+dx,oy+dy,dw,dh};
+        if(SDL_RenderCopy(renderer,t,nullptr,&to)!=0)failed=true;
+    }
+    void picture(const uint32_t* pixels,const viewer_layout::Rect& to,int width,int height){
+        if(to.w>0 && to.h>0)image(to.x,to.y,to.w,to.h,pixels,width,0,0,width,height);
+    }
+    void screen(const uint32_t* pixels,const viewer_layout::Rect& to){picture(pixels,to,256,192);}
+    void part(const uint32_t* pixels,const viewer_layout::Rect& from,const viewer_layout::Rect& to){
+        if(to.w>0 && to.h>0 && from.w>0 && from.h>0)image(to.x,to.y,to.w,to.h,pixels,256,from.x,from.y,from.w,from.h);
+    }
+};
 } // namespace
 
 using namespace viewer_sdl;
@@ -145,6 +258,7 @@ struct DevWindow {
     std::vector<Controller> controllers;
     std::array<uint32_t,256*384> pixels{};
     Pacing pacing;
+    viewer_pacing::FastPaint<Clock> fast_paint; // fast-forward draws ~60 pictures a second, not every frame
     bool present_on_time=true; // viewer_pacing::present_on_time (IVALICE_DEV_PRESENT_ON_TIME=0: off)
     SdlOutput sound_device; // declared before audio: destroyed after it
     viewer_audio::Playback<SdlOutput> audio{sound_device};
@@ -154,12 +268,12 @@ struct DevWindow {
     viewer_layout::Options layout{};
     bool fullscreen=false;
     viewer_hud::Tracker hud; // battle HUD page detection (single-hud only)
+    viewer_page_memory::Reader pages; // v0.4.3: the page from game memory (dev_window_page_memory.hpp)
     bool law_open=false;     // objective/law panel (J / L3 / helm click)
-    SDL_Texture* queue_texture=nullptr; // queue sprites side by side (alpha), rebuilt on change
-    uint64_t queue_version=~0ull;
-    std::array<SDL_Rect,4> queue_src{};
+    const uint8_t* guest_ram=nullptr; // read-only main RAM (0x02000000, 4 MiB)
     // Player controls (IVALICE_DEV_CONTROLS file, else the built-in map) and
     // "hold Esc to quit" (dev_window_controls.hpp).
+    viewer_controls::Map controls;
     std::array<uint32_t,512> keys=viewer_controls::Map{}.sdl_table();
     // Save states (F5 / F8 unless changed): taken by the runtime between turns; its answer
     // is shown in the window title for a moment (SDL draws no text here).
@@ -169,71 +283,252 @@ struct DevWindow {
     viewer_pad::PadMap pad_map{};
     viewer_controls::QuitHold<Clock> quit_hold;
     std::string title; // window title while Esc is not held
+    bool last_input_pad=false;
+    bool presented_single=false; // a single-screen picture is on screen (Windows: last_single_box)
+    viewer_capture::Frames captures;
+    Painter painter;
+    // ---- widescreen (IVALICE_DEV_WIDE with the HUD layout), as in dev_window_win32.cpp ----
+    bool wide_mode=false;
+    std::vector<uint32_t> wide=std::vector<uint32_t>(448u*192u,0);
+    unsigned wide_w=256;
+    viewer_hud::UiLayout ui;
+    Clock::time_point edge_until{};
+    DevWindowScaledSource scaled_source=nullptr;
+    std::vector<uint32_t> fine_pixels;
+    unsigned fine_w=0,fine_h=0;
+    menu_sprite::Pack menu_pack;
+    std::array<menu_sprite::Match,4> menu_match{};
+    uint64_t menu_queue_key=0;
+    bool menu_seen=false;
+    TitleCrest title_crest;int crest_logged=0;
+    bool clan_menu_prototype=false;
+    std::vector<uint32_t> clan_paper;
+    viewer_clan_transition::State clan_transition;
+    viewer_clan::QuestCatalog clan_catalog;
+    int clan_row=-1;
+    using SystemPage=viewer_system_transition::Page;
+    SystemPage system_page=SystemPage::none;
+    viewer_system_transition::State system_transition;
+    viewer_system_slots::State system_slots;
+    viewer_clan::Layout system_hits;
+    std::vector<uint32_t> system_canvas,system_paper;
+    bool shop_panel=false,shop_logged=false;
+    viewer_shop::Tracker shop;std::vector<uint32_t> shop_px;
+    std::vector<uint32_t> held_card;viewer_card_owner::Family held_family=viewer_card_owner::Family::none;
+    bool fitting_room_owner=false;
+    viewer_card_owner::Show logged_show=viewer_card_owner::Show::normal;
+    viewer_card_owner::Family logged_held=viewer_card_owner::Family::none;uint64_t hold_since=0;
+    viewer_shop_cards::State shop_cards;
+    viewer_item_cards::State item_cards;
+    viewer_fitting_cards::State fitting_cards;
+    viewer_jobs_cards::State jobs_cards;
+    viewer_selected_unit::View selected_unit;
+    viewer_party_equipment::View party_equipment;
+    int logged_equipment=-1;
+    viewer_dispatch::View dispatch;
+    viewer_pub_cards::State pub_cards;int pub_logged=-1;
+    viewer_bazaar::State bazaar_cards;
+    viewer_pub_trials::Card trials_card;bool trials_visible=false;int trials_logged=-1;
+    viewer_ability_cards::State ability_cards;
+    bool auction_bidding_enabled=true;
+    viewer_auction_bidding::State bidding_state;
+    viewer_auction_bidding::Presentation bidding_page=viewer_auction_bidding::Presentation::native;
+    viewer_auction_bidding::Card bidding_card;
+    std::vector<uint32_t> bidding_fade;
+    bool bidding_has_picture=false,bidding_current=false,auction_preview_logged=false;
+    std::vector<uint32_t> tab_px;
+    viewer_shop::IconMemory icon_memory;
+    viewer_law::Assets law_assets;viewer_law::State law;std::vector<uint32_t> law_px;uint32_t law_charset=0;bool law_logged=false;
+    unsigned law_slide=0;std::vector<uint32_t> law_card_px;
+    viewer_fitting_room::BattlePageSlide bpage;std::vector<uint32_t> bpage_px;viewer_layout::Rect bpage_rect{};int bpage_w=0,bpage_h=0;
+    viewer_fitting_room::Tracker fitting;int fitting_logged=-1;
+    int page_logged=-1,chips_logged=-1;
 };
 
 namespace {
 constexpr Uint32 subsystems=SDL_INIT_VIDEO|SDL_INIT_GAMECONTROLLER;
 bool single_screen(const DevWindow* window) {return window->layout.mode==viewer_layout::Mode::single;}
 bool hud_mode(const DevWindow* window) {return single_screen(window) && window->layout.hud;}
-// Layout in renderer output pixels (they differ from window units on HiDPI).
-viewer_hud::Plan hud_plan(DevWindow* window,int& out_w,int& out_h) {
-    out_w=out_h=0;
-    if(SDL_GetRendererOutputSize(window->renderer,&out_w,&out_h)!=0)out_w=out_h=0;
-    if(hud_mode(window))return viewer_hud::plan(out_w,out_h,window->hud,window->layout.info,window->law_open);
-    viewer_hud::Plan plan;
-    plan.base=viewer_layout::plan(out_w,out_h,window->layout.arrange,window->layout.info);
-    return plan;
+// ---- which page the window presents (same rules as dev_window_win32.cpp) ----
+bool bidding_view(const DevWindow* window){
+    return window->bidding_page!=viewer_auction_bidding::Presentation::native && window->wide_mode && hud_mode(window);
 }
-// Window-unit mouse position -> 256x384 stacked pair (lower screen y 192..383).
-void single_point(DevWindow* window,int x,int y,int& sx,int& sy) {
-    int out_w=0,out_h=0,win_w=0,win_h=0;
-    const viewer_hud::Plan plan=hud_plan(window,out_w,out_h);
-    SDL_GetWindowSize(window->handle,&win_w,&win_h);
-    if(win_w>0 && win_h>0) {
-        x=static_cast<int>(static_cast<int64_t>(x)*out_w/win_w);
-        y=static_cast<int>(static_cast<int64_t>(y)*out_h/win_h);
+bool clan_prototype(const DevWindow* window){
+    return window->clan_menu_prototype && hud_mode(window) && window->clan_transition.visible && !window->layout.info;
+}
+bool system_panel(const DevWindow* window){
+    return window->system_page!=DevWindow::SystemPage::none && window->wide_mode && hud_mode(window) && !window->layout.info;
+}
+bool shop_card(const DevWindow* window){return window->shop_cards.visible && !window->layout.info && hud_mode(window);}
+bool trials_view(const DevWindow* window){return window->trials_visible && window->wide_mode && hud_mode(window) && !window->layout.info;}
+bool pub_view(const DevWindow* window){return window->pub_cards.visible && window->wide_mode && hud_mode(window) && !window->layout.info;}
+struct MenuView {
+    const std::vector<uint32_t>* canvas=nullptr;
+    const viewer_clan::Layout* hits=nullptr;
+};
+bool cards_on(const DevWindow* window){return window->wide_mode && hud_mode(window) && !window->layout.info;}
+bool holding_menu_parent(const DevWindow* window){
+    if(!cards_on(window))return false;
+    if(bidding_view(window))return window->bidding_page==viewer_auction_bidding::Presentation::hold && !window->bidding_has_picture;
+    if(window->fitting_cards.visible)return window->fitting_cards.page==viewer_fitting_cards::Page::opening;
+    if(window->ability_cards.holding_parent || window->party_equipment.holding_parent ||
+       window->selected_unit.holding_parent)return true;
+    return window->item_cards.hold_previous_parent;
+}
+MenuView ready_menu_view(const DevWindow* window){
+    if(window->bazaar_cards.visible && cards_on(window))return {&window->bazaar_cards.canvas,&window->bazaar_cards.hits};
+    if(window->dispatch.visible)return {&window->dispatch.canvas,&window->dispatch.hits};
+    if(bidding_view(window) && !window->layout.info){
+        using Page=viewer_auction_bidding::Presentation;
+        const auto& card=window->bidding_card;
+        if(window->bidding_page==Page::live || window->bidding_current)return {&card.canvas,&card.hits};
+        return {holding_menu_parent(window)?nullptr:&window->bidding_fade,&card.hits};
     }
-    const viewer_layout::Point point=viewer_hud::to_stacked(plan,x,y);
-    sx=point.x;sy=point.y;
-}
-bool recreate_texture(DevWindow* window) {
-    SDL_Texture* replacement=SDL_CreateTexture(window->renderer,SDL_PIXELFORMAT_RGB888,
-        SDL_TEXTUREACCESS_STREAMING,256,384);
-    if(!replacement)return false;
-    SDL_SetTextureBlendMode(replacement,SDL_BLENDMODE_NONE);
-    if(SDL_UpdateTexture(replacement,nullptr,window->pixels.data(),256*4)!=0) {
-        SDL_DestroyTexture(replacement);return false;
+    if(holding_menu_parent(window)){
+        // While a menu's first readable page is not ready, the previous finished picture stays on
+        // screen with every pointer action disabled (dev_window_present_wide skips the repaint, as
+        // the Windows viewer does). Only when nothing was presented yet is the opening card drawn.
+        static const viewer_clan::Layout no_targets{};
+        return {window->fitting_cards.visible && !window->presented_single?&window->fitting_cards.canvas:nullptr,&no_targets};
     }
-    if(window->texture)SDL_DestroyTexture(window->texture);
-    window->texture=replacement;
-    if(window->queue_texture){SDL_DestroyTexture(window->queue_texture);window->queue_texture=nullptr;}
-    window->queue_version=~0ull; // renderer reset: rebuild the queue texture too
-    return true;
+    if(window->fitting_cards.visible && cards_on(window))return {&window->fitting_cards.canvas,&window->fitting_cards.hits};
+    if(window->jobs_cards.visible && cards_on(window))return {&window->jobs_cards.canvas,&window->jobs_cards.hits};
+    if(window->ability_cards.visible && cards_on(window))return {&window->ability_cards.picture(),&window->ability_cards.hits};
+    if(window->party_equipment.visible && cards_on(window))return {&window->party_equipment.canvas,&window->party_equipment.hits};
+    if(clan_prototype(window))return {&window->clan_transition.canvas,&window->clan_transition.hits};
+    if(shop_card(window))return {&window->shop_cards.canvas,&window->shop_cards.hits};
+    if(window->item_cards.visible && cards_on(window))return {&window->item_cards.canvas,&window->item_cards.hits};
+    if(window->selected_unit.visible && cards_on(window))return {&window->selected_unit.canvas,&window->selected_unit.hits};
+    if(trials_view(window))return {&window->trials_card.canvas,&window->trials_card.hits};
+    return {};
 }
-// Queue sprites side by side in one small RGBA texture (transparent = alpha 0).
-bool update_queue_texture(DevWindow* window) {
-    const viewer_hud::Queue& q=window->hud.queue;
-    if(window->queue_version==window->hud.version && window->queue_texture)return true;
-    window->queue_version=window->hud.version;
-    if(window->queue_texture){SDL_DestroyTexture(window->queue_texture);window->queue_texture=nullptr;}
-    int w=0,h=1;
-    for(int i=0;i<q.count;++i){w+=q.slot[static_cast<size_t>(i)].w;h=std::max(h,q.slot[static_cast<size_t>(i)].h);}
-    if(w<=0)return true;
-    std::vector<uint32_t> rgba(static_cast<size_t>(w)*h,0);
-    int x0=0;
-    for(int i=0;i<q.count;++i){
-        const viewer_hud::Sprite& sp=q.slot[static_cast<size_t>(i)];
-        for(int y=0;y<sp.h;++y)for(int x=0;x<sp.w;++x){
-            const uint32_t v=sp.get(x,y);
-            if(v)rgba[static_cast<size_t>(y)*w+x0+x]=v; // 0xAARRGGBB, alpha 255
+bool merchant_layout(const DevWindow* window){
+    return window->shop_panel && (window->shop.reserve_layout() || window->fitting.active);
+}
+viewer_card_owner::Frame merchant_frame(const DevWindow* window){
+    using viewer_card_owner::Family;
+    viewer_card_owner::Frame f;
+    f.hud=hud_mode(window);
+    f.wide=window->wide_mode;
+    f.classic=window->wide_mode && f.hud && window->layout.info;
+    const MenuView live=ready_menu_view(window);
+    f.card=live.canvas!=nullptr;
+    f.card_family=live.canvas==&window->shop_cards.canvas?Family::shop:
+                  live.canvas==&window->fitting_cards.canvas?Family::fitting:Family::none;
+    f.merchant=merchant_layout(window);
+    f.battle=viewer_hud::battle_view(window->hud,static_cast<int>(window->wide_w));
+    f.holding_parent=holding_menu_parent(window);
+    f.shop_visit=window->shop.visit.list!=0;
+    f.fitting_room=window->fitting_room_owner;
+    f.shop_list=window->shop.active && !window->shop.visit.list;
+    f.unit_page=window->fitting.active;
+    return f;
+}
+viewer_card_owner::Show merchant_show(const DevWindow* window){
+    return viewer_card_owner::decide(merchant_frame(window),window->held_family);
+}
+MenuView menu_view(const DevWindow* window){
+    const MenuView live=ready_menu_view(window);
+    if(live.canvas)return live;
+    if(!window->held_card.empty() && merchant_show(window)==viewer_card_owner::Show::held){
+        static const viewer_clan::Layout no_targets{};
+        return {&window->held_card,&no_targets};
+    }
+    return live;
+}
+bool classic_view(const DevWindow* window){
+    return window->wide_mode && hud_mode(window) && (window->layout.info || window->party_equipment.native_pair || window->dispatch.native_pair);
+}
+void classic_rects(int w,int h,viewer_layout::Rect& top,viewer_layout::Rect& bottom){
+    const viewer_layout::Rect r=viewer_layout::fit_aspect(0,0,w,h,512,192);
+    top={r.x,r.y,r.w/2,r.h};
+    bottom={r.x+r.w/2,r.y,r.w-r.w/2,r.h};
+}
+// Output pixels (they differ from window units on HiDPI).
+void output_size(const DevWindow* window,int& w,int& h){
+    w=h=0;
+    if(SDL_GetRendererOutputSize(window->renderer,&w,&h)!=0)w=h=0;
+}
+// The 16:9 box the HUD layouts live in (whole output otherwise).
+viewer_layout::Rect layout_box(const DevWindow* window,int w,int h){
+    if(!hud_mode(window))return {0,0,w,h};
+    return viewer_hud::layout_box(w,h);
+}
+// Plan for an area of w x h (the box).
+viewer_hud::Plan hud_plan(const DevWindow* window,int w,int h){
+    if(!hud_mode(window)){
+        viewer_hud::Plan plan;
+        plan.base=viewer_layout::plan(w,h,window->layout.arrange,window->layout.info);
+        return plan;
+    }
+    if(window->clan_menu_prototype && window->hud.clan_open && window->layout.info){
+        viewer_hud::Tracker inspect{};
+        inspect.page=viewer_hud::Page::clan;
+        return viewer_hud::plan(w,h,inspect,true,false);
+    }
+    viewer_hud::Plan p=viewer_hud::plan(w,h,window->hud,window->layout.info,window->law_open,static_cast<int>(window->wide_w),&window->ui);
+    if(window->bpage.replaces_native_side && window->hud.page==viewer_hud::Page::info && !window->layout.info)p.side={};
+    if(merchant_layout(window) && viewer_card_owner::legacy_geometry(merchant_show(window))){
+        const viewer_shop::Layout L=viewer_shop::layout(w,h);
+        if(L.ok() && p.wide.w>0 && viewer_hud::battle_view(window->hud,static_cast<int>(window->wide_w))){
+            p.side={};
+            p.cover=window->fitting.active?viewer_fitting_room::battle_page_rect(p.wide,L.pw,L.panel.h,L.ph):L.panel;
         }
-        window->queue_src[static_cast<size_t>(i)]={x0,0,sp.w,sp.h};
-        x0+=sp.w;
+        else if(L.ok()){p.base.main=L.main;p.side={};p.wide={};p.anchor=p.base.main;
+            p.base.info=window->layout.info?viewer_layout::plan(w,h,viewer_layout::Arrange::overlay,true).info:viewer_layout::Rect{};
+            p.base.info_on_top=p.base.info.w>0;}
     }
-    window->queue_texture=SDL_CreateTexture(window->renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STATIC,w,h);
-    if(!window->queue_texture)return false;
-    SDL_SetTextureBlendMode(window->queue_texture,SDL_BLENDMODE_BLEND);
-    return SDL_UpdateTexture(window->queue_texture,nullptr,rgba.data(),w*4)==0;
+    return p;
+}
+// Pointer (box coordinates) -> stacked lower-screen coordinates for the current single-screen plan.
+viewer_layout::Point single_touch(const DevWindow* window,int w,int h,int x,int y){
+    if(bidding_view(window) && window->bidding_page!=viewer_auction_bidding::Presentation::preview){
+        if(!window->layout.info && window->bidding_page==viewer_auction_bidding::Presentation::modal && w>0 && h>0){
+            const int sx=int(int64_t(x)*viewer_clan::width/w)-(viewer_clan::width-256)/2;
+            const int sy=int(int64_t(y)*viewer_clan::height/h)-(viewer_clan::height-192)/2;
+            if(viewer_auction_bidding::retire_rect.contains(sx,sy))return {sx,sy+192};
+        }
+        return {};
+    }
+    if(system_panel(window)){
+        if(window->system_page==DevWindow::SystemPage::cover || window->system_page==DevWindow::SystemPage::overlay)return {};
+        if(window->system_page!=DevWindow::SystemPage::menu || w<=0 || h<=0 ||
+           viewer_system_menu::bounds.contains(int(int64_t(x)*viewer_clan::width/w),int(int64_t(y)*viewer_clan::height/h)))
+            return viewer_clan::touch(window->system_hits,w,h,x,y);
+        return viewer_hud::to_stacked(hud_plan(window,w,h),x,y,&window->ui);
+    }
+    if(const auto card=menu_view(window);card.hits)return viewer_clan::touch(*card.hits,w,h,x,y);
+    if(window->wide_mode && !window->layout.info && window->title_crest.shown && window->title_crest.wide.valid()){
+        const TitleWide& t=window->title_crest.wide;
+        const viewer_layout::Rect r=viewer_layout::fit_aspect(0,0,w,h,16,9);
+        if(r.w<=0 || !r.contains(x,y))return {};
+        int dx=0,dy=0;
+        if(!t.to_ds(static_cast<int>(static_cast<int64_t>(x-r.x)*t.w/r.w),static_cast<int>(static_cast<int64_t>(y-r.y)*t.h/r.h),dx,dy))return {};
+        return {dx,viewer_layout::screen_h+dy};
+    }
+    if(pub_view(window)){
+        bool covered=false;
+        const viewer_layout::Point p=window->pub_cards.touch(w,h,x,y,covered);
+        if(covered)return p;
+    }
+    if(hud_mode(window))return viewer_hud::to_stacked(hud_plan(window,w,h),x,y,&window->ui);
+    return viewer_layout::to_stacked(hud_plan(window,w,h).base,x,y);
+}
+// Actions on the painted card (DS buttons); everything else follows its stylus map.
+uint32_t menu_button_at(const DevWindow* window,int w,int h,int x,int y){
+    if(w<=0 || h<=0 || x<0 || x>=w || y<0 || y>=h || system_panel(window))return 0;
+    const auto* canvas=menu_view(window).canvas;
+    if(!canvas)return 0;
+    const int cx=int(int64_t(x)*viewer_clan::width/w),cy=int(int64_t(y)*viewer_clan::height/h);
+    if(canvas==&window->bidding_card.canvas && window->bidding_page==viewer_auction_bidding::Presentation::live &&
+       window->bidding_state.input_ready)
+        return window->bidding_card.key_at(cx,cy)&viewer_pad::DS_BUTTON_MASK;
+    if(canvas==&window->fitting_cards.canvas)return window->fitting_cards.key_at(cx,cy)&viewer_pad::DS_BUTTON_MASK;
+    if(canvas==&window->jobs_cards.canvas)return window->jobs_cards.key_at(cx,cy)&viewer_pad::DS_BUTTON_MASK;
+    if(canvas==&window->selected_unit.canvas)return window->selected_unit.button_at(cx,cy)&viewer_pad::DS_BUTTON_MASK;
+    if(canvas==&window->ability_cards.picture())return window->ability_cards.key_at(cx,cy)&viewer_pad::DS_BUTTON_MASK;
+    if(canvas==&window->shop_cards.canvas && window->shop_cards.confirm_at(cx,cy))return DEV_BUTTON_A;
+    return 0;
 }
 // Window-unit mouse position -> renderer output pixels.
 void output_point(DevWindow* window,int& x,int& y) {
@@ -245,10 +540,29 @@ void output_point(DevWindow* window,int& x,int& y) {
         y=static_cast<int>(static_cast<int64_t>(y)*out_h/win_h);
     }
 }
+bool recreate_texture(DevWindow* window) {
+    SDL_Texture* replacement=SDL_CreateTexture(window->renderer,SDL_PIXELFORMAT_RGB888,
+        SDL_TEXTUREACCESS_STREAMING,256,384);
+    if(!replacement)return false;
+    SDL_SetTextureBlendMode(replacement,SDL_BLENDMODE_NONE);
+    if(SDL_UpdateTexture(replacement,nullptr,window->pixels.data(),256*4)!=0) {
+        SDL_DestroyTexture(replacement);return false;
+    }
+    if(window->texture)SDL_DestroyTexture(window->texture);
+    window->texture=replacement;
+    window->painter.release(); // renderer reset: every cached picture texture is rebuilt on use
+    return true;
+}
 bool viewer_active(const DevWindow* window) {return window->focused && !window->minimized;}
 bool audio_audible(const DevWindow* window) {
     return viewer_active(window) && window->pacing.mode!=Pacing::Mode::fast_forward;
 }
+void cancel_pointer(DevWindow* window){window->touch.cancel();}
+void toggle_info(DevWindow* window){
+    if(bidding_view(window))cancel_pointer(window);
+    window->layout.info=!window->layout.info;
+}
+void toggle_law(DevWindow* window){window->law_open=!window->law_open;window->hud.law_auto=0;}
 // Keyboard and gamepads merge into one held mask. A newly pressed button is
 // latched for three frames so a short tap is never missed by the guest.
 void update_buttons(DevWindow* window) {
@@ -258,12 +572,19 @@ void update_buttons(DevWindow* window) {
             if(window->down[i] && i<window->keys.size())held|=window->keys[i];
         for(const auto& controller:window->controllers)held|=window->pad_map.apply(controller.buttons)|controller.stick;
     }
-    const uint32_t pressed=held&~window->held;
+    const uint32_t pressed=held&~window->held,released=window->held&~held;
     window->held=held;
-    // Host-only pad button (right stick click); removed before the game sees buttons.
-    if((pressed&viewer_pad::VIEWER_HOST_INFO) && single_screen(window))window->layout.info=!window->layout.info;
+    // Host-only R2 hold: the same fast-forward as holding Tab.
+    if(pressed&viewer_pad::VIEWER_HOST_FAST){window->audio.suspend();window->pacing.press();}
+    if(released&viewer_pad::VIEWER_HOST_FAST)window->pacing.release();
+    // Host-only pad buttons (right / left stick click); removed before the game sees buttons.
+    if((pressed&viewer_pad::VIEWER_HOST_INFO) && single_screen(window))toggle_info(window);
+    if((pressed&viewer_pad::VIEWER_HOST_LAW) && hud_mode(window))toggle_law(window);
     for(unsigned bit=0;bit<12;++bit)
         if(pressed&(1u<<bit))window->latch_until[bit]=window->frames+3;
+}
+void latch_game_buttons(DevWindow* window,uint32_t mask){
+    for(unsigned bit=0;bit<12;++bit)if(mask&(1u<<bit))window->latch_until[bit]=window->frames+3;
 }
 void clear_input(DevWindow* window) {
     window->held=0;window->down.fill(false);window->latch_until.fill(0);
@@ -280,6 +601,42 @@ void add_controller(DevWindow* window,int index) {
         window->controllers.push_back({handle,id,0});
 }
 void close_window(DevWindow* window) {window->closing=true;window->audio.suspend();}
+// A left-button press/move/release in window units (single-screen layouts).
+void single_pointer(DevWindow* window,int kind,int wx,int wy){ // kind: 0 down, 1 move, 2 up
+    int x=wx,y=wy;output_point(window,x,y);
+    int out_w=0,out_h=0;output_size(window,out_w,out_h);
+    viewer_layout::Point point{-1,-1};
+    if(classic_view(window)){
+        // Classic view: the right-hand (lower) screen is the stylus, as on the DS.
+        const viewer_layout::Rect box=layout_box(window,out_w,out_h);
+        viewer_layout::Rect top,bottom;classic_rects(box.w,box.h,top,bottom);
+        bottom.x+=box.x;bottom.y+=box.y;
+        if(bottom.contains(x,y))point={(x-bottom.x)*256/std::max(1,bottom.w),192+(y-bottom.y)*192/std::max(1,bottom.h)};
+    }else{
+        const viewer_layout::Rect box=layout_box(window,out_w,out_h);
+        x-=box.x;y-=box.y;
+        const int w=box.w,h=box.h;
+        const bool card=system_panel(window) || bidding_view(window) || menu_view(window).hits;
+        if(kind==0){
+            if(const uint32_t button=menu_button_at(window,w,h,x,y)){latch_game_buttons(window,button);return;}
+            if(!card && hud_mode(window) && hud_plan(window,w,h).helm.contains(x,y)){toggle_law(window);return;}
+        }
+        point=single_touch(window,w,h,x,y);
+        if(kind==0){
+            const viewer_hud::Plan plan=hud_plan(window,w,h);
+            const bool refused=card?point.x<0:hud_mode(window) && viewer_hud::refused_point(plan,x,y,&window->ui);
+            const bool edge=!card && !refused && hud_mode(window) && viewer_hud::edge_point(plan,x,y,&window->ui);
+            const auto now=Clock::now();
+            const bool ignored=edge && now<window->edge_until;
+            if(ignored)point={-1,-1};else if(edge)window->edge_until=now+std::chrono::milliseconds(500);
+            std::fprintf(stderr,"DEV_WINDOW_CLICK frame=%llu client=%d,%d size=%dx%d wide=%u touch=%d,%d%s\n",
+                         static_cast<unsigned long long>(window->frames),x,y,w,h,window->wide_w,point.x,
+                         point.y>=192?point.y-192:-1,refused?" refused":ignored?" edge-ignored":edge?" edge":"");
+        }
+    }
+    if(kind==0){if(viewer_active(window))window->touch.press(point.x,point.y,window->frames);}
+    else{window->touch.move(point.x,point.y);if(kind==2)window->touch.release();}
+}
 void handle_event(DevWindow* window,const SDL_Event& event) {
     const Uint32 id=SDL_GetWindowID(window->handle);
     switch(event.type) {
@@ -290,6 +647,7 @@ void handle_event(DevWindow* window,const SDL_Event& event) {
             close_window(window);
         }
         break;
+    case SDL_RENDER_TARGETS_RESET:window->painter.release();break;
     case SDL_WINDOWEVENT:
         if(event.window.windowID!=id)break;
         switch(event.window.event) {
@@ -306,32 +664,23 @@ void handle_event(DevWindow* window,const SDL_Event& event) {
         break;
     case SDL_MOUSEBUTTONDOWN:case SDL_MOUSEBUTTONUP:
         if(event.button.windowID!=id || event.button.button!=SDL_BUTTON_LEFT)break;
-    {
-        // Stacked: SDL_RenderSetLogicalSize transforms mouse events to our 256x384 pair.
-        // Single: map through the layout (no logical size is set).
-        int x=event.button.x,y=event.button.y;
-        if(event.type==SDL_MOUSEBUTTONDOWN && hud_mode(window) && window->focused) {
-            int hx=x,hy=y,ow=0,oh=0;output_point(window,hx,hy);
-            if(hud_plan(window,ow,oh).helm.contains(hx,hy)) { // helm plate: HUD button, not a tap
-                window->law_open=!window->law_open;window->hud.law_auto=0;break;
-            }
+        if(single_screen(window)){
+            if(event.type==SDL_MOUSEBUTTONDOWN && !window->focused)break;
+            single_pointer(window,event.type==SDL_MOUSEBUTTONDOWN?0:2,event.button.x,event.button.y);
+            break;
         }
-        if(single_screen(window))single_point(window,event.button.x,event.button.y,x,y);
+        // Stacked: SDL_RenderSetLogicalSize transforms mouse events to our 256x384 pair.
         if(event.type==SDL_MOUSEBUTTONDOWN){
-            if(viewer_active(window))
-                window->touch.press(x,y,window->frames);
+            if(viewer_active(window))window->touch.press(event.button.x,event.button.y,window->frames);
         }else{
-            window->touch.move(x,y);
+            window->touch.move(event.button.x,event.button.y);
             window->touch.release();
         }
         break;
-    }
     case SDL_MOUSEMOTION:
-        if(event.motion.windowID==id) {
-            int x=event.motion.x,y=event.motion.y;
-            if(single_screen(window))single_point(window,event.motion.x,event.motion.y,x,y);
-            window->touch.move(x,y);
-        }
+        if(event.motion.windowID!=id)break;
+        if(single_screen(window)){if(window->touch.held)single_pointer(window,1,event.motion.x,event.motion.y);}
+        else window->touch.move(event.motion.x,event.motion.y);
         break;
     case SDL_KEYDOWN:case SDL_KEYUP: {
         if(event.key.windowID!=id)break;
@@ -350,9 +699,9 @@ void handle_event(DevWindow* window,const SDL_Event& event) {
                 window->quit_hold.release();SDL_SetWindowTitle(window->handle,window->title.c_str());
             }
         } else if(hud_mode(window) && down && code==SDL_SCANCODE_J) {
-            window->law_open=!window->law_open;window->hud.law_auto=0;
-        } else if(single_screen(window) && down && code==SDL_SCANCODE_I) {
-            window->layout.info=!window->layout.info;
+            toggle_law(window);
+        } else if(single_screen(window) && code==SDL_SCANCODE_I) {
+            if(down)toggle_info(window); // held I never falls through to a mapped game button
         } else if(single_screen(window) && !window->layout.hud && down && code==SDL_SCANCODE_F2) {
             window->layout.arrange=viewer_layout::next(window->layout.arrange);
             if(window->layout.arrange!=viewer_layout::Arrange::overlay)window->layout.info=true;
@@ -363,6 +712,7 @@ void handle_event(DevWindow* window,const SDL_Event& event) {
         } else if(code>=0 && static_cast<unsigned>(code)<window->actions.size() && window->actions[static_cast<unsigned>(code)]) {
             if(down)window->state_request=window->actions[static_cast<unsigned>(code)];
         } else if(code>=0 && code<SDL_NUM_SCANCODES) {
+            if(down && !window->down[static_cast<unsigned>(code)])window->last_input_pad=false;
             window->down[static_cast<unsigned>(code)]=down;update_buttons(window);
         }
         break;
@@ -381,7 +731,7 @@ void handle_event(DevWindow* window,const SDL_Event& event) {
         for(auto& controller:window->controllers)if(controller.id==event.cbutton.which) {
             const uint32_t bit=controller_button(event.cbutton.button);
             if(event.type==SDL_CONTROLLERBUTTONUP)controller.buttons&=~bit;
-            else if(viewer_active(window))controller.buttons|=bit;
+            else if(viewer_active(window)){controller.buttons|=bit;window->last_input_pad=true;}
             update_buttons(window);break;
         }
         break;
@@ -428,7 +778,7 @@ void show_speed(DevWindow* window,Clock::time_point now) {
         SDL_SetWindowTitle(window->handle,title);
 }
 // While Esc is held: a gold-framed bar over the play view fills up (SDL has no
-// text here; the window title says "Keep holding Esc to quit").
+// text here; the window title says "Keep holding Esc to quit"). Output pixels.
 void draw_quit_hold(DevWindow* window,int x,int y,int w,int h) {
     if(!window->quit_hold.held || w<=0 || h<=0)return;
     const double progress=window->quit_hold.progress(Clock::now());
@@ -439,83 +789,645 @@ void draw_quit_hold(DevWindow* window,int x,int y,int w,int h) {
     SDL_SetRenderDrawColor(window->renderer,20,24,36,255);SDL_RenderFillRect(window->renderer,&track);
     SDL_SetRenderDrawColor(window->renderer,200,170,90,255);if(done.w>0)SDL_RenderFillRect(window->renderer,&done);
 }
+// Queue sprites (transparent pixels) over the battlefield, as one keyed picture.
+void draw_queue(DevWindow* window,Painter& dc,const viewer_hud::Plan& hud){
+    const viewer_layout::Rect& a=hud.queue_area;
+    if(a.w<=0 || a.h<=0)return;
+    static thread_local std::vector<uint32_t> keyed;
+    constexpr uint32_t none=0xff000000u;
+    keyed.assign(static_cast<size_t>(a.w)*a.h,none);
+    const int m=hud.mini;
+    for(int i=0;i<window->hud.queue.count;++i){
+        const viewer_hud::Sprite& s=window->hud.queue.slot[static_cast<size_t>(i)];
+        const int ox=hud.place[static_cast<size_t>(i)].x-a.x,oy=hud.place[static_cast<size_t>(i)].y-a.y;
+        for(int y=0;y<s.h*m;++y){
+            const int ty=oy+y;if(ty<0 || ty>=a.h)continue;
+            uint32_t* row=keyed.data()+static_cast<size_t>(ty)*a.w;
+            for(int x=0;x<s.w*m;++x){
+                const int tx=ox+x;if(tx<0 || tx>=a.w)continue;
+                const auto& custom=window->menu_match[static_cast<size_t>(i)];
+                const uint32_t v=custom.frame>=0?window->menu_pack.sample(custom,x,y,m):s.get(x/m,y/m);
+                if(v)row[tx]=v&0xffffffu;
+            }
+        }
+    }
+    dc.image(a.x,a.y,a.w,a.h,keyed.data(),a.w,0,0,a.w,a.h,true,none);
+}
+// The widescreen and single-screen picture inside the 16:9 box (w x h), as compose_single on Windows.
+void compose_single(DevWindow* window,Painter& dc,int w,int h){
+    const uint32_t* upper=window->pixels.data();
+    const uint32_t* lower=window->pixels.data()+256u*192u;
+    if(classic_view(window)){
+        viewer_layout::Rect top,bottom;classic_rects(w,h,top,bottom);
+        dc.image(top.x,top.y,top.w,top.h,upper,256,0,0,256,192);
+        dc.image(bottom.x,bottom.y,bottom.w,bottom.h,lower,256,0,0,256,192);
+        return;
+    }
+    const viewer_hud::Plan hud=hud_plan(window,w,h);
+    const viewer_layout::Plan& plan=hud.base;
+    if(system_panel(window) && window->system_page!=DevWindow::SystemPage::menu &&
+       window->system_page!=DevWindow::SystemPage::overlay){
+        dc.image(0,0,w,h,window->system_canvas.data(),viewer_clan::width,0,0,viewer_clan::width,viewer_clan::height);
+        return;
+    }
+    if(const auto card=menu_view(window);card.canvas &&
+       card.canvas->size()==static_cast<size_t>(viewer_clan::width)*viewer_clan::height){
+        dc.image(0,0,w,h,card.canvas->data(),viewer_clan::width,0,0,viewer_clan::width,viewer_clan::height);
+        return;
+    }
+    const viewer_card_owner::Show show=merchant_show(window);
+    if(window->wide_mode && !window->layout.info && window->title_crest.shown){
+        auto& crest=window->title_crest;
+        if(crest.wide.valid()){
+            const viewer_layout::Rect r=viewer_layout::fit_aspect(0,0,w,h,16,9);
+            dc.image(r.x,r.y,r.w,r.h,crest.wide.frame.data(),crest.wide.w,0,0,crest.wide.w,crest.wide.h);
+            return;
+        }
+        crest.update(lower);
+        const int width=plan.main.w*4/3;
+        dc.image(plan.main.x+(plan.main.w-width)/2,plan.main.y,width,plan.main.h,crest.frame.data(),crest.width,0,0,crest.width,crest.height);
+        return;
+    }
+    if(hud.wide.w>0){
+        if(window->fine_w)dc.picture(window->fine_pixels.data(),hud.wide,static_cast<int>(window->fine_w),static_cast<int>(window->fine_h));
+        else dc.picture(window->wide.data(),hud.wide,static_cast<int>(window->wide_w),192);
+    }else{
+        const char* a_label=viewer_card_owner::legacy_geometry(show)?viewer_fitting_room::a_tab_label(window->fitting):"";
+        if(window->fine_w){
+            const int n=static_cast<int>(window->fine_h)/192;
+            const int inset=(static_cast<int>(window->wide_w)-256)/2*n;
+            dc.image(plan.main.x,plan.main.y,plan.main.w,plan.main.h,window->fine_pixels.data(),static_cast<int>(window->fine_w),inset,0,256*n,192*n);
+            if(a_label[0]){
+                window->tab_px.assign(lower,lower+256u*192u);
+                if(viewer_fitting_room::draw_a_tab(window->tab_px.data(),a_label)){
+                    constexpr int y0=viewer_fitting_room::tab_x_tab_top-viewer_fitting_room::tab_h-1;
+                    for(int y=y0;y<y0+viewer_fitting_room::tab_h;++y){
+                        int x=255;
+                        while(x>=0 && window->tab_px[y*256+x]==lower[y*256+x])--x;
+                        if(x<0)continue;
+                        const int last=x;int first=0;
+                        while(window->tab_px[y*256+first]==lower[y*256+first])++first;
+                        const int left=plan.main.x+first*plan.main.w/256,top=plan.main.y+y*plan.main.h/192;
+                        const int right=plan.main.x+(last+1)*plan.main.w/256,bottom=plan.main.y+(y+1)*plan.main.h/192;
+                        dc.image(left,top,right-left,bottom-top,window->tab_px.data(),256,first,y,last-first+1,1);
+                    }
+                }
+            }
+        }else if(a_label[0]){
+            window->tab_px.assign(lower,lower+256u*192u);
+            dc.screen(viewer_fitting_room::draw_a_tab(window->tab_px.data(),a_label)?window->tab_px.data():lower,plan.main);
+        }else dc.screen(lower,plan.main);
+    }
+    // Battle HUD: lip, gold marker and helm plate, then the queue sprites, then the law panel.
+    const viewer_layout::Rect& helm=hud.helm;
+    viewer_hud::each_fill(hud,[&](const viewer_layout::Rect& r,uint32_t rgb){dc.fill(r,rgb&0xffffffu);});
+    auto draw_helm=[&](){ // the helm plate's own fills again (it stays above the Judge card)
+        if(helm.w<=0)return;
+        viewer_hud::each_fill(hud,[&](const viewer_layout::Rect& r,uint32_t rgb){if(helm.contains(r.x,r.y))dc.fill(r,rgb&0xffffffu);});
+    };
+    if(hud.queue)draw_queue(window,dc,hud);
+    for(size_t i=0;i<hud.chip_dst.size();++i){
+        const viewer_layout::Rect& d=hud.chip_dst[i];
+        if(d.w<=0)continue;
+        const int b=std::max(1,h/600);
+        dc.fill({d.x-b,d.y-b,d.w+2*b,d.h+2*b},0x0c1c2c);
+        dc.part(upper,hud.chip_src[i],d);
+    }
+    if(hud.law_tab.w>0 && window->law.ok && window->law_assets.font.ok() && window->law_slide==0){
+        static_assert(viewer_law::tab_w==viewer_hud::law_tab_w,"law tab width");
+        const int tw=viewer_law::tab_w,th=viewer_law::tab_height(window->law,window->law_assets);
+        const viewer_layout::Rect& to=hud.law_tab;
+        window->law_card_px.assign(static_cast<size_t>(tw)*th,0);
+        viewer_law::render_tab(window->law,window->law_assets,window->law_card_px.data(),tw,th);
+        dc.image(to.x,to.y,to.w,to.w*th/tw,window->law_card_px.data(),tw,0,0,tw,th,true,viewer_law::card_clear);
+    }
+    const bool law_card=window->law.ok && window->law_assets.font.ok() && hud.law_home.w>0;
+    if(law_card && window->law_slide>0){
+        // The Judge card slides down from the battlefield's top edge into place under the Judge button.
+        const int cw=viewer_hud::law_card_w,ch=viewer_hud::law_card_h;
+        window->law_card_px.assign(static_cast<size_t>(cw)*ch,0);
+        viewer_law::render_card(window->law,window->law_assets,window->law_card_px.data(),cw,ch);
+        const viewer_layout::Rect& home=hud.law_home;
+        const int top_edge=hud.anchor.y;
+        const int y0=viewer_hud::law_slide_y(home.y,home.h,top_edge,window->law_slide);
+        const SDL_Rect clip{dc.ox,dc.oy+top_edge,w,std::max(0,h-top_edge)}; // rows above the battlefield stay hidden
+        SDL_RenderSetClipRect(dc.renderer,&clip);
+        dc.image(home.x,y0,home.w,home.h,window->law_card_px.data(),cw,0,0,cw,ch,true,viewer_law::card_clear);
+        const SDL_Rect box{dc.ox,dc.oy,w,h};
+        SDL_RenderSetClipRect(dc.renderer,&box);
+        draw_helm(); // the card slides out from behind the Judge button
+    }else if(hud.law.w>0 && !law_card && !window->wide_mode){
+        // Non-widescreen single-screen layouts only (no card there).
+        const int b=std::max(2,h/400);
+        if(window->law.ok){
+            window->law_px.assign(static_cast<size_t>(viewer_law::panel_w)*viewer_law::panel_h,0);
+            viewer_law::render(window->law,window->law_px.data(),viewer_law::panel_w,viewer_law::panel_h,"J / L3: close   I / R3: DS screens");
+            dc.image(hud.law.x,hud.law.y,hud.law.w,hud.law.h,window->law_px.data(),viewer_law::panel_w,0,0,viewer_law::panel_w,viewer_law::panel_h);
+        }else{
+            const viewer_layout::Rect crop{hud.law.x,hud.law.y,hud.law.w,hud.law.w*viewer_hud::src_header.h/viewer_hud::screen_w};
+            dc.fill({crop.x-b,crop.y-b,crop.w+2*b,crop.h+2*b},0xc8aa5a);
+            dc.part(upper,viewer_hud::src_header,crop);
+        }
+    }
+    if(merchant_layout(window) && hud_mode(window) && viewer_card_owner::legacy_geometry(show)){
+        viewer_shop::Layout L=viewer_shop::layout(w,h);
+        const bool battle_page=L.ok() && hud.cover.w>0 && window->fitting.active;
+        if(battle_page && window->bpage.redraw){
+            const int ww=viewer_fitting_room::wide_page_w(L.pw),wh=viewer_fitting_room::wide_page_h;
+            window->bpage_px.assign(static_cast<size_t>(ww)*static_cast<size_t>(wh),0);
+            const viewer_shop::ItemIcons* icons=window->law_assets.icons.ok()?&window->law_assets.icons:nullptr;
+            viewer_fitting_room::render_wide(window->fitting,window->bpage_px.data(),L.pw,L.ph,icons,&window->icon_memory,
+                                             window->law_assets.page_art.ok()?&window->law_assets.page_art:nullptr);
+            window->bpage_w=ww;window->bpage_h=wh;
+        }
+        if(battle_page)window->bpage_rect=hud.cover;
+        else if(L.ok() && hud.cover.w>0)L.panel=hud.cover;
+        if(L.ok() && !battle_page){
+            if((!window->fitting.active && window->shop.unit_list && window->shop.jobs_page) || viewer_fitting_room::shows_game_page(window->fitting)){
+                const viewer_layout::Rect r=viewer_layout::fit(L.panel.x,L.panel.y,L.panel.w,L.panel.h);
+                dc.fill(L.panel,0);
+                const uint32_t* upper_page=window->pixels.data();
+                if(window->wide_mode && window->fitting.set_abilities && window->fitting.menu_state.shows_abilities())
+                    upper_page=viewer_ability_list::compose(upper_page,window->shop_px);
+                dc.image(r.x,r.y,r.w,r.h,upper_page,256,0,0,256,192);
+            }else if(window->fitting.active || viewer_card_owner::shop_panel_allowed(show)){
+                window->shop_px.assign(static_cast<size_t>(L.pw)*static_cast<size_t>(L.ph),0);
+                const viewer_shop::ItemIcons* icons=window->law_assets.icons.ok()?&window->law_assets.icons:nullptr;
+                if(window->fitting.active)viewer_fitting_room::render(window->fitting,window->shop_px.data(),L.pw,L.ph,icons,&window->icon_memory,
+                                                                   window->law_assets.page_art.ok()?&window->law_assets.page_art:nullptr);
+                else viewer_shop::render(viewer_shop::build(window->shop.item,icons!=nullptr,window->icon_memory.get(window->shop.item.id)),
+                                         window->shop_px.data(),L.pw,L.ph,window->shop.visit.mode,icons,window->shop.unit_list);
+                dc.image(L.panel.x,L.panel.y,L.panel.w,L.panel.h,window->shop_px.data(),L.pw,0,0,L.pw,L.ph);
+            }
+        }
+    }
+    if(window->bpage.slide>0 && !window->bpage_px.empty() && hud_mode(window) && hud.wide.w>0){
+        // Battle Unit Info panel, sliding in from the field's left edge; the part left of the field stays hidden.
+        const viewer_layout::Rect& r=window->bpage_rect;
+        const int x0=viewer_hud::law_slide_y(r.x,r.w,hud.wide.x,window->bpage.slide);
+        const SDL_Rect clip{dc.ox+hud.wide.x,dc.oy,std::max(0,w-hud.wide.x),h};
+        SDL_RenderSetClipRect(dc.renderer,&clip);
+        dc.image(x0,r.y,r.w,r.h,window->bpage_px.data(),window->bpage_w,0,0,window->bpage_w,window->bpage_h,true,viewer_fitting_room::wide_clear);
+        const SDL_Rect box{dc.ox,dc.oy,w,h};
+        SDL_RenderSetClipRect(dc.renderer,&box);
+    }
+    if(hud.side.w>0 && hud.clan_dst[0].w>0){
+        const int b=std::max(2,h/400);
+        for(size_t i=0;i<hud.clan_dst.size();++i){viewer_layout::Rect d=hud.clan_dst[i];
+            if(i==1)continue;
+            if(i==0 && hud.clan_dst[1].w>0)d.h=hud.clan_dst[1].y+hud.clan_dst[1].h-d.y;
+            dc.fill({d.x-b,d.y-b,d.w+2*b,d.h+2*b},0xc8aa5a);}
+        for(size_t i=0;i<hud.clan_dst.size();++i)dc.part(upper,hud.clan_src[i],hud.clan_dst[i]);
+    }else if(hud.side.w>0 && hud.auction_n>0){
+        const int b=std::max(2,h/400);
+        const uint32_t g=viewer_auction::ground(upper);
+        dc.fill({hud.side.x-b,hud.side.y-b,hud.side.w+2*b,hud.side.h+2*b},0xc8aa5a);
+        dc.fill(hud.side,g&0xffffffu);
+        for(int i=0;i<hud.auction_n;++i)dc.part(upper,hud.auction_src[static_cast<size_t>(i)],hud.auction_dst[static_cast<size_t>(i)]);
+    }else if(hud.side.w>0){
+        const int b=std::max(2,h/400);
+        dc.fill({hud.side.x-b,hud.side.y-b,hud.side.w+2*b,hud.side.h+2*b},0xc8aa5a);
+        dc.screen(upper,hud.side);
+    }
+    if(plan.info.w>0){
+        if(plan.info_on_top){
+            const int b=std::max(2,h/400);
+            dc.fill({plan.info.x-b,plan.info.y-b,plan.info.w+2*b,plan.info.h+2*b},0xc8aa5a);
+        }
+        dc.screen(upper,plan.info);
+    }
+    if(pub_view(window) && window->pub_cards.canvas.size()==static_cast<size_t>(viewer_clan::width)*viewer_clan::height)
+        dc.image(0,0,w,h,window->pub_cards.canvas.data(),viewer_clan::width,0,0,viewer_clan::width,viewer_clan::height,true,viewer_pub_cards::clear);
+    if(system_panel(window) && (window->system_page==DevWindow::SystemPage::menu || window->system_page==DevWindow::SystemPage::overlay) &&
+       window->system_canvas.size()==static_cast<size_t>(viewer_clan::width)*viewer_clan::height){
+        using namespace viewer_system_menu;
+        const bool transition=window->system_page==DevWindow::SystemPage::overlay;
+        const int left=transition?viewer_system_transition::corner_left:bounds.x;
+        const int right=transition?viewer_clan::width:bounds.x+bounds.w;
+        const int x0=left*w/viewer_clan::width,x1=right*w/viewer_clan::width;
+        const int y0=bounds.y*h/viewer_clan::height,y1=(bounds.y+bounds.h)*h/viewer_clan::height;
+        dc.image(x0,y0,x1-x0,y1-y0,window->system_canvas.data(),viewer_clan::width,left,bounds.y,right-left,bounds.h,true,transparent);
+    }
+    if(plan.reserved.w>16 && plan.reserved.h>16){
+        const viewer_layout::Rect box{plan.reserved.x+8,plan.reserved.y+8,plan.reserved.w-16,plan.reserved.h-16};
+        dc.fill({box.x,box.y,box.w,1},0x3c506e);dc.fill({box.x,box.y+box.h-1,box.w,1},0x3c506e);
+        dc.fill({box.x,box.y,1,box.h},0x3c506e);dc.fill({box.x+box.w-1,box.y,1,box.h},0x3c506e);
+    }
+}
 bool render_frame(DevWindow* window) {
     if(SDL_UpdateTexture(window->texture,nullptr,window->pixels.data(),256*4)!=0)return false;
     // One backbuffer composition, then one presentation; no visible erase.
     SDL_SetRenderDrawColor(window->renderer,0,0,0,255);
+    SDL_RenderSetClipRect(window->renderer,nullptr);
     if(SDL_RenderClear(window->renderer)!=0)return false;
     if(!single_screen(window)) { // stacked: logical 256x384 units
         if(SDL_RenderCopy(window->renderer,window->texture,nullptr,nullptr)!=0)return false;
         draw_quit_hold(window,0,192,256,192);
         return true;
     }
-    // Single screen: lower (play view) as main, upper as info; same texture.
-    int out_w=0,out_h=0;
-    const viewer_hud::Plan hud=hud_plan(window,out_w,out_h);
-    const viewer_layout::Plan& plan=hud.base;
-    const SDL_Rect upper{0,0,256,192},lower{0,192,256,192};
-    const SDL_Rect main_view{plan.main.x,plan.main.y,plan.main.w,plan.main.h};
-    if(plan.main.w>0 && SDL_RenderCopy(window->renderer,window->texture,&lower,&main_view)!=0)return false;
-    auto part=[&](const viewer_layout::Rect& from,const viewer_layout::Rect& to) {
-        if(to.w<=0 || to.h<=0)return true;
-        const SDL_Rect src{from.x,from.y,from.w,from.h},dst{to.x,to.y,to.w,to.h}; // upper screen = texture rows 0..191
-        return SDL_RenderCopy(window->renderer,window->texture,&src,&dst)==0;
-    };
-    // Battle HUD: lip, gold marker, helm plate (new art on the DS grid), then
-    // the queue sprites on the lip, then the objective/law panel.
-    viewer_hud::each_fill(hud,[&](const viewer_layout::Rect& r,uint32_t rgb) {
-        const SDL_Rect box{r.x,r.y,r.w,r.h};
-        SDL_SetRenderDrawColor(window->renderer,(rgb>>16)&255,(rgb>>8)&255,rgb&255,255);
-        SDL_RenderFillRect(window->renderer,&box);
-    });
-    if(hud.queue && update_queue_texture(window) && window->queue_texture) {
-        for(int i=0;i<window->hud.queue.count;++i) {
-            const SDL_Rect& src=window->queue_src[static_cast<size_t>(i)];
-            const SDL_Rect dst{hud.place[static_cast<size_t>(i)].x,hud.place[static_cast<size_t>(i)].y,src.w*hud.mini,src.h*hud.mini};
-            if(SDL_RenderCopy(window->renderer,window->queue_texture,&src,&dst)!=0)return false;
-        }
-    }
-    for(size_t i=0;i<hud.chip_dst.size();++i) {
-        // Weakness fields (the game's own label and icons) beside the damage preview.
-        const viewer_layout::Rect& d=hud.chip_dst[i];
-        if(d.w<=0)continue;
-        const int b=std::max(1,out_h/600);
-        const SDL_Rect frame{d.x-b,d.y-b,d.w+2*b,d.h+2*b};
-        SDL_SetRenderDrawColor(window->renderer,0x0c,0x1c,0x2c,255);SDL_RenderFillRect(window->renderer,&frame);
-        if(!part(hud.chip_src[i],d))return false;
-    }
-    if(hud.law.w>0) {
-        const int b=std::max(2,out_h/400);
-        // SDL keeps the game's law header (the drawn Judge panel is Windows-only for now), at its own 4:1 shape.
-        const viewer_layout::Rect crop{hud.law.x,hud.law.y,hud.law.w,hud.law.w*viewer_hud::src_header.h/viewer_hud::screen_w};
-        const SDL_Rect frame{crop.x-b,crop.y-b,crop.w+2*b,crop.h+2*b};
-        SDL_SetRenderDrawColor(window->renderer,200,170,90,255);SDL_RenderFillRect(window->renderer,&frame);
-        if(!part(viewer_hud::src_header,crop))return false;
-    }
-    if(hud.side.w>0) {
-        // Inspect / item details beside the play view.
-        const int b=std::max(2,out_h/400);
-        const SDL_Rect frame{hud.side.x-b,hud.side.y-b,hud.side.w+2*b,hud.side.h+2*b};
-        SDL_SetRenderDrawColor(window->renderer,200,170,90,255);SDL_RenderFillRect(window->renderer,&frame);
-        if(!part({0,0,256,192},hud.side))return false;
-    }
-    if(plan.info.w>0) {
-        if(plan.info_on_top) {
-            const int b=std::max(2,out_h/400);
-            const SDL_Rect frame{plan.info.x-b,plan.info.y-b,plan.info.w+2*b,plan.info.h+2*b};
-            SDL_SetRenderDrawColor(window->renderer,200,170,90,255);
-            SDL_RenderFillRect(window->renderer,&frame);
-        }
-        const SDL_Rect info{plan.info.x,plan.info.y,plan.info.w,plan.info.h};
-        if(SDL_RenderCopy(window->renderer,window->texture,&upper,&info)!=0)return false;
-    }
-    if(plan.reserved.w>16 && plan.reserved.h>16) {
-        const SDL_Rect box{plan.reserved.x+8,plan.reserved.y+8,plan.reserved.w-16,plan.reserved.h-16};
-        SDL_SetRenderDrawColor(window->renderer,60,80,110,255);
-        SDL_RenderDrawRect(window->renderer,&box);
-    }
-    draw_quit_hold(window,plan.main.x,plan.main.y,plan.main.w,plan.main.h);
+    int out_w=0,out_h=0;output_size(window,out_w,out_h);
+    const viewer_layout::Rect box=layout_box(window,out_w,out_h);
+    Painter& dc=window->painter;
+    dc.renderer=window->renderer;dc.ox=box.x;dc.oy=box.y;dc.failed=false;
+    const SDL_Rect clip{box.x,box.y,box.w,box.h};
+    SDL_RenderSetClipRect(window->renderer,&clip);
+    compose_single(window,dc,box.w,box.h);
+    SDL_RenderSetClipRect(window->renderer,nullptr);
+    if(dc.failed)return false;
+    // Quit-hold bar over the play view (the whole box in widescreen).
+    const viewer_hud::Plan hud=hud_plan(window,box.w,box.h);
+    const viewer_layout::Rect& main=hud.wide.w>0 || window->wide_mode?viewer_layout::Rect{0,0,box.w,box.h}:hud.base.main;
+    draw_quit_hold(window,box.x+main.x,box.y+main.y,main.w,main.h);
     return true;
+}
+// ---- per-frame card updates (same order and rules as dev_window_present_wide on Windows) ----
+void update_merchant_cards(DevWindow* window,const uint32_t* upper,const uint32_t* lower,const uint32_t* wide,uint64_t frame){
+    const bool rewind=frame<window->frames;
+    if(rewind){
+        window->shop_cards.reset();window->fitting_cards.reset();window->jobs_cards.reset();
+        window->party_equipment.reset();window->selected_unit.reset();window->ability_cards.reset();
+        window->item_cards.reset();
+    }
+    window->fitting_room_owner=false;
+    if(!window->wide_mode){window->ability_cards.reset();window->selected_unit.reset();window->party_equipment.reset();return;}
+    const uint32_t* paper=window->system_paper.empty()?nullptr:window->system_paper.data();
+    const int stride=static_cast<int>(window->wide_w);
+    const bool fitting=viewer_fitting_cards::guest_owner(window->guest_ram,window->fitting_cards.visible,upper,lower);
+    window->fitting_room_owner=fitting;
+    window->fitting_cards.update(upper,lower,wide,stride,window->fitting,window->law_assets,window->icon_memory,fitting,window->guest_ram,paper);
+    if(fitting){
+        window->selected_unit.reset();window->party_equipment.reset();window->ability_cards.reset();
+        window->shop_cards.reset();window->item_cards.reset();window->jobs_cards.reset();
+        return;
+    }
+    // The Equipment page's own Optimize question is identified from the whole Equipment widget stack;
+    // while it is up no other Unit Menu card may claim the frame (same rule as Windows).
+    const bool equip_question=viewer_party_equipment::read({window->guest_ram}).page==viewer_party_equipment::Page::question;
+    if(equip_question){window->jobs_cards.reset();window->ability_cards.reset();}
+    else{
+        window->jobs_cards.update(upper,lower,wide,stride,window->fitting,window->law_assets,window->icon_memory,window->guest_ram);
+        window->ability_cards.update(upper,lower,wide,stride,window->fitting,window->law_assets,window->jobs_cards.backdrop,window->guest_ram);
+    }
+    if(window->jobs_cards.visible || window->ability_cards.visible || window->ability_cards.holding_parent){
+        window->party_equipment.reset();window->selected_unit.reset();
+        window->shop_cards.reset();window->item_cards.reset();
+        return;
+    }
+    window->party_equipment.update(upper,lower,wide,stride,window->fitting,window->law_assets,
+                                   window->icon_memory,window->jobs_cards.backdrop,window->guest_ram);
+    {   // Diagnostic: one line per change of what the Equipment reader saw and the view decided.
+        const auto& e=window->party_equipment;
+        const int now=int(e.seen)*16+int(e.seen_question)*4+(e.visible?2:0)+(e.native_pair?1:0);
+        if(now!=window->logged_equipment){
+            window->logged_equipment=now;
+            std::fprintf(stderr,"DEV_WINDOW_EQUIPMENT page=%d question=%d visible=%d native=%d held=%d frame=%llu\n",
+                         int(e.seen),int(e.seen_question),e.visible?1:0,e.native_pair?1:0,e.question_held?1:0,
+                         static_cast<unsigned long long>(frame));
+        }
+    }
+    if(window->party_equipment.visible && window->party_equipment.leaving){
+        // Back to the Unit Menu: the Equipment card stays only until the Unit Menu card can draw.
+        window->shop_cards.reset();window->item_cards.reset();
+        window->selected_unit.update(upper,lower,wide,stride,window->fitting,window->law_assets,
+                                     window->icon_memory,window->jobs_cards.backdrop,window->guest_ram);
+        if(window->selected_unit.visible)window->party_equipment.reset();
+        else window->selected_unit.reset();
+        return;
+    }
+    if(window->party_equipment.visible || window->party_equipment.holding_parent || window->party_equipment.native_pair){
+        window->selected_unit.reset();window->shop_cards.reset();window->item_cards.reset();
+        return;
+    }
+    if(window->fitting.tracking)window->shop_cards.reset();
+    else window->shop_cards.update(upper,lower,wide,stride,window->shop,window->law_assets);
+    const bool roster=window->fitting.active && window->fitting.unit_menu && window->fitting.unit.ok &&
+                      window->fitting.step==viewer_fitting_room::Step::choose_unit;
+    window->item_cards.update(upper,lower,window->shop,&window->law_assets,paper,roster,window->guest_ram);
+    if(window->shop_cards.visible || window->item_cards.visible || window->item_cards.hold_previous_parent)
+        window->selected_unit.reset();
+    else
+        window->selected_unit.update(upper,lower,wide,stride,window->fitting,window->law_assets,
+                                     window->icon_memory,window->jobs_cards.backdrop,window->guest_ram);
+}
+bool other_card(const DevWindow* window){
+    return window->dispatch.visible || window->dispatch.native_pair || window->hud.clan_open || window->shop_cards.visible ||
+           window->item_cards.visible || window->fitting_cards.visible || window->jobs_cards.visible || window->ability_cards.visible ||
+           window->ability_cards.holding_parent || window->selected_unit.visible || window->selected_unit.holding_parent ||
+           window->party_equipment.visible || window->party_equipment.holding_parent ||
+           clan_prototype(window) || system_panel(window) || bidding_view(window);
+}
+void update_trials_card(DevWindow* window,uint64_t frame){
+    const uint32_t* upper=window->pixels.data();
+    const uint32_t* lower=upper+256*192;
+    const bool other=other_card(window) || window->bazaar_cards.visible;
+    const viewer_pub_trials::Page page=(cards_on(window) && !other && frame>=window->frames)?
+        viewer_pub_trials::trials_page(window->guest_ram):viewer_pub_trials::Page::none;
+    window->trials_visible=page!=viewer_pub_trials::Page::none;
+    if(window->trials_visible)window->trials_card.draw(upper,lower,viewer_hud::clan_upper(upper),window->wide.data(),
+                                                       static_cast<int>(window->wide_w),&window->ui);
+    else window->trials_card.reset();
+    const int logged=static_cast<int>(page);
+    if(logged!=window->trials_logged){
+        window->trials_logged=logged;
+        static const char* const names[]={"none","list","notice"};
+        std::fprintf(stderr,"DEV_PUB_TRIALS page=%s sheet=%d frame=%llu\n",names[logged],viewer_hud::clan_upper(upper)?1:0,
+                     static_cast<unsigned long long>(frame));
+    }
+}
+void update_pub_card(DevWindow* window,bool wide,uint64_t frame){
+    const uint32_t* lower=window->pixels.data()+256*192;
+    if(!cards_on(window) || other_card(window) || frame<window->frames || window->trials_visible)window->pub_cards.reset();
+    else window->pub_cards.update(lower,wide?window->wide.data():nullptr,static_cast<int>(window->wide_w),window->guest_ram,
+        {window->pixels.data(),&window->law_assets.font,&window->clan_catalog});
+    const int page=static_cast<int>(window->pub_cards.page);
+    if(page!=window->pub_logged){
+        window->pub_logged=page;
+        static const char* const names[]={"none","list","notice","held","moving"};
+        static_assert(sizeof(names)/sizeof(names[0])==static_cast<size_t>(viewer_pub_cards::Page::moving)+1,"one name per Pub card page");
+        const auto owner=viewer_pub_cards::pub_owner(window->guest_ram);
+        std::fprintf(stderr,"DEV_PUB_CARD page=%s row=%d owner_list=%d owner_notice=%d frame=%llu\n",names[page],window->pub_cards.row,
+                     owner.list?1:0,owner.notice?1:0,static_cast<unsigned long long>(frame));
+    }
+}
+bool update_bidding_card(DevWindow* window,const uint32_t* upper,const uint32_t* lower,uint64_t frame){
+    using Page=viewer_auction_bidding::Presentation;
+    if(frame<window->frames || !window->wide_mode || !hud_mode(window) || !window->auction_bidding_enabled){
+        if(window->bidding_page==Page::modal)cancel_pointer(window);
+        window->bidding_state={};
+        window->bidding_page=Page::native;
+        window->bidding_has_picture=false;
+    }
+    if(!window->wide_mode || !hud_mode(window) || !window->auction_bidding_enabled)return false;
+    const auto previous=window->bidding_page;
+    window->bidding_page=window->bidding_state.update(upper,lower,window->guest_ram);
+    const int preview_light=window->bidding_page==Page::native?viewer_auction_preview::decide(upper,lower,window->guest_ram):-1;
+    if(preview_light>=0)window->bidding_page=Page::preview;
+    if((preview_light>=0)!=window->auction_preview_logged){
+        window->auction_preview_logged=preview_light>=0;
+        std::fprintf(stderr,"DEV_AUCTION_PREVIEW shown=%d light=%d frame=%llu\n",preview_light>=0?1:0,preview_light,
+                     static_cast<unsigned long long>(frame));
+    }
+    if((previous==Page::native && window->bidding_page!=Page::native) ||
+       (previous==Page::modal && window->bidding_page!=Page::modal))cancel_pointer(window);
+    const auto& state=window->bidding_state;
+    window->bidding_current=false;
+    auto positions=[&](){
+        return window->last_input_pad?viewer_auction_bidding::controller_positions(window->controls.pad):
+                                      viewer_auction_bidding::native_positions;
+    };
+    switch(window->bidding_page){
+        case Page::native:window->bidding_has_picture=false;return false;
+        case Page::modal:
+        case Page::closing_modal:
+            window->bidding_card.draw_modal(window->bidding_page==Page::closing_modal?upper:lower);
+            window->bidding_current=true;window->bidding_has_picture=true;
+            break;
+        case Page::preview:
+            window->bidding_card.draw_preview(lower,upper,preview_light,positions(),window->last_input_pad);
+            window->bidding_current=true;window->bidding_has_picture=true;
+            break;
+        case Page::live:
+            window->bidding_card.draw(upper,lower,positions(),window->last_input_pad);
+            window->bidding_has_picture=true;
+            break;
+        case Page::black:
+            window->bidding_fade.assign(viewer_clan::width*viewer_clan::height,0);
+            break;
+        case Page::hold:
+            if(state.upper_light>=0 && state.lower_light>=0){
+                window->bidding_card.draw_transition(upper,lower,state.upper_light,state.lower_light,positions(),window->last_input_pad);
+                window->bidding_current=true;window->bidding_has_picture=true;
+                break;
+            }
+            if(window->bidding_has_picture){
+                const auto& card=window->bidding_card.canvas;
+                window->bidding_fade.resize(card.size());
+                const int light=window->bidding_state.light;
+                std::transform(card.begin(),card.end(),window->bidding_fade.begin(),[light](uint32_t p){
+                    return light==16?p:viewer_fitting_cards::native_fade(p,light);
+                });
+            }
+            break;
+    }
+    return true;
+}
+void update_menu_cards(DevWindow* window,bool wide,uint64_t frame){
+    const uint32_t* upper=window->pixels.data();
+    const uint32_t* lower=upper+256*192;
+    const bool bidding=update_bidding_card(window,upper,lower,frame);
+    const bool unit_card=window->jobs_cards.visible || window->ability_cards.visible ||
+                         window->ability_cards.holding_parent || window->selected_unit.visible || window->selected_unit.holding_parent ||
+                         window->party_equipment.visible || window->party_equipment.holding_parent;
+    if(frame<window->frames || window->fitting_cards.visible || unit_card || bidding){
+        window->clan_transition.reset();
+        window->system_slots={};
+        window->system_transition={};
+        window->system_page=DevWindow::SystemPage::none;
+    }
+    if(window->fitting_cards.visible || unit_card || bidding)return;
+    if(!window->hud.clan_open){
+        if(!window->clan_paper.empty()){window->system_paper.swap(window->clan_paper);window->clan_paper.clear();}
+        window->clan_row=-1;
+    }
+    else if(viewer_clan_transition::home_ready(upper,lower)){
+        if(window->clan_paper.empty())window->clan_paper.assign(lower,lower+256*192);
+        const int row=viewer_clan::home_row(lower);
+        if(row>=0)window->clan_row=row;
+    }
+    const auto* clan_paper=window->clan_paper.empty()?nullptr:window->clan_paper.data();
+    if(hud_mode(window))
+        window->clan_transition.update(upper,lower,wide?window->wide.data():nullptr,window->wide_w,
+            window->hud.clan_open,clan_paper,{&window->law_assets,&window->clan_catalog,window->clan_row});
+    using Page=DevWindow::SystemPage;
+    window->system_page=Page::none;
+    if(window->wide_mode && hud_mode(window) && window->law_assets.font.ok()){
+        viewer_system_slots::update(window->system_slots,lower,wide?window->wide.data():nullptr,window->wide_w);
+        const auto* paper=window->system_paper.empty()?nullptr:window->system_paper.data();
+        const viewer_clan::DrawData data{&window->law_assets};
+        auto& hits=window->system_hits;
+        auto& canvas=window->system_canvas;
+        if(viewer_system_slots::active(window->system_slots)){
+            viewer_system_slots::compose(window->system_slots,upper,lower,canvas,paper,data,hits,wide?window->wide.data():nullptr,window->wide_w);
+            window->system_page=Page::slots;
+        }else if(viewer_system_config::matches(lower) &&
+                 viewer_system_config::compose(lower,paper,data,canvas,hits,wide?window->wide.data():nullptr,window->wide_w)){
+            window->system_page=Page::config;
+        }else if(viewer_system_menu::matches(lower)){
+            viewer_system_menu::compose(lower,data,canvas,hits);
+            window->system_page=Page::menu;
+        }
+        window->system_page=viewer_system_transition::step(window->system_transition,window->system_page,
+            upper,lower,wide?window->wide.data():nullptr,window->wide_w,canvas,hits,data,paper);
+    }
+}
+void update_card_hold(DevWindow* window,uint64_t frame){
+    using namespace viewer_card_owner;
+    if(frame<window->frames){window->held_card.clear();window->held_family=Family::none;}
+    const Frame f=merchant_frame(window);
+    const Family next=next_held(f,window->held_family);
+    if(f.card && next!=Family::none){
+        const MenuView live=ready_menu_view(window);
+        if(live.canvas)window->held_card=*live.canvas;
+    }
+    if(next==Family::none)window->held_card.clear();
+    window->held_family=window->held_card.empty()?Family::none:next;
+    if(!window->wide_mode)return;
+    const Show show=decide(f,window->held_family);
+    window->hud.card_frame(show==Show::card || show==Show::held);
+    if(show==Show::held && window->logged_show!=Show::held)window->hold_since=frame;
+    if(show!=window->logged_show || window->held_family!=window->logged_held){
+        if(window->logged_show==Show::held && show!=Show::held)
+            std::fprintf(stderr,"DEV_WINDOW_CARD_HOLD family=%s frames=%llu end=%llu\n",name(window->logged_held),
+                         static_cast<unsigned long long>(frame-window->hold_since),static_cast<unsigned long long>(frame));
+        std::fprintf(stderr,"DEV_WINDOW_SHOW show=%s held=%s visit=%d fitting_room=%d list=%d unit=%d frame=%llu\n",name(show),
+                     name(window->held_family),f.shop_visit?1:0,f.fitting_room?1:0,f.shop_list?1:0,f.unit_page?1:0,
+                     static_cast<unsigned long long>(frame));
+        window->logged_show=show;window->logged_held=window->held_family;
+    }
+}
+// Everything the Windows viewer does with a new frame before painting it.
+void observe_frame(DevWindow* window,const uint32_t* upper,const uint32_t* lower,const uint32_t* lower_wide,
+                   unsigned lower_width,const int* ui_groups,unsigned ui_count,uint64_t frame){
+    if(window->wide_mode && window->title_crest.loaded()){
+        const int shown=window->title_crest.present(upper,lower)?window->title_crest.fade:0;
+        if((shown>0)!=(window->crest_logged>0))std::fprintf(stderr,"DEV_TITLE_CREST shown=%d fade=%d frame=%llu\n",shown>0?1:0,shown,static_cast<unsigned long long>(frame));
+        window->crest_logged=shown;
+    }
+    const bool wide=hud_mode(window) && lower_wide && lower_width>256u && lower_width<=448u;
+    window->wide_w=wide?lower_width:256u;
+    if(wide)std::memcpy(window->wide.data(),lower_wide,static_cast<size_t>(lower_width)*192u*sizeof(uint32_t));
+    window->fine_w=0;
+    if(window->scaled_source){
+        unsigned width=0,height=0;
+        const uint32_t* fine=window->scaled_source(wide?lower_wide:lower,window->wide_w,&width,&height);
+        const unsigned scale=height/192u;
+        if(fine && scale>=2u && scale<=4u && height==192u*scale && width==window->wide_w*scale){
+            window->fine_pixels.assign(fine,fine+static_cast<size_t>(width)*height);
+            window->fine_w=width;window->fine_h=height;
+        }
+    }
+    viewer_hud::set_groups(window->ui,ui_groups,ui_count,wide?static_cast<int>(lower_width):256);
+    if(cards_on(window))window->dispatch.update(upper,lower,window->guest_ram,&window->law_assets.jobs_portraits);
+    else window->dispatch.reset();
+    window->fitting_room_owner=false;
+    if(window->shop_panel && hud_mode(window)){
+        window->shop.update(window->pixels.data(),window->pixels.data()+256u*192u,window->guest_ram,window->wide_mode);
+        if(window->shop.active && window->shop.item.ok && !window->icon_memory.known(window->shop.item.id) &&
+           window->icon_memory.learn(window->pixels.data()+256u*192u,window->law_assets.icons,window->shop.item.id))
+            std::fprintf(stderr,"DEV_WINDOW_ICON item=%d palette=%d frame=%llu\n",window->shop.item.id,
+                         window->icon_memory.get(window->shop.item.id),static_cast<unsigned long long>(frame));
+        if(window->shop.active!=window->shop_logged){
+            window->shop_logged=window->shop.active;
+            std::fprintf(stderr,"DEV_WINDOW_SHOP active=%d ram=%d item=%d id=%d names=%d frame=%llu\n",window->shop.active?1:0,window->guest_ram?1:0,
+                         window->shop.item.ok?1:0,window->shop.item.id,window->shop.item_names?1:0,static_cast<unsigned long long>(frame));
+        }
+        window->fitting.update(window->pixels.data(),window->pixels.data()+256u*192u,window->guest_ram);
+        update_merchant_cards(window,upper,lower,wide?lower_wide:nullptr,frame);
+        if(window->fitting.active && window->fitting.unit.ok && window->law_assets.icons.ok() &&
+           window->icon_memory.learn_menu(window->pixels.data(),window->law_assets.icons,window->fitting.unit.equipment.data(),viewer_fitting_room::equipment_slots)>0)
+            std::fprintf(stderr,"DEV_WINDOW_ICON unit_info frame=%llu\n",static_cast<unsigned long long>(frame));
+        const int fit=window->fitting.active?static_cast<int>(window->fitting.step):-1;
+        if(fit!=window->fitting_logged){
+            window->fitting_logged=fit;
+            std::fprintf(stderr,"DEV_WINDOW_FITTING active=%d step=%d unit=%d names=%d frame=%llu\n",fit>=0?1:0,fit,
+                         window->fitting.unit.ok?window->fitting.unit.name_id:0,window->fitting.unit_names?1:0,static_cast<unsigned long long>(frame));
+        }
+    }
+    // The battle's phase from game memory decides when the Judge card shows by itself.
+    const uint32_t phase_word=window->guest_ram?viewer_shop::Ram{window->guest_ram}.u32(viewer_hud::battle_phase_addr):0u;
+    window->hud.phase=window->guest_ram?viewer_hud::battle_phase(phase_word):viewer_hud::BattlePhase{};
+    window->hud.phase_memory=window->guest_ram!=nullptr;
+    {
+        const viewer_page_memory::Reading page=window->pages.read(window->guest_ram);
+        if(window->wide_mode && hud_mode(window))
+            window->bazaar_cards.update(window->pixels.data(),window->pixels.data()+256u*192u,window->guest_ram,&window->law_assets);
+        else window->bazaar_cards.reset();
+        window->hud.memory={page.known,page.page,page.privilege_menu};
+        const int state=page.known?static_cast<int>(page.page):-1;
+        if(state!=window->page_logged){window->page_logged=state;
+            std::fprintf(stderr,"DEV_WINDOW_PAGE source=%s page=%d scene=%08x widgets=%u frame=%llu\n",page.known?"memory":"colours",
+                         state,static_cast<unsigned>(page.scene),page.widgets,static_cast<unsigned long long>(frame));}
+    }
+    const bool law_auto_before=window->hud.law_auto>0;
+    if(hud_mode(window))window->hud.update(window->pixels.data(),window->pixels.data()+256u*192u,
+                                           window->ui.n?window->wide.data():nullptr,static_cast<int>(window->wide_w)); // host pixels only
+    if((window->hud.law_auto>0)!=law_auto_before)
+        std::fprintf(stderr,"DEV_WINDOW_LAW_AUTO open=%d word=%08x frame=%llu\n",window->hud.law_auto>0?1:0,
+                     static_cast<unsigned>(phase_word),static_cast<unsigned long long>(frame));
+    if(window->hud.battle_began)window->law_open=false; // each battle starts with the card closed
+    {
+        const int chips=viewer_hud::chip_state(window->hud);
+        if(chips!=window->chips_logged){window->chips_logged=chips;
+            std::fprintf(stderr,"DEV_WINDOW_CHIPS preview=%d chips=%d dx=%d frame=%llu\n",window->hud.preview?1:0,viewer_hud::chip_count(window->hud),
+                         window->hud.preview_dx,static_cast<unsigned long long>(frame));}
+    }
+    if(window->clan_menu_prototype)update_menu_cards(window,wide,frame);
+    update_trials_card(window,frame);
+    update_pub_card(window,wide,frame);
+    update_card_hold(window,frame);
+    if(!window->menu_pack.frames.empty() && window->hud.queue.key!=window->menu_queue_key){
+        auto& queue=window->hud.queue;
+        window->menu_queue_key=queue.key;
+        for(int i=0;i<queue.count;++i){
+            auto& s=queue.slot[i];
+            auto& match=window->menu_match[i];
+            match=window->menu_pack.match(s);
+            if(match.frame<0)continue;
+            const auto& art=window->menu_pack.frames[match.frame];
+            const int scale=static_cast<int>(window->menu_pack.scale);
+            const int full=menu_sprite::width*scale-1;
+            s.ox0=std::max(0,match.x+(match.mirror?full-art.max_x:art.min_x)*match.factor/scale);
+            s.ox1=std::min(s.w-1,match.x+(match.mirror?full-art.min_x:art.max_x)*match.factor/scale);
+            s.oy0=std::max(0,match.y+art.min_y*match.factor/scale);
+            if(!window->menu_seen){
+                std::fprintf(stderr,"DEV_MENU_SPRITE_FIRST frame=%llu slot=%d pose=%d\n",static_cast<unsigned long long>(frame),i,match.frame);
+                window->menu_seen=true;
+            }
+        }
+    }
+    {   // Judge card: one slide step per game frame; battle Unit Info panel: the same eased slide.
+        const bool open=hud_mode(window) && (window->law_open || window->hud.law_auto>0) && !window->layout.info &&
+                        window->hud.page==viewer_hud::Page::battle;
+        if(open && window->law_slide<viewer_hud::law_slide_frames)++window->law_slide;
+        else if(!open && window->law_slide>0)--window->law_slide;
+        const bool page=hud_mode(window) && window->shop_panel && window->fitting.active && window->wide_w>viewer_hud::screen_w &&
+                        viewer_hud::battle_view(window->hud,static_cast<int>(window->wide_w));
+        const bool holding_info=frame>=window->frames && window->hud.page==viewer_hud::Page::info &&
+                                window->hud.hold<viewer_hud::Tracker::hold_frames &&
+                                viewer_hud::battle_view(window->hud,static_cast<int>(window->wide_w));
+        window->bpage.step(page,window->fitting.fade,viewer_hud::law_slide_frames,holding_info);
+    }
+    if(window->wide_mode && window->law_assets.ok() && window->guest_ram && window->hud.page==viewer_hud::Page::battle){
+        const viewer_shop::Ram r{window->guest_ram};
+        if(!viewer_shop::charset_ok(r,window->law_charset))window->law_charset=viewer_shop::find_charset(r);
+        window->law=viewer_law::read(r,window->law_charset,window->law_assets);
+        if(window->law.ok!=window->law_logged){
+            window->law_logged=window->law.ok;
+            std::fprintf(stderr,"DEV_WINDOW_LAW ok=%d forbidden=%d privilege=%d frame=%llu\n",window->law.ok?1:0,
+                         window->law.forbidden,window->law.privilege,static_cast<unsigned long long>(frame));
+        }
+    }else window->law.ok=false;
+}
+// Judge panel names and the Clan quest catalog: IVALICE_DEV_WIDE_ASSETS, else wide-assets.ivwa beside the game.
+void load_wide_assets(DevWindow* window){
+    auto load_assets=[&](const std::string& path){
+        if(!window->law_assets.load(path.c_str()))return false;
+        if(window->clan_menu_prototype){
+            const auto catalog=std::filesystem::path(path).parent_path()/"clan-quests.bin"; // Linux paths are UTF-8 bytes
+            window->clan_catalog.load(catalog.string().c_str());
+        }
+        return true;
+    };
+    if(const char* chosen=std::getenv("IVALICE_DEV_WIDE_ASSETS");chosen && chosen[0] && chosen[1])load_assets(chosen);
+    if(!window->law_assets.ok()){
+        if(char* base=SDL_GetBasePath()){
+            const std::string dir(base);SDL_free(base);
+            for(const char* rel:{"wide-assets.ivwa","../wide-assets.ivwa"})if(load_assets(dir+rel))break;
+        }
+    }
+    std::fprintf(stderr,"DEV_WINDOW_LAW assets=%d icons=%d\n",window->law_assets.ok()?1:0,window->law_assets.icons.ok()?1:0);
+    window->fitting.effect_texts=window->law_assets.effects.empty()?nullptr:&window->law_assets.effects;
+    window->fitting.page_art=window->law_assets.page_art.ok()?&window->law_assets.page_art:nullptr;
 }
 } // namespace
 
@@ -529,21 +1441,30 @@ DevWindow* dev_window_create(DevWindowReadAudio callback) {
     window->initialized=true;
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"0");
     window->layout=viewer_layout::parse(std::getenv("IVALICE_DEV_LAYOUT"));
+    window->captures.configure();
+    window->title_crest.load();
+    window->clan_menu_prototype=enabled("IVALICE_DEV_CLAN_MENU");
+    {const char* bidding=std::getenv("IVALICE_DEV_AUCTION_BIDDING");window->auction_bidding_enabled=!(bidding && bidding[0]=='0' && !bidding[1]);}
+    window->shop_panel=enabled("IVALICE_DEV_SHOP_PANEL");
     int width=512,height=768;
     if(single_screen(window)) {
+        window->wide_mode=present("IVALICE_DEV_WIDE") && window->layout.hud; // any non-empty value, as on Windows
+        window->hud.clan_side=window->wide_mode;
+        if(window->wide_mode)load_wide_assets(window);
         SDL_Rect usable{0,0,1280,880};
         if(SDL_GetDisplayUsableBounds(0,&usable)!=0)usable={0,0,1280,880};
         viewer_layout::initial_size(usable.w,usable.h,width,height);
-        std::fprintf(stderr,"DEV_WINDOW_LAYOUT mode=single arrange=%s info=%d client=%dx%d\n",
-                     viewer_layout::name(window->layout.arrange),window->layout.info?1:0,width,height);
+        std::fprintf(stderr,"DEV_WINDOW_LAYOUT mode=single arrange=%s info=%d client=%dx%d wide=%d\n",
+                     viewer_layout::name(window->layout.arrange),window->layout.info?1:0,width,height,window->wide_mode?1:0);
+    }
+    {
+        window->controls=viewer_controls::load_from_environment();
+        window->keys=window->controls.sdl_table();window->pad_map=window->controls.pad;window->actions=window->controls.sdl_actions();
     }
     // SDL has no text drawing here; the single-screen hint goes in the title.
-    {
-        const viewer_controls::Map controls=viewer_controls::load_from_environment();
-        window->keys=controls.sdl_table();window->pad_map=controls.pad;window->actions=controls.sdl_actions();
-    }
     window->title=single_screen(window)?"Project Ivalice - I / R3: Info   F2: layout   F11: full screen   Hold Esc: quit"
         :"Project Ivalice - Native development";
+    if(hud_mode(window))window->title="Project Ivalice - I / R3: DS screens   J / L3: Judge   F11: full screen   Hold Esc: quit";
     window->handle=SDL_CreateWindow(window->title.c_str(),SDL_WINDOWPOS_CENTERED,
         SDL_WINDOWPOS_CENTERED,width,height,SDL_WINDOW_RESIZABLE|SDL_WINDOW_ALLOW_HIGHDPI);
     if(window->handle) {
@@ -555,6 +1476,12 @@ DevWindow* dev_window_create(DevWindowReadAudio callback) {
     if(!window->texture) {
         std::fprintf(stderr,"DEV_WINDOW create failed: %s\n",SDL_GetError());
         dev_window_destroy(window);return nullptr;
+    }
+    window->painter.renderer=window->renderer;
+    {
+        SDL_RendererInfo info{};
+        if(SDL_GetRendererInfo(window->renderer,&info)==0)
+            std::fprintf(stderr,"DEV_WINDOW_SDL renderer=%s video=%s\n",info.name?info.name:"?",SDL_GetCurrentVideoDriver()?SDL_GetCurrentVideoDriver():"?");
     }
     window->focused=(SDL_GetWindowFlags(window->handle)&SDL_WINDOW_INPUT_FOCUS)!=0;
     for(int index=0;index<SDL_NumJoysticks();++index)add_controller(window,index);
@@ -582,38 +1509,26 @@ int dev_window_poll(DevWindow* window,uint32_t* buttons) {
     *buttons=window->held&viewer_pad::DS_BUTTON_MASK;
     for(unsigned bit=0;bit<12;++bit)
         if(window->frames<window->latch_until[bit])*buttons|=1u<<bit;
+    if(system_panel(window) && window->system_page==DevWindow::SystemPage::slots)
+        *buttons=viewer_system_slots::directions(window->system_slots,*buttons);
     dev_perf_add(DEV_PERF_WINDOW,measured);
     return 1;
 }
 DevTouch dev_window_touch(const DevWindow* window) {
     return window?window->touch.sample(window->frames):DevTouch{};
 }
-// Widescreen prototype: the SDL viewer presents the native lower screen for now.
-int dev_window_present_wide(DevWindow* window,const uint32_t* upper,const uint32_t* lower,
-                            const uint32_t*,unsigned,const int*,unsigned,uint64_t frame) {
-    return dev_window_present(window,upper,lower,frame);
-}
-int dev_window_wide_hud(const DevWindow*) {return 0;}
-void dev_window_guest_ram(DevWindow*,const uint8_t*) {}
-unsigned dev_window_take_state_request(DevWindow* window) {
-    if(!window)return 0;
-    const unsigned request=window->state_request;window->state_request=0;
-    if(request)std::fprintf(stderr,"DEV_WINDOW_STATE_REQUEST action=%s frame=%llu\n",request==1?"save":"load",static_cast<unsigned long long>(window->frames));
-    return request;
-}
-void dev_window_snapshot_loaded(DevWindow* window){window->pacing.snapshot_loaded();}
-void dev_window_notice(DevWindow* window,const char* text) {
-    if(!window || !text || !window->handle)return;
-    SDL_SetWindowTitle(window->handle,(std::string("Project Ivalice - ")+text).c_str());
-    window->notice_until=Clock::now()+std::chrono::milliseconds(std::max<long long>(2500,45LL*static_cast<long long>(std::strlen(text))));
-}
 int dev_window_present(DevWindow* window,const uint32_t* upper,const uint32_t* lower,uint64_t frame) {
+    return dev_window_present_wide(window,upper,lower,lower,256,nullptr,0,frame);
+}
+int dev_window_present_wide(DevWindow* window,const uint32_t* upper,const uint32_t* lower,
+                            const uint32_t* lower_wide,unsigned lower_width,
+                            const int* ui_groups,unsigned ui_count,uint64_t frame) {
     if(!window || !upper || !lower)return 0;
     uint64_t measured=dev_perf_clock();pump(window);check_quit_hold(window);
     if(window->closing) {dev_perf_add(DEV_PERF_WINDOW,measured);return 0;}
     std::memcpy(window->pixels.data(),upper,256*192*sizeof(uint32_t));
     std::memcpy(window->pixels.data()+256*192,lower,256*192*sizeof(uint32_t));
-    if(hud_mode(window))window->hud.update(window->pixels.data(),window->pixels.data()+256*192); // host pixels only
+    if(single_screen(window))observe_frame(window,upper,lower,lower_wide,lower_width,ui_groups,ui_count,frame);
     // A loaded save state (F8) moves the frame number back: drop short-tap latches set at
     // later frames, or those DS buttons stay pressed until the count catches up.
     if(frame<window->frames){window->latch_until.fill(0);window->touch.rewind();}
@@ -637,26 +1552,111 @@ int dev_window_present(DevWindow* window,const uint32_t* upper,const uint32_t* l
         pace();
         measured=dev_perf_clock();
     }
+    // Fast-forward: draw about 60 pictures a second instead of every frame, so a screen that
+    // waits for its refresh (SteamOS / gamescope) cannot hold the game at normal speed.
+    // QA capture frames always draw. While a menu's next page is not ready (holding_menu_parent),
+    // the previous finished picture stays on screen: nothing new is drawn or presented.
+    const bool hold=single_screen(window) && holding_menu_parent(window) && window->presented_single;
+    if(hold && window->captures.wants(frame)){
+        const bool saved=window->captures.save_kept(frame);
+        std::fprintf(stderr,"DEV_WINDOW_CAPTURE held frame=%llu (previous picture kept on screen%s)\n",
+                     static_cast<unsigned long long>(frame),saved?", saved":", none kept to save");
+    }
+    if(hold || (!window->fast_paint.due(window->pacing.mode==Pacing::Mode::fast_forward,Clock::now()) && !window->captures.wants(frame))) {
+        dev_perf_add(DEV_PERF_WINDOW,measured);
+        if(window->audio.enabled())window->audio.present(audio_audible(window));
+        if(!window->present_on_time)pace();
+        return 1;
+    }
     const uint64_t painted=dev_perf_clock();
     if(!render_frame(window)) {
         std::fprintf(stderr,"DEV_WINDOW present failed: %s\n",SDL_GetError());
         close_window(window);return 0;
     }
+    const bool wanted=window->captures.wants(frame);
+    if(wanted || window->captures.near(frame)){
+        int w=0,h=0;output_size(window,w,h);
+        std::vector<uint32_t> shot(static_cast<size_t>(std::max(0,w))*static_cast<size_t>(std::max(0,h)));
+        if(w>0 && h>0 && SDL_RenderReadPixels(window->renderer,nullptr,SDL_PIXELFORMAT_RGB888,shot.data(),w*4)==0){
+            if(wanted)window->captures.save(frame,shot.data(),w,h);
+            window->captures.keep(shot.data(),w,h); // what a later held frame keeps on screen
+        }else if(wanted)std::fprintf(stderr,"DEV_WINDOW_CAPTURE failed frame=%llu: %s\n",static_cast<unsigned long long>(frame),SDL_GetError());
+    }
     SDL_RenderPresent(window->renderer);
+    window->presented_single=single_screen(window);
     dev_perf_add(DEV_PERF_PAINT,painted);dev_perf_painted(frame);
     dev_perf_add(DEV_PERF_WINDOW,measured);
     if(window->audio.enabled())window->audio.present(audio_audible(window));
     if(!window->present_on_time)pace();
     return 1;
 }
+// 1 while the viewer shows a widescreen battle (the runtime then moves the battle HUD pieces to the
+// widened edges); never in the classic view or while the Clan Trials card shows the game's 4:3 screen.
+int dev_window_wide_hud(const DevWindow* window) {
+    return window && hud_mode(window) && !classic_view(window) && !trials_view(window) &&
+           viewer_hud::moves_edge_cards(window->hud,window->layout.info,static_cast<int>(window->wide_w),merchant_layout(window));
+}
+void dev_window_guest_ram(DevWindow* window,const uint8_t* main_ram) {if(window)window->guest_ram=main_ram;}
+void dev_window_scaled_source(DevWindow* window,DevWindowScaledSource source,unsigned scale) {
+    if(!window)return;
+    window->scaled_source=source;
+    const char* chosen=std::getenv("IVALICE_DEV_MENU_SPRITE_PACK");
+    std::filesystem::path path;
+    if(chosen && *chosen)path=chosen;
+    else if(const char* battle=std::getenv("IVALICE_DEV_SPRITE_PACK");battle && *battle){
+        path=battle;path.replace_extension(".ivms");
+        std::error_code ec;
+        if(!std::filesystem::is_regular_file(path,ec))return;
+    }
+    if(!path.empty())std::fprintf(stderr,"DEV_MENU_SPRITE_PACK scale=%u loaded=%u\n",scale,
+                                  window->menu_pack.load(path.string().c_str(),scale)?1u:0u);
+}
+unsigned dev_window_take_state_request(DevWindow* window) {
+    if(!window)return 0;
+    const unsigned request=window->state_request;window->state_request=0;
+    if(request)std::fprintf(stderr,"DEV_WINDOW_STATE_REQUEST action=%s frame=%llu\n",request==1?"save":"load",static_cast<unsigned long long>(window->frames));
+    return request;
+}
+void dev_window_snapshot_loaded(DevWindow* window){
+    if(!window)return;
+    window->pacing.snapshot_loaded();
+    if(window->bidding_page==viewer_auction_bidding::Presentation::modal)cancel_pointer(window);
+    window->clan_transition.reset();
+    window->fitting_cards.reset();
+    window->jobs_cards.reset();
+    window->selected_unit.reset();
+    window->party_equipment.reset();
+    window->ability_cards.reset();
+    window->shop_cards.reset();
+    window->item_cards.reset();
+    window->pub_cards.reset();
+    window->bazaar_cards.reset();
+    window->dispatch.reset();
+    window->trials_card.reset();window->trials_visible=false;
+    window->held_card.clear();window->held_family=viewer_card_owner::Family::none;
+    window->bidding_state={};
+    window->bidding_page=viewer_auction_bidding::Presentation::native;
+    window->bidding_has_picture=false;
+    window->system_transition={};
+    window->system_slots={};
+    window->system_page=DevWindow::SystemPage::none;
+    window->presented_single=false;
+}
+void dev_window_notice(DevWindow* window,const char* text) {
+    if(!window || !text || !window->handle)return;
+    SDL_SetWindowTitle(window->handle,(std::string("Project Ivalice - ")+text).c_str());
+    window->notice_until=Clock::now()+std::chrono::milliseconds(std::max<long long>(2500,45LL*static_cast<long long>(std::strlen(text))));
+}
 void dev_window_destroy(DevWindow* window) {
     if(!window)return;
     if(window->initialized)
         std::fprintf(stderr,"DEV_WINDOW_PACING close frames=%llu dropped_debt=%llu wait=sleep_until\n",
                      static_cast<unsigned long long>(window->frames),static_cast<unsigned long long>(window->pacing.rebases));
+    if(window->initialized)
+        std::fprintf(stderr,"DEV_WINDOW_FAST_FORWARD undrawn_frames=%llu\n",static_cast<unsigned long long>(window->fast_paint.skipped));
     window->audio.close();window->sound_device.shutdown();
     for(const auto& controller:window->controllers)if(controller.handle)SDL_GameControllerClose(controller.handle);
-    if(window->queue_texture)SDL_DestroyTexture(window->queue_texture);
+    window->painter.release();
     if(window->texture)SDL_DestroyTexture(window->texture);
     if(window->renderer)SDL_DestroyRenderer(window->renderer);
     if(window->handle)SDL_DestroyWindow(window->handle);

@@ -21,6 +21,10 @@ extern "C" const uint32_t* dev_geometry_attributes(int){return nullptr;}
 extern "C" void dev_geometry_set_width(unsigned){}
 extern "C" unsigned dev_geometry_width(){return 256;}
 extern "C" const uint32_t* dev_geometry_wide_line(int){return nullptr;}
+extern "C" const uint32_t* dev_geometry_scaled_frame(unsigned,unsigned*,unsigned*,unsigned*){return nullptr;}
+extern "C" unsigned long long dev_geometry_scaled_check(){return 0;}
+extern "C" void dev_geometry_scaled_report(){}
+extern "C" void dev_geometry_sprite_dump(const char*){}
 extern "C" void dev_geometry_xpos(uint16_t){}
 extern "C" uint16_t dev_geometry_get_xpos(){return 0;}
 extern "C" unsigned dev_geometry_polygons(){return 0;}

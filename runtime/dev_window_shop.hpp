@@ -169,6 +169,28 @@ inline char charset_char(const Ram& r,uint32_t charset,uint8_t b){
     }
     return '?';
 }
+// The card font (viewer_law) draws the game's arrows as '' (up) and
+// '' (down); keep them in ability names such as "Attack↑" instead of
+// '?'. Older fonts without these glyphs still fall back to '?'.
+constexpr char symbol_up='',symbol_down='';
+inline char ability_char(const Ram& r,uint32_t charset,uint8_t b){
+    if((b>=1 && b<=charset_head_len) || !charset || b==0)return charset_char(r,charset,b);
+    uint32_t a=charset;int index=1;
+    for(int guard=0;guard<1024 && r.ok(a,1);++guard){
+        const uint8_t u=r.u8(a);
+        if(u==0)break;
+        const int size=u<0x80?1:(u>>5)==6?2:(u>>4)==14?3:(u>>3)==30?4:1;
+        if(index==b){
+            if(size==3 && r.ok(a,3) && u==0xE2 && r.u8(a+1)==0x86){
+                if(r.u8(a+2)==0x91)return symbol_up;
+                if(r.u8(a+2)==0x93)return symbol_down;
+            }
+            return charset_char(r,charset,b);
+        }
+        a+=static_cast<uint32_t>(size);++index;
+    }
+    return '?';
+}
 // Normal panels use printable ASCII. Callers whose font supports game symbols
 // can supply their own character mapping; both use the same table and control codes.
 template<char (*character)(const Ram&,uint32_t,uint8_t)=charset_char>
@@ -385,7 +407,7 @@ struct Tracker {
         if(it.ok){
             decode(r,charset,item_names,it.id,it.name,name_cap);
             for(int k=0;k<it.ability_count;++k){
-                decode(r,charset,ability_names,it.ability[k],it.ability_name[k].data(),name_cap);
+                decode<ability_char>(r,charset,ability_names,it.ability[k],it.ability_name[k].data(),name_cap);
                 decode(r,charset,job_names,it.job[k],it.job_name[k].data(),name_cap);
             }
         }

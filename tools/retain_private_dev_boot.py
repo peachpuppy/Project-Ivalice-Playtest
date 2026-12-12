@@ -57,16 +57,64 @@ def root_path(root):
     return root
 
 
+def pid_alive(pid):
+    """True unless the process is known to have exited. Unknown answers count as alive."""
+    if pid <= 0:
+        return False
+    if os.name == 'nt':
+        import ctypes
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: no such process
+        try:
+            code = ctypes.c_ulong()
+            if not kernel.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code)):
+                return True
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel.CloseHandle(ctypes.c_void_p(handle))
+    try:
+        os.kill(pid, 0)  # Signal 0 only checks existence on POSIX.
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def lock_holder(path):
+    try:
+        text = path.read_text().strip()
+    except OSError:
+        return None
+    return int(text) if text.isdigit() else None
+
+
 @contextmanager
 def exclusive(root):
     root = root_path(root)
     lock = root / LOCK
-    with lock.open('x') as out:
+    try:
+        out = lock.open('x')
+    except FileExistsError:
+        # A holder that crashed inside this short section leaves the file behind.
+        # Replace it only when its recorded process has certainly exited.
+        holder = lock_holder(lock)
+        if holder is None or holder == os.getpid() or pid_alive(holder):
+            raise
+        lock.unlink()
+        out = lock.open('x')
+    with out:
         out.write(str(os.getpid()))
     try:
         yield root
     finally:
         lock.unlink()
+
+
+_held_leases = set()
 
 
 @contextmanager
@@ -77,11 +125,17 @@ def activity(root, label):
         raise ValueError('known activity kind required')
     with exclusive(root):
         lease = root / ('.ivalice-active-' + label + '-' + str(os.getpid()) + '.lock')
+        if lease.exists() and lease not in _held_leases:
+            # The name holds this process's own id, so no live process can own it:
+            # an earlier session with the same id (common under Wine/Proton) crashed.
+            lease.unlink()
         with lease.open('x') as out:
             out.write(str(os.getpid()))
+        _held_leases.add(lease)
     try:
         yield
     finally:
+        _held_leases.discard(lease)
         lease.unlink()
 
 

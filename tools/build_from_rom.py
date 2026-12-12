@@ -275,6 +275,10 @@ def compile_package(devboot, final, ndsrecomp):
     command = [sys.executable, '-B', str(REPO / 'tools' / 'build_private_dev_boot.py'), '--package', str(final),
                '--private-root', str(devboot), '--source', str(ndsrecomp), '--configuration', 'Release',
                '--software-3d', '--runtime-ipo', '--label', 'native-build-01']
+    if os.name != 'nt':
+        # Linux/SteamOS: the game window, sound and gamepads come from SDL2 (runtime/dev_window_sdl.cpp).
+        # Without it the game builds but can only run headless. SDL2 development files must be installed.
+        command.append('--sdl-window')
     say('compiling (this takes a while)')
     result = subprocess.run(command, **low_priority())
     if result.returncode:

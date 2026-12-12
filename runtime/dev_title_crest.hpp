@@ -331,6 +331,18 @@ struct TitleCrest {
         fclose(input);
         load_bytes(file);
     }
+#else
+    // Linux/SteamOS (SDL viewer): the same IVALICE_DEV_TITLE_SKIN file, UTF-8 path.
+    void load(){
+        const char* name=std::getenv("IVALICE_DEV_TITLE_SKIN");
+        if(!name || !name[0] || !name[1])return;
+        FILE* input=std::fopen(name,"rb");
+        if(!input)return;
+        std::vector<uint8_t> file;uint8_t chunk[65536];size_t got=0;
+        while((got=std::fread(chunk,1,sizeof(chunk),input))>0 && file.size()<(64u<<20))file.insert(file.end(),chunk,chunk+got);
+        std::fclose(input);
+        load_bytes(file);
+    }
 #endif
     bool matches(const uint32_t* lower){
         if(!loaded())return false;

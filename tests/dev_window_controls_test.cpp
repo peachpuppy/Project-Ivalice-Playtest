@@ -46,6 +46,7 @@ static uint32_t v01_pad(uint32_t b){
     if(b&PAD_L1)out|=DEV_BUTTON_L;if(b&PAD_R1)out|=DEV_BUTTON_R;
     if(b&PAD_OPTIONS)out|=DEV_BUTTON_START;if(b&PAD_CREATE)out|=DEV_BUTTON_SELECT;
     if(b&PAD_R3)out|=VIEWER_HOST_INFO;if(b&PAD_L3)out|=VIEWER_HOST_LAW;
+    if(b&PAD_R2)out|=VIEWER_HOST_FAST; // v0.4.3: R2 holds fast-forward by default
     return out;
 }
 static bool is_default(const Map& m){
@@ -65,7 +66,8 @@ static void check_defaults(){
     // The refactored pad decoders with the default map still give v0.1 bits.
     uint32_t stick=0;
     CHECK(xinput_to_ds(XI_A|XI_Y|XI_START,0,0,stick)==(DEV_BUTTON_A|DEV_BUTTON_X|DEV_BUTTON_START));
-    CHECK(xinput_to_ds(0,0,0,stick,PadMap{},255,255)==0); // triggers unbound by default
+    CHECK(xinput_to_ds(0,0,0,stick,PadMap{},255,255)==VIEWER_HOST_FAST); // no game button; R2 = host fast-forward
+    CHECK(xinput_to_ds(0,0,0,stick,PadMap{},255,0)==0); // L2 unbound by default
     // An empty file, comments only, and sections only: still the defaults.
     for(const char* text:{"","# nothing\n; nothing\n","[keyboard]\n[pad]\n","\xEF\xBB\xBF# Notepad BOM\r\n"}){
         const Parsed p=parse(text);

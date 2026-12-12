@@ -66,7 +66,19 @@ int main(){
     // the comparison screen independently from the fading upper page.
     set(60,30,0x4d1c1c);set(128,30,0x4d1c1c);
     set(239,107,0xc75d24);set(250,109,0x551400);set(250,114,0x551400);
-    unit.active=false;step();CHECK(state.page==Page::compare);
+    // v0.4.3 (owner playtest #6): while the list (band 3 rows low) and its description panel still slide in,
+    // the last page stays; rows are copied only once both have landed.
+    const auto before=state.page;
+    for(int y=28;y<38;++y){set(60,y,0x4d1c1c);set(200,y,0x4d1c1c);}
+    unit.active=false;step();CHECK(state.page==before && state.page!=Page::compare && !list_landed(lo.data(),107));
+    auto land=[&](int t){
+        for(int y=24;y<38;++y){set(60,y,y>=25 && y<35?0x4d1c1c:0x424d54);set(200,y,y>=25 && y<35?0x4d1c1c:0x424d54);}
+        set(4,t+6,0x24241c);set(4,t+8,0);set(4,t+9,0x965134);
+    };
+    for(int y=25;y<35;++y){set(60,y,0x4d1c1c);set(200,y,0x4d1c1c);}
+    step();CHECK(state.page==before && !list_landed(lo.data(),107)); // band home, description panel not yet
+    land(107);CHECK(list_landed(lo.data(),107));
+    step();CHECK(state.page==Page::compare);
     for(int j=174;j<190;++j)for(int i=0;i<256;++i)top(i,j,0x001841);
     for(int j=177;j<=185;++j)for(int i=24;i<=224;++i)if(i%3==0)top(i,j,0xfbdb79);
     top(60,4,0x001841);
@@ -74,7 +86,7 @@ int main(){
     top(2,7,0xd35138);top(3,7,0xfbdb79);
     step();CHECK(state.page==Page::jobs && state.key_at(190,190)==DEV_BUTTON_L && state.key_at(229,190)==DEV_BUTTON_R);
     const Canvas grid=up;
-    set(239,107,0);set(239,141,0xc75d24);set(250,143,0x551400);set(250,148,0x551400);
+    set(239,107,0);set(239,141,0xc75d24);set(250,143,0x551400);set(250,148,0x551400);land(141);
     set(240,37,0xf7961c);set(240,138,0xf7961c);
     for(int i=0;i<6;++i){
         const int y=37+17*i+4;
@@ -138,11 +150,26 @@ int main(){
     for(int x=107;x<145;++x)set(x,22,0xab9572);
     step();CHECK(state.page==Page::roster && state.key_at(340,201)==DEV_BUTTON_B);
     CHECK(state.key_at(340,190)==0);
-    // The enlarged party view maps its first and last visible pixels back to
-    // the original scene. The patched-out native Back control has no hit box.
-    CHECK(touch(roster_scene_x,roster_scene_y).x==roster_scene.x);
-    const auto corner=touch(roster_scene_x+roster_scene.w-1,roster_scene_y+roster_scene.h-1);
-    CHECK(corner.x==roster_scene.x+roster_scene.w-1 && corner.y==192+roster_scene.h-1);
+    // Verify both the outline and the adjacent game pixel in every corner.
+    // A fade redraw uses the same mask even when it has no active touch map.
+    Canvas faded(width*height,0x112233);
+    roster_picture(faded,lo.data());
+    for(int j:{0,1,2,roster_scene.h-3,roster_scene.h-2,roster_scene.h-1}){
+        const int distance=std::min(j,roster_scene.h-1-j);
+        const int inset=distance==0?4:(distance==1?2:1);
+        for(int i:{inset-1,inset,roster_scene.w-1-inset,roster_scene.w-inset}){
+            const int x=roster_scene_x+i,y=roster_scene_y+j;
+            const bool clipped=i<inset || i>=roster_scene.w-inset;
+            const int sx=roster_scene.x+i;
+            const auto game=px(lo.data(),sx>=222 && j<20?sx-192:sx,j);
+            CHECK(faded[y*width+x]==(clipped?0x112233u:game));
+            if(clipped)CHECK(state.canvas[y*width+x]!=game);
+            else CHECK(state.canvas[y*width+x]==game);
+            const auto mapped=touch(x,y);
+            if(clipped || (sx>=222 && j<20))CHECK(mapped.x<0);
+            else CHECK(mapped.x==sx && mapped.y==192+j);
+        }
+    }
     CHECK(touch(roster_scene_x+230-roster_scene.x,roster_scene_y+8).x<0);
     const Canvas empty_slots=state.canvas;
     std::snprintf(unit.ability_line[2].data(),unit.ability_line[2].size(),"Reaction");
@@ -216,5 +243,21 @@ int main(){
     CHECK(info_help(lo.data(),help_card,help_hits));
     const auto help_target=viewer_clan::touch(help_hits,width,height,306,185);
     CHECK(help_target.x==help_x+2 && help_target.y==192+178);
+    {   // A list that never shows the landed pattern is still drawn after settle_frames (nothing sticks).
+        State s2;Canvas l2(256*192,0x424d54),u2(256*192);Tracker t2;
+        auto put=[&](int x,int y,uint32_t v){l2[y*256+x]=v;};
+        put(60,30,0x4d1c1c);put(128,30,0x4d1c1c);put(239,107,0xc75d24);put(250,109,0x551400);put(250,114,0x551400);
+        unsigned held=0;
+        for(unsigned i=0;i<State::settle_frames+2;++i){s2.update(u2.data(),l2.data(),nullptr,0,t2,assets,icons,true,nullptr);held+=s2.page!=Page::compare;}
+        CHECK(s2.page==Page::compare && held==State::settle_frames);
+    }
+    {   // AP gauge: copied only under an ability the game is teaching this job (no stray badge edge).
+        Canvas u3(256*192,0x08b2b2);
+        CHECK(!ap_gauge(u3.data(),89));
+        for(int y=89+18;y<89+21;++y)for(int x=186;x<229;++x)u3[y*256+x]=0x082051; // the job badge's top edge
+        CHECK(!ap_gauge(u3.data(),89));
+        for(int y=89+13;y<89+21;++y)for(int x=150;x<229;++x)u3[y*256+x]=0x71cb71; // a gauge
+        CHECK(ap_gauge(u3.data(),89));
+    }
 }
 

@@ -502,6 +502,7 @@ static unsigned menu_fill_frames;
 static std::array<melonDS::Polygon,8*dev_ui::panel_copies_max+1> area_fill_poly;static std::array<melonDS::Vertex,4*(8*dev_ui::panel_copies_max+1)> area_fill_vtx;
 static unsigned area_fill_base,area_fill_count; // v0.4: panel copies appended to this frame's list (removed at the next VBlank)
 static unsigned overworld_frames; // v0.4: frames whose overworld map was moved to fill the 16:9 view
+static unsigned world_dial_frames; // v0.4.3: frames whose world-map dial moved with the 16:9 edge (move_world_dial)
 static unsigned area_panel_frames; // v0.4: frames whose area-map location panel was re-laid (restyle_area_map)
 static unsigned config_frames;     // v0.4.0: frames whose Config help box was re-laid (restyle_config)
 static unsigned save_text_frames;  // v0.4.0: frames whose Save/Load page text was set at DS spacing (save_page_text)
@@ -591,6 +592,7 @@ extern "C" void dev_geometry_backdrop_report(){
     if(backdrop_mode>0)std::fprintf(stderr,"DEV_WIDE_BACKDROP widened=%llu refused=%llu\n",backdrop_widened,backdrop_refused);
     if(menu_fill_frames)std::fprintf(stderr,"DEV_WIDE_MENU_FILL frames=%u\n",menu_fill_frames);
     if(overworld_frames)std::fprintf(stderr,"DEV_WIDE_OVERWORLD frames=%u\n",overworld_frames);
+    if(world_dial_frames)std::fprintf(stderr,"DEV_WIDE_WORLD_DIAL frames=%u\n",world_dial_frames);
     if(area_panel_frames)std::fprintf(stderr,"DEV_WIDE_AREA_PANEL frames=%u\n",area_panel_frames);
     if(config_frames)std::fprintf(stderr,"DEV_WIDE_CONFIG frames=%u\n",config_frames);
     if(save_text_frames)std::fprintf(stderr,"DEV_WIDE_SAVE_TEXT frames=%u\n",save_text_frames);
@@ -669,14 +671,29 @@ static void restyle_area_map(int extra,uint32_t ftex,uint32_t fpal){
             if(letter && dev_ui::region_name_letter(c,z)){if(ln<letters.size())letters[ln++]=p;continue;}
             if(!letter && dev_ui::region_badge(c,z) && an<art.size())art[an++]=p;
         }
+        unsigned found_by_depth=an;
+        if(an){ // the badge's own layers the depth window missed (dev_ui::inside_badge): they move with it
+            dev_ui::Card box{INT32_MAX,INT32_MAX,INT32_MIN,INT32_MIN};
+            for(unsigned k=0;k<an;++k){const dev_ui::Card c=middle_box(art[k],extra);
+                box.x0=std::min(box.x0,c.x0);box.y0=std::min(box.y0,c.y0);box.x1=std::max(box.x1,c.x1);box.y1=std::max(box.y1,c.y1);}
+            const unsigned found=an;found_by_depth=an;
+            for(unsigned i=0;i<gpu.RenderNumPolygons && an<art.size();++i){
+                melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+                if(p->Degenerate || !p->NumVertices || (p->TexParam==ftex && p->TexPalette==fpal))continue; // not the frame
+                if(((p->TexParam>>26)&7u)==2u && ((p->TexParam>>20)&7u)==1u)continue;                    // not a letter
+                if(std::find(art.begin(),art.begin()+found,p)!=art.begin()+found)continue;
+                int32_t z=INT32_MAX;for(unsigned v=0;v<p->NumVertices;++v)z=std::min(z,p->FinalZ[v]);
+                if(dev_ui::inside_badge(middle_box(p,extra),z,box))art[an++]=p;
+            }
+        }
         int art_left=INT32_MAX,art_right=INT32_MIN,letter_left=INT32_MAX;
-        for(unsigned k=0;k<an;++k){const dev_ui::Card c=middle_box(art[k],extra);
+        for(unsigned k=0;k<found_by_depth;++k){const dev_ui::Card c=middle_box(art[k],extra); // placed by the depth pieces only
             if(c.x0>-10)art_left=std::min(art_left,c.x0); // the ring and picture (the backing discs run past the DS edge by design)
             art_right=std::max(art_right,c.x1);}
         for(unsigned k=0;k<ln;++k)letter_left=std::min(letter_left,middle_box(letters[k],extra).x0);
         // Inset: the ring's left edge 2 px inside the 16:9 edge (it was 2 px outside the DS edge).
         const int art_dx=an && art_left!=INT32_MAX?(-extra+dev_ui::badge_inset)-art_left:-extra;
-        for(unsigned k=0;k<an;++k)move_poly(art[k],art_dx,0);
+        move_poly_list(art.data(),an,art_dx,0); // pieces drawn as strips share vertices: each moves once
         if(ln){const int ring_right=an?art_right+art_dx:-extra;
             move_poly_list(letters.data(),ln,ring_right+dev_ui::badge_name_gap-letter_left,dev_ui::badge_name_drop);}
     }
@@ -1038,6 +1055,23 @@ static void find_overworld(struct OverworldScene& ow,int extra){
 static bool overworld_member(const OverworldScene& ow,const melonDS::Polygon* p){
     return ow.shift && std::find(ow.polys.begin(),ow.polys.begin()+ow.n,p)!=ow.polys.begin()+ow.n;
 }
+// v0.4.3 world map: its dial (ring and dark face, dev_ui::world_dial_piece) moves with the 16:9 edge as one piece, so the
+// window edge cuts it where the DS screen edge does (dev_ui::world_dial_dx). Presentation only; it has no taps.
+static void move_world_dial(int extra){
+    auto& gpu=device();
+    static std::array<melonDS::Polygon*,128> dial;unsigned n=0; // ring, face and up to two layers of a long name
+    for(unsigned i=0;i<gpu.RenderNumPolygons && n<dial.size();++i){
+        melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+        if(p->Degenerate || !p->NumVertices)continue;
+        int32_t z=INT32_MAX;for(unsigned v=0;v<p->NumVertices;++v)z=std::min(z,p->FinalZ[v]);
+        const bool letter=((p->TexParam>>26)&7u)==2u && ((p->TexParam>>20)&7u)==1u; // 2-bit, 16-texel-wide character strip
+        if(dev_ui::world_dial_piece(middle_box(p,extra),z,letter))dial[n++]=p;
+    }
+    if(!n)return;
+    move_poly_list(dial.data(),n,dev_ui::world_dial_dx(extra),0); // pieces drawn as strips share vertices: each moves once
+    if(poly_dump_now)std::fprintf(stderr,"DEV_WORLD_DIAL pieces=%u dx=%d\n",n,dev_ui::world_dial_dx(extra));
+    ++world_dial_frames;
+}
 static std::array<DevUiGroup,32> ui_moved{};static unsigned ui_moved_count;
 static void limit_overworld_camera(OverworldScene& ow,int extra){
     if(!ow.shift)return;
@@ -1191,6 +1225,7 @@ static void shift_ui(){
     if(framed)restyle_config(extra);               // v0.4.0: System menu > Config help box across the 16:9 frame
     if(menu_backdrop_count)restyle_save_header(extra); // v0.4.0: Save/Load header bar across the 16:9 width (owner choice A)
     limit_overworld_camera(ow,extra);              // v0.4: the overworld's map fills the 16:9 view at its west end
+    if(!frame_found && ow.map)move_world_dial(extra); // v0.4.3: the world map's dial with the 16:9 edge, whole as on the DS
 }
 extern "C" void dev_geometry_set_ui_shift(unsigned extra){ui_shift=extra;}
 extern "C" unsigned dev_geometry_ui_groups(const DevUiGroup** groups){if(groups)*groups=ui_moved.data();return ui_moved_count;}

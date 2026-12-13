@@ -14,13 +14,17 @@
 //    times out into an old draft (Show::held);
 //  - a merchant visit, Fitting Room or Item List without a card picture shows the game's own
 //    screen in the normal 16:9 place (Show::native), never the old draft panel;
-//  - only the party Unit Info pages (roster, Unit Menu, Change Equipment, and the moments the
-//    Jobs / Set Abilities cards hand back to it) keep the drawn Unit Info page: it is that
-//    menu's current widescreen design and no card replaces it yet (Show::unit_page);
+//  - v0.4.3 (owner, Dec 12: "weve had multiple instances where old menus were flashing ... You must remove
+//    those not just patch over"): the drawn Unit Info page (viewer_fitting_room::render beside a 4:3 list)
+//    is gone from widescreen. Cards now own the party Unit Info pages (roster and Unit Menu, Equipment,
+//    Jobs, Set Abilities, Item List); a frame without a card shows the game's own 16:9 screen
+//    (Show::native), e.g. the 7 frames the roster card waits for the sliding portrait back from the
+//    Item List (main PC build 36, items route 4200-4206), never the old page;
 //  - battles keep the battle Unit Info panel exactly as before (Show::battle);
-//  - the R3 / I classic view shows the two DS screens only (Show::classic);
-//  - the non-widescreen single-screen layout (opt-in, not shipped) keeps its own panels
-//    (Show::old_panel). In widescreen no path returns old_panel.
+//  - the R3 / I classic view shows the two DS screens only (Show::classic).
+// v0.4.3 (owner, Dec 12, decision 3 "Delete"): the non-widescreen single-screen layouts and their
+// panels (their Show value, the older Shop / Item List detail panel) are gone; the HUD layout is
+// always widescreen.
 // Pure logic (no Win32), so tests/dev_window_card_owner_test.cpp checks every case.
 #include <cstdint>
 
@@ -35,14 +39,11 @@ enum class Show : uint8_t {
     card,       // a redesigned card is ready and drawn
     held,       // the last card picture of a still-open Shop / Fitting Room visit
     native,     // the game's own screen in the normal 16:9 place (no old panel)
-    unit_page,  // party Unit Info: the drawn Unit Info page beside the game's list (current design)
     battle,     // battle Unit Info (unchanged)
-    old_panel,  // non-widescreen single-screen layout only
 };
 
 struct Frame {
-    bool hud=false;            // single-screen HUD layout
-    bool wide=false;           // widescreen (IVALICE_DEV_WIDE) on top of the HUD layout
+    bool hud=false;            // the single-screen (widescreen) HUD layout
     bool classic=false;        // R3 / I classic view
     bool card=false;           // a card picture is ready this frame (menu cards, Auction, Clan)
     Family card_family=Family::none; // which family that card belongs to (none: no hold)
@@ -52,7 +53,7 @@ struct Frame {
     bool shop_visit=false;     // guest memory: a merchant Buy/Sell visit is open
     bool fitting_room=false;   // guest memory: the shop's Fitting Room owns the menu
     bool shop_list=false;      // the item tracker outside a visit: the Item List (or its pixel fallback)
-    bool unit_page=false;      // the unit tracker (Unit Info family) is showing a unit
+    bool unit_page=false;      // the unit tracker (Unit Info family) is showing a unit (diagnostic only)
 };
 
 inline bool owned(const Frame& f,Family family){
@@ -68,28 +69,21 @@ inline Show decide(const Frame& f,Family held){
     if(f.classic)return Show::classic;
     if(f.card)return Show::card;
     if(!f.hud || !f.merchant)return Show::normal;
-    if(!f.wide)return Show::old_panel;
     if(f.battle)return Show::battle;
     if(held!=Family::none && owned(f,held))return Show::held;
-    // Item List entering from the roster: the roster (Unit Info page) stays until the card is ready.
-    if(f.holding_parent && f.unit_page && !f.shop_visit && !f.fitting_room)return Show::unit_page;
-    if(f.shop_visit || f.fitting_room || f.shop_list)return Show::native;
-    if(f.unit_page)return Show::unit_page;
     return Show::native;
 }
 
 // Once per game frame, after the cards have updated: which card picture to keep.
 inline Family next_held(const Frame& f,Family held){
-    if(!f.hud || !f.wide || f.classic || f.battle)return Family::none;
+    if(!f.hud || f.classic || f.battle)return Family::none;
     if(f.card)return f.card_family;
     if(held!=Family::none && !owned(f,held))return Family::none;
     return held;
 }
 
-// The game's list moved left with a drawn panel beside it (and the Unit Info A tab).
-inline bool legacy_geometry(Show s){return s==Show::unit_page || s==Show::battle || s==Show::old_panel;}
-// The older Shop / Item List detail panel (viewer_shop::render) may be drawn.
-inline bool shop_panel_allowed(Show s){return s==Show::old_panel;}
+// The drawn page laid over the battlefield (battle Unit Info), viewer_shop::layout's geometry.
+inline bool legacy_geometry(Show s){return s==Show::battle;}
 
 // QA only (IVALICE_DEV_CARD_DROP, off unless set): up to four game-frame ranges "from-to,from-to"
 // in which a ready Shop / Fitting Room card is treated as not ready, so a spare-laptop run can
@@ -131,9 +125,7 @@ inline const char* name(Show s){
         case Show::card:return "card";
         case Show::held:return "held";
         case Show::native:return "native";
-        case Show::unit_page:return "unit_page";
         case Show::battle:return "battle";
-        case Show::old_panel:return "old_panel";
     }
     return "?";
 }

@@ -3,10 +3,11 @@
  *
  * Presentation only. The DS upper screen shows the objective bar and the law
  * (FORBIDDEN / PRIVILEGE) under the Judge; in the 16:9 window this used to be a
- * cut-out of those 64 rows. This panel draws the same information as new art in
- * the game's own colours (sampled from the law header), with the shared pixel
- * font, newly drawn marks (the "!" disc, the X and O law marks) and the game's
- * inline element icons drawn as the shop panel's element icons.
+ * cut-out of those 64 rows. The Judge card and the narrow privilege-menu tab
+ * (below) draw the same information as new art in the game's own colours and
+ * font, with newly drawn X and O law marks and the game's inline element icons.
+ * v0.4.3 (decision 3 "Delete"): the older drawn panel (render, 216x76 at DS
+ * scale, for the non-widescreen layouts) is gone.
  *
  * Where the values come from (read-only views of ARM9 main RAM):
  *   - u32 0x021264BC: the current battle's script text group; entry 0 is the
@@ -271,16 +272,10 @@ inline State read(const Ram& r,uint32_t charset,const Assets& a){
 }
 
 // ---- drawing ------------------------------------------------------------------------
-// Colours sampled from the game's law header (966-82 captures, three battles).
-constexpr uint32_t c_bar=0xb23028,c_bar_dark=0x712010,c_bar_text=0xe3c379,c_disc=0x922818,c_bang=0xfbcb49,
-                   c_paper=0xdbc371,c_paper_light=0xf3d382,c_paper_shade=0xc3aa61,c_rule=0xcbaa59,c_edge=0x928241,
-                   c_mark_shade=0xb29a59,c_forbid=0xba5951,c_forbid_dark=0x822818,c_law=0x8a0800,c_law_shadow=0xcb7151,
-                   c_grant_label=0x69828a,c_grant=0x004151,c_grant_shadow=0x69928a,c_hint=0x7d6531;
-constexpr int panel_w=216,panel_h=76;
+// Colours sampled from the game's law header (966-82 captures, three battles): the X / O marks.
+constexpr uint32_t c_paper_light=0xf3d382,c_mark_shade=0xb29a59;
 
 // Newly drawn marks (DS pixels). '#' = mark, '+' = its shade.
-constexpr const char* bang_disc[14]={"....######....","..##########..",".############.",".#####**#####.","######**######","######**######",
-                                     "######**######","######**######","######**######","##############",".#####**#####.",".#####**#####.","..##########..","....######...."};
 constexpr const char* x_mark[11]={"##.......##","###.....###",".###...###.","..###.###..","...#####...","....###....",
                                   "...#####...","..###.###..",".###...###.","###.....###","##.......##"};
 constexpr const char* o_mark[11]={"...#####...","..#######..",".###...###.","###.....###","##.......##","##.......##",
@@ -334,55 +329,6 @@ struct Painter {
         }
     }
 };
-inline int text_width(const char* s){
-    Painter p{nullptr,0,0};int w=0;
-    for(;s && *s;++s)w+=p.glyph(0,0,*s,0,0,false)+1;
-    return w;
-}
-
-// The whole panel at DS pixel scale (panel_w x panel_h).
-inline void render(const State& s,uint32_t* out,int pw,int ph,const char* hint){
-    if(!out || pw<=0 || ph<=0)return;
-    const Painter p{out,pw,ph};
-    p.box(0,0,pw,ph,c_edge);
-    p.box(1,1,pw-2,ph-2,c_paper);
-    // Objective bar with the "!" disc.
-    p.box(1,1,pw-2,15,c_bar);p.box(1,14,pw-2,2,c_bar_dark);
-    for(int j=0;j<14;++j)for(int i=0;bang_disc[j][i];++i){
-        const char c=bang_disc[j][i];
-        if(c=='#')p.put(3+i,1+j,c_disc);else if(c=='*')p.put(3+i,1+j,c_bang);
-    }
-    p.text(20,5,s.objective,c_bar_text,c_bar_dark,pw-4);
-    // FORBIDDEN.
-    p.box(2,17,pw-4,1,c_paper_light);
-    p.mark(x_mark,11,6,21,c_paper_light,c_mark_shade);
-    p.text(22,19,"FORBIDDEN",c_forbid,c_forbid_dark,pw-4);
-    // The Judge: the viewer's newly drawn helm at double size in a cream medallion,
-    // where the DS shows the Judge beside the law.
-    const int jx=pw-36,jy=20,jr=15;
-    for(int y=-jr;y<=jr;++y)for(int x=-jr;x<=jr;++x){
-        const int d=x*x+y*y;
-        if(d<=jr*jr)p.put(jx+jr+x,jy+jr+y,d>=(jr-2)*(jr-2)?c_paper_shade:c_paper_light);
-    }
-    for(int j=0;j<9;++j)for(int i=0;i<9;++i){
-        const char c=viewer_hud::helm_art[j][i];
-        const uint32_t v=c=='k'?viewer_hud::c_outline:c=='v'?viewer_hud::c_plume:c=='e'?viewer_hud::c_steel_light:c=='s'?viewer_hud::c_steel:0xffffffffu;
-        if(v!=0xffffffffu)p.box(jx+jr-9+2*i,jy+jr-9+2*j,2,2,v);
-    }
-    const int text_right=jx-3;
-    p.text(26,29,s.law,c_law,c_law_shadow,text_right);
-    p.box(4,40,jx-6,1,c_rule);
-    // PRIVILEGE (none: the row stays empty, as on the DS).
-    if(s.grant[0]){
-        p.mark(o_mark,11,6,45,c_paper_light,c_mark_shade);
-        p.text(22,43,"PRIVILEGE",c_grant_label,c_paper_shade,pw-4);
-        p.text(26,53,s.grant,c_grant,c_grant_shadow,text_right);
-    }
-    // Foot: how to close it (the game's font, quiet colour).
-    p.box(4,64,pw-8,1,c_rule);
-    if(hint)p.text((pw-text_width(hint))/2,67,hint,c_hint,c_paper_light,pw-4);
-}
-
 // ---- the Judge card (v0.4, owner: option 2) -----------------------------------------
 // The game's own law header (DS upper screen rows 0..65) as one rounded card, trimmed to its content
 // (the empty paper between the text and the Judge left out), drawn at the battlefield's scale by

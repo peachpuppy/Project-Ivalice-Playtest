@@ -159,8 +159,39 @@ int main(){
         CHECK(dev_ui::region_badge({-27,0,36,39},4048384) && dev_ui::region_badge({55,0,70,14},4009472) && dev_ui::region_badge({-2,0,39,43},4068864));
         CHECK(!dev_ui::region_badge({60,6,298,191},4120064) && !dev_ui::region_badge({92,45,107,75},3585536) && !dev_ui::region_badge({0,0,43,46},8297984));
         CHECK(!dev_ui::region_badge({8,50,20,70},4040000)); // below the badge
+        // Dec 12: Targ Wood's back ring layer and dark face disc sit just past the depth window; inside the badge's
+        // box they belong to it. The map drawing (x 60+) and the markers never fit inside.
+        const dev_ui::Card box{-27,0,39,43};
+        CHECK(!dev_ui::region_badge({-2,0,39,43},4105728) && dev_ui::inside_badge({-2,0,39,43},4105728,box));
+        CHECK(!dev_ui::region_badge({7,15,32,40},4109824) && dev_ui::inside_badge({7,15,32,40},4109824,box));
+        CHECK(!dev_ui::inside_badge({60,6,298,191},4120064,box) && !dev_ui::inside_badge({8,16,20,30},3585536,box));
+        const dev_ui::Card wide_box{-27,0,80,47}; // a wider badge box still never takes the map drawing or the far frame art
+        CHECK(!dev_ui::inside_badge({62,10,78,40},4120064,wide_box) && !dev_ui::inside_badge({0,0,43,46},8297984,wide_box));
         CHECK(dev_ui::region_name_letter({90,0,105,15},4009472) && dev_ui::region_name_letter({6,0,21,14},4011520)); // a long name's tail too
         CHECK(!dev_ui::region_name_letter({92,45,107,75},3585536) && !dev_ui::region_name_letter({8,16,19,39},4042240));
+    }
+    // v0.4.3 world map dial (owner Dec 12, "the top left thing is cut off"; main PC build 50 dump, world map frame
+    // 4700): the ring and the dark face sit just past the area map's badge window; both are the dial and move with
+    // the 16:9 edge by the whole extra width (the window edge cuts the ring where the DS screen edge does).
+    {
+        CHECK(dev_ui::world_dial({-2,0,39,43},4111872) && dev_ui::world_dial({7,15,32,40},4115968));       // ring, face
+        CHECK(!dev_ui::region_badge({-2,0,39,43},4111872) && !dev_ui::region_badge({7,15,32,40},4115968)); // the old gap
+        CHECK(dev_ui::world_dial({-27,0,36,39},4052480) && dev_ui::world_dial({-2,0,39,43},4077056));      // area-map layers too
+        // Not the dial: the world map itself (8.38M), the map's region highlights (8.34M), the player (7.7M), the
+        // region-name label and markers (edge cards, < 3M), and an area map drawing (4.128M).
+        CHECK(!dev_ui::world_dial({-40,0,298,191},8384000) && !dev_ui::world_dial({20,23,78,77},8336896));
+        CHECK(!dev_ui::world_dial({39,32,61,63},7714304) && !dev_ui::world_dial({8,145,23,160},2000) && !dev_ui::world_dial({98,57,112,84},2848256));
+        CHECK(!dev_ui::world_dial({66,8,298,191},4128256) && !dev_ui::world_dial({8,50,20,70},4111872)); // below the dial
+        CHECK(dev_ui::world_dial_dx(43)==-43 && dev_ui::world_dial_dx(0)==0);
+        // Build 80 first try, frame 4433 (area map frame gone, its name still drawn): the whole name moves, its letters
+        // past the dial's corner too ("The Rupie Mountains": cells x 6..105 at 4,019,712 and 4,021,760); a letter is
+        // never dial art, and dial art is never taken as a letter.
+        CHECK(dev_ui::world_dial_piece({6,0,21,14},4019712,true) && dev_ui::world_dial_piece({90,0,105,14},4019712,true));
+        CHECK(dev_ui::world_dial_piece({91,0,106,15},4021760,true) && !dev_ui::world_dial_piece({8,145,23,160},4019712,true));
+        CHECK(!dev_ui::world_dial_piece({7,15,22,30},4111872,true) && dev_ui::world_dial_piece({-2,0,39,43},4111872,false));
+        CHECK(!dev_ui::world_dial_piece({90,0,105,14},4019712,false)); // as art it is outside the corner
+        // The ring's cut column (DS x -2) lands 2 px past the 16:9 edge, exactly as far past as on the DS.
+        CHECK(-2+dev_ui::world_dial_dx(43)==-43-2);
     }
     // v0.4 location panel: real cell origins (966-93 dumps; spaces from the DS text).
     {

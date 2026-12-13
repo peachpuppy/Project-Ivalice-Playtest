@@ -282,10 +282,45 @@ constexpr int badge_inset=2,badge_name_gap=3,badge_name_drop=4;
 inline bool region_badge(const Card& c,int32_t z){
     return z>=badge_depth_min && z<badge_depth_max && c.y1<=47 && c.x0<=80;
 }
+// Owner, Dec 12 (Codex Dec 10 review: a dark second dial at Targ Wood): the depth window misses badge layers drawn
+// a little further back on some maps (Targ Wood: the back ring layer at 4,105,728 and the dark face disc at
+// 4,109,824). Any other piece at badge depth or behind that lies wholly inside the box of the badge pieces already
+// found is part of the badge too, so the whole badge moves as one and nothing of it stays at the DS place. Map
+// drawings start right of the badge (x 60+), so they never fit inside its box.
+// Depth: badge layers only, never the map drawing (Nazan's starts at 4,120,064) or the far frame art (8.3M).
+constexpr int32_t badge_layer_depth_max=4120000;
+inline bool inside_badge(const Card& c,int32_t z,const Card& box){
+    return z>=badge_depth_min && z<badge_layer_depth_max &&
+           c.x0>=box.x0 && c.x1<=box.x1 && c.y0>=box.y0 && c.y1<=box.y1;
+}
 // A letter of the region name (top row, badge depth), at any x.
 inline bool region_name_letter(const Card& c,int32_t z){
     return z>=badge_depth_min && z<badge_depth_max && c.y0<=1 && c.y1<=16;
 }
+// World map dial (owner, Dec 12: "the top left thing is cut off"). The zoomed-out world map (region overworld) keeps
+// the area map's dial without its region picture, name, backing discs or frame: only the branch ring (box -2,0..39,43,
+// depth 4,111,872, the area map's ring texture) and its dark face (7,15..32,40, 4,115,968), drawn a little further
+// back than the area map's badge window (main PC build 50, world map dump frame 4700; nothing else on that screen lies
+// between the edge cards at < 3M and the map scene at >= 7M). The ring's texture is the right part of the ornament: its
+// branches end in a straight cut at its left column, which the game places 2 px past the DS screen's left edge, so on
+// the DS the screen edge hides the cut. In 16:9 nothing moved these pieces (behind the edge cards, and the area map's
+// badge move runs only with the area map's frame), so the cut stood 43 px inside the wider view with the map beside it.
+// World map: the dial's pieces are the ones at badge depth (up to badge_layer_depth_max) in the badge's corner.
+inline bool world_dial(const Card& c,int32_t z){
+    return z>=badge_depth_min && z<badge_layer_depth_max && c.y1<=47 && c.x0<=80;
+}
+// A piece that moves with the world map dial. `letter`: a character cell (2-bit, 16-texel-wide strip). On the one frame
+// the area map's frame is already gone but its region name is still drawn (build 80 first try, frame 4433: "The Rupie
+// Mountaie Mountains") the name must move whole, every letter at badge depth in the top row at any x, never only
+// the letters inside the dial's corner; a letter is never taken as dial art.
+inline bool world_dial_piece(const Card& c,int32_t z,bool letter){
+    return letter?region_name_letter(c,z):world_dial(c,z);
+}
+// It moves with the 16:9 edge by the whole extra width, so the window edge cuts it at the very column the DS screen
+// edge does: the dial looks exactly as on the DS. (The area map's badge is placed by its ring instead, 2 px inside the
+// edge, because its backing discs fill the space left of the ring; the world map has no backing, so that placement
+// would show a 2-px strip of map beside the cut.)
+inline int world_dial_dx(int extra){return -extra;}
 // Location panel (bottom): the game draws a picture at the left (32x48), a
 // parchment panel from row 137 to the bottom, and above it a separate dark strip
 // with the location name centred; the description is drawn one 16x16 cell per

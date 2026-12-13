@@ -747,67 +747,7 @@ struct IconMemory {
     }
 };
 
-// ---- panel content --------------------------------------------------------------
-enum class Kind : uint8_t {bar,title,stat,element,ability,job,note};
-struct Row {Kind kind=Kind::note;const char* text="";char value[8]{};int icon=0,pal=0;};
-struct Content {std::array<Row,24> row{};int n=0;void add(const Row& r){if(n<static_cast<int>(row.size()))row[static_cast<size_t>(n++)]=r;}};
-// Buy has no wearer to compare against (the fitting room does that), so the
-// panel lists what the item itself adds: only fields that are not zero, each
-// with its direction and amount, plus its element and the abilities it teaches.
-// `with_icon`: the title row carries the item's icon (`pal` = its palette).
-inline Content build(const Item& it,bool with_icon=false,int pal=0){
-    Content c;
-    if(!it.ok)return c;
-    c.add({Kind::bar,"ITEM"});
-    {Row t{Kind::title,it.name[0]?it.name:"?"};if(with_icon){t.icon=it.id;t.pal=pal;}c.add(t);}
-    if(it.plain)return c; // the game's ITEM page shows only these for a non-equipment item
-    c.add({Kind::bar,"EFFECTS"});
-    int shown=0;
-    for(int s=0;s<stat_count;++s){
-        const int order[stat_count]={move,jump,evasion,speed,attack,defense,magick,resistance}; // the game's order (its item page)
-        const int v=it.stat[static_cast<size_t>(order[s])];
-        if(v==0)continue;
-        Row r{Kind::stat,stat_label[order[s]]};
-        r.value[0]='+';
-        int n=1;char d[6];int k=0;int t=v;do{d[k++]=static_cast<char>('0'+t%10);t/=10;}while(t && k<5);
-        while(k)r.value[n++]=d[--k];
-        r.value[n]=0;
-        c.add(r);++shown;
-    }
-    if(!shown)c.add({Kind::note,"No stat changes"});
-    if(it.element){Row r{Kind::element,element_name[it.element]};r.icon=it.element;c.add(r);}
-    c.add({Kind::bar,"ABILITIES"});
-    if(!it.ability_count)c.add({Kind::note,"Teaches none"});
-    // One line per ability, the jobs that learn it under it (a shield can
-    // teach the same ability to three jobs; a rod three spells to one job).
-    for(int k=0;k<it.ability_count;++k){
-        bool seen=false;
-        for(int j=0;j<k;++j)seen|=it.ability[static_cast<size_t>(j)]==it.ability[static_cast<size_t>(k)];
-        if(seen)continue;
-        {Row ar{Kind::ability,it.ability_name[static_cast<size_t>(k)][0]?it.ability_name[static_cast<size_t>(k)].data():"?"};
-         ar.icon=ability_kind(it.ability[static_cast<size_t>(k)]);c.add(ar);}
-        for(int j=k;j<it.ability_count;++j)
-            if(it.ability[static_cast<size_t>(j)]==it.ability[static_cast<size_t>(k)] && it.job_name[static_cast<size_t>(j)][0])
-                c.add({Kind::job,it.job_name[static_cast<size_t>(j)].data()});
-    }
-    return c;
-}
-// Height of the content at a spacing level: 0 normal, 1 tight, 2 jobs folded away.
-inline int content_h(const Content& c,int level){
-    int h=4;
-    for(int i=0;i<c.n;++i){
-        const Kind k=c.row[static_cast<size_t>(i)].kind;
-        if(level>=2 && k==Kind::job)continue;
-        h+=k==Kind::bar?(level?11:13):k==Kind::title?(c.row[static_cast<size_t>(i)].icon?(level?17:18):(level?11:13)):(level?9:line_h);
-    }
-    return h;
-}
-inline int fit_level(const Content& c,int ph){
-    for(int level=0;level<2;++level)if(content_h(c,level)<=ph)return level;
-    return 2;
-}
-
-// ---- shared painting (the shop panel and the fitting-room panel) ------------
+// ---- shared painting (the fitting-room panel; v0.4.3: the shop panel is gone) ------------
 // Draws into `out` (pw x ph, 0x00RRGGBB, row stride pw); everything is clipped.
 struct Canvas {
     uint32_t* out=nullptr;int pw=0,ph=0;
@@ -871,14 +811,6 @@ struct Canvas {
         const Glyph* g=glyph(t.letter);
         for(int j=0;j<7 && g && g->row[j];++j)for(int i=0;g->row[j][i];++i)if(g->row[j][i]=='#')put(x+2+i,y+j,t.ink);
     }
-    // A job as the game's blue chip with gold lettering.
-    void chip(int x,int y,const char* name,int right) const{
-        const int w=std::min(text_w(name)+5,right-x);
-        if(w<6)return;
-        box(x+1,y-1,w-2,1,0x101850);box(x+1,y+8,w-2,1,0x101850);box(x,y,1,8,0x101850);box(x+w-1,y,1,8,0x101850);
-        box(x+1,y,w-2,8,0x2c41c7);box(x+1,y,w-2,1,0x4d6def);
-        text(x+3,y+1,name,c_gold,x+w-2,false);
-    }
     // The game's item icon (16 x 16) in one of its palettes.
     // One of the game's page sprites (PageArt), at its own size.
     void sprite(int x,int y,const PageArt& art,const PageSprite& s) const{
@@ -892,13 +824,6 @@ struct Canvas {
         for(int j=0;j<icon_size;++j)for(int i=0;i<icon_size;++i){
             const int v=icons.at(id,i,j);
             if(v)put(x+i,y+j,icons.rgb[static_cast<size_t>(pal*16+v)]);
-        }
-    }
-    void element(int x,int y,int e) const{
-        const Icon& ic=element_icon[e>=0 && e<=8?e:0];
-        for(int j=0;j<7;++j)for(int k=0;ic.row[j][k];++k){
-            const char ch=ic.row[j][k];
-            if(ch!='.')put(x+k,y+j,ch=='a'?ic.a:ch=='b'?ic.b:ic.c);
         }
     }
 };
@@ -915,63 +840,4 @@ inline uint32_t unit_info_colour(uint32_t v){
     for(const auto& m:unit_info_colours)if(v==m[0])return m[1];
     return v;
 }
-// Draw the panel into `out` (pw x ph, 0x00RRGGBB, row stride pw).
-// `unit_list` (v0.4): the Unit Info menu's Item List: the game's own (B) tab and Item Info are on its
-// lower screen and A does nothing there, so no A/B bar; the panel in the Unit Info colours.
-inline void render(const Content& c,uint32_t* out,int pw,int ph,Mode mode=Mode::unknown,const ItemIcons* icons=nullptr,bool unit_list=false){
-    const Canvas cv{out,pw,ph};
-    if(!cv.ok())return;
-    cv.frame();
-    const int foot=unit_list?ph-4:cv.foot(mode==Mode::sell?"Sell":mode==Mode::buy?"Buy":"Select");
-    int icon_x=-1,icon_y=-1,icon_id=0,icon_pal=0;
-    const int level=fit_level(c,foot-4);
-    int y=4;
-    const int left=5,right=pw-5;
-    for(int i=0;i<c.n;++i){
-        const Row& r=c.row[static_cast<size_t>(i)];
-        if(level>=2 && r.kind==Kind::job)continue;
-        const bool icon=r.kind==Kind::title && r.icon && icons && icons->ok();
-        const int step=icon?(level?17:18):r.kind==Kind::bar||r.kind==Kind::title?(level?11:13):(level?9:line_h);
-        if(y+step>foot-1)break;
-        switch(r.kind){
-        case Kind::bar:cv.bar(y,r.text);break;
-        case Kind::title:
-            if(icon){cv.item_icon(left,y+1,*icons,r.icon,r.pal);icon_x=left;icon_y=y+1;icon_id=r.icon;icon_pal=r.pal;cv.text(left+19,y+5,r.text,c_bright,right);}
-            else cv.text(left,y+2,r.text,c_bright,right);
-            break;
-        case Kind::stat:{
-            cv.text(left+2,y,r.text,c_text,right);
-            const int vw=text_w(r.value);
-            cv.text(right-vw,y,r.value,c_gold,right+1);break;
-        }
-        case Kind::element:{
-            cv.element(left+2,y,r.icon);
-            cv.text(left+12,y,"Element",c_text,right);
-            const int vw=text_w(r.text);
-            cv.text(right-vw,y,r.text,c_gold,right+1);break;
-        }
-        case Kind::ability:
-            if(r.icon){cv.tag(left,y,r.icon);cv.text(left+11,y,r.text,c_bright,right);}
-            else{cv.bullet(left+1,y);cv.text(left+5,y,r.text,c_bright,right);}
-            break;
-        case Kind::job:cv.chip(left+11,y,r.text,right);break;
-        case Kind::note:cv.text(left+2,y,r.text,c_dim,right);break;
-        }
-        y+=step;
-    }
-    // Comparisons with a unit's equipment belong to the fitting room; say so when there is room.
-    if(!unit_list && y+2*(line_h)+2<=foot-1){
-        cv.text(left+2,foot-2*line_h-1,"Fitting Room:",c_dim,right);
-        cv.text(left+2,foot-line_h-1,"compare on a unit",c_dim,right);
-    }
-    if(unit_list){
-        // The Unit Info colours everywhere, then the item's icon again on top in the game's own colours
-        // (its transparent pixels show the panel: the shop's brown no longer stays behind it).
-        for(size_t i=0,n=static_cast<size_t>(pw)*static_cast<size_t>(ph);i<n;++i)out[i]=unit_info_colour(out[i]);
-        if(icon_x>=0)cv.item_icon(icon_x,icon_y,*icons,icon_id,icon_pal);
-    }
-    // The game's soft edge inside the frame (owner), in this panel's colours.
-    frame_fade(out,pw,ph,unit_list?unit_info_colour(c_fill):c_fill,unit_list?unit_info_colour(c_rim):c_rim);
-}
-
 } // namespace viewer_shop

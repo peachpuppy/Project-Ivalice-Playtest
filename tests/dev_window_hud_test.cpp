@@ -162,46 +162,46 @@ static void check_plan(){
         b.page=Page::info;b.slide=3;const Plan mid=plan(1280,720,b,false,false,342);
         b.slide=Tracker::slide_frames;const Plan open=plan(1280,720,b,false,false,342);
         CHECK(before.wide.w>0 && same(mid.wide,before.wide) && same(open.wide,before.wide) && same(open.base.main,before.base.main));
-        CHECK(open.side.w>0 && open.side.x+open.side.w<=1280 && open.side.x>640 && mid.side.x>open.side.x); // slides in at the right
-        CHECK(to_stacked(open,open.side.x+4,open.side.y+4).x==-1);                                         // its clicks are the page's
+        // v0.4.3 (owner: remove the old menus): no old side panel over the field; the drawn battle page (bpage) is the design.
         const Plan with_i=plan(1280,720,b,true,false,342);                                                 // I/R3 there: no second copy
         CHECK(same(with_i.wide,before.wide) && with_i.base.info.w==0);
         // The game's edge cards stay at the 16:9 edges under a battle page (UNIT MENU attached to the
-        // right edge); outside battles a page layout shows the 4:3 screen, cards at their DS places.
+        // right edge); outside battles the cards on a page read the game's pieces at their DS places (16:9 picture).
         CHECK(moves_edge_cards(b,false,342,true) && moves_edge_cards(b,false,342,false) && !moves_edge_cards(b,false,256,true));
         b.battle_open=false;const Plan town=plan(1280,720,b,false,false,342);                               // outside battles: unchanged
-        CHECK(!moves_edge_cards(b,false,342,true));
+        CHECK(!moves_edge_cards(b,false,342,true) && !moves_edge_cards(b,false,342,false)); // the page's pieces stay at DS places
         {   // v0.4.1 (owner: "we should keep it all relative"): laid out in the window's 16:9 box, every
             // element keeps the same size next to the game picture at any window size, 16:10 full screen
             // included (before: the clan column x0.53 -> x0.62, the top-screen page x0.45 -> x0.71 and the
-            // Auction column x0.42 -> x0.16 at 1920x1200).
-            struct Shares{double judge,clan,info,auction;};
+            // Auction column x0.42 -> x0.16 at 1920x1200; the column is gone since v0.4.3).
+            struct Shares{double judge,info;};
             auto shares=[&](int ww,int wh){
                 const Rect box=layout_box(ww,wh);
                 CHECK(box.w>0 && std::abs(box.w*9-box.h*16)<=16 && box.x>=0 && box.y>=0 && box.x+box.w<=ww && box.y+box.h<=wh);
                 Tracker c=*t;c.battle_open=true;c.page=Page::battle;c.slide=0;
                 Plan fb=plan(box.w,box.h,c,false,true,342);
                 const double g=double(fb.wide.w)/342;
-                Shares out{double(fb.law_home.w)/law_card_w/g,0,0,0};
+                Shares out{double(fb.law_home.w)/law_card_w/g,0};
                 c.battle_open=false;c.slide=Tracker::slide_frames;
-                c.page=Page::clan;Plan pc=plan(box.w,box.h,c,false,false,256);
-                const double gp=double(pc.base.main.h)/screen_h;
-                out.clan=double(pc.clan_dst[0].w)/pc.clan_src[0].w/gp;
                 c.page=Page::info;Plan pi=plan(box.w,box.h,c,false,false,256);
-                out.info=double(pi.side.h)/screen_h/(double(pi.base.main.h)/screen_h);
-                c.page=Page::auction;Plan pa=plan(box.w,box.h,c,false,false,256);
-                out.auction=pa.auction_n>0?double(pa.auction_dst[0].w)/pa.auction_src[0].w/(double(pa.base.main.h)/screen_h):0;
                 return out;
             };
             const Shares ref=shares(1920,1080);
-            CHECK(ref.judge>0.98 && ref.clan>0.4 && ref.info>0.3 && ref.auction>0.4);
+            CHECK(ref.judge>0.98 && ref.info==0);
             for(auto wh:{std::pair<int,int>{1280,720},{1616,909},{1920,1200},{1280,800},{2560,1440},{1024,768}}){
                 const Shares s=shares(wh.first,wh.second);
                 auto near=[](double a,double b){return std::abs(a-b)<=b*0.015;};
-                CHECK(near(s.judge,ref.judge) && near(s.clan,ref.clan) && near(s.info,ref.info) && near(s.auction,ref.auction));
+                CHECK(near(s.judge,ref.judge) && near(s.info,ref.info));
             }
         }
-        CHECK(town.wide.w==0 && town.side.w>0 && town.base.main.x+town.base.main.w<=town.side.x);
+        CHECK(town.wide.w==1280); // widescreen info page without a card: the game's own 16:9 screen
+        {   // Taps there: the middle 256 DS px reach the game 1:1, the 16:9 side strips do not (review, Dec 12).
+            UiLayout L;set_groups(L,nullptr,0,342);
+            const Rect& m=town.base.main;
+            CHECK(town.pieces_in_place && to_stacked(town,10,360,&L).x==-1 && !edge_point(town,10,360,&L));
+            const viewer_layout::Point q=to_stacked(town,m.x+m.w/2,m.y+m.h/2,&L);CHECK(q.x>=120 && q.x<=136 && q.y>=192);
+            CHECK(!before.pieces_in_place); // the battle field keeps its edge rule
+        }
         {   // The page ends above the game's controls moved to the right edge (battle Unit Info's UNIT MENU).
             UiLayout L;const int g[]={200,140,255,185,43, 0,150,60,185,-43};set_groups(L,g,2,342); // menu moved right; nameplate left
             const int top=moved_cards_top(before,&L,before.wide.x+before.wide.w*3/4,before.wide.x+before.wide.w);
@@ -360,23 +360,19 @@ static void check_plan(){
     // Other pages: no HUD pieces.
     auto none=std::make_unique<Tracker>();p=plan(1280,800,*none,false,true);
     CHECK(!p.queue && p.helm.w==0 && p.law.w==0);
-    // Info page: side panel beside the play view.
+    // Info page on a 4:3 frame (v0.4.3 decision 3): no old side column; the game's own screen, 4:3, at full height.
     auto in=std::make_unique<Tracker>();const auto info=info_page();
     for(int i=0;i<10;++i)in->update(info.data());
     p=plan(1280,800,*in,false,false);
-    CHECK(p.side.w==512 && p.side.h==384 && p.base.main.x+p.base.main.w<=p.side.x);
+    CHECK(in->slide>0 && p.base.main==viewer_layout::fit(0,0,1280,800) && p.base.info.w==0);
     // I/R3 on an info page adds no second copy of the top screen.
-    p=plan(1280,800,*in,true,false);CHECK(p.base.info.w==0 && p.side.w==512);
-    // 16:9 window: panel at 1.5x, the pair centred, play view larger than the panel.
+    p=plan(1280,800,*in,true,false);CHECK(p.base.info.w==0);
     p=plan(1280,720,*in,false,false);
-    CHECK(p.side.w==384 && p.side.h==288 && p.base.main.w>p.side.w*2 && p.base.main.x>0 &&
-          p.base.main.x+p.base.main.w<=p.side.x && p.side.x+p.side.w<=1280);
-    // Outside battles I/R3 opens the top screen beside the play view, not over it.
-    p=plan(1280,720,*none,true,false);
-    CHECK(p.base.info.w==0 && p.side.w==384 && p.base.main.x+p.base.main.w<=p.side.x && inside(p.side,1280,720));
+    CHECK(p.base.main==viewer_layout::fit(0,0,1280,720));
+    // Outside battles I/R3 is the classic view (drawn by the window); the plan lays out no side column.
     // In battle it stays the pop-up over the battlefield.
     auto bt=std::make_unique<Tracker>();const auto bp=battle_page();for(int i=0;i<3;++i)bt->update(bp.data());
-    p=plan(1280,800,*bt,true,false);CHECK(p.base.info.w>0 && p.side.w==0);
+    p=plan(1280,800,*bt,true,false);CHECK(p.base.info.w>0);
 }
 
 // Widescreen menus: the Clan Menu (parchment lower screen + clan upper page)
@@ -396,20 +392,9 @@ static void check_clan_menu(){
     for(int i=0;i<10;++i)on->update(upper.data(),lower.data());
     CHECK(on->page==Page::clan && on->slide==Tracker::slide_frames);
     Plan p=plan(1280,720,*on,false,false,342);
-    // v0.4: the clan page as a full-height column of its two blocks (the game's own art), beside the play screen.
-    CHECK(p.wide.w==0 && p.side.h==720-2*(720/50) && p.base.main.x+p.base.main.w<=p.side.x && p.side.x+p.side.w<=1280 && p.base.main.h>=700); // 944x708 at 1280x720 (the column is 294 px)
-    CHECK(p.clan_dst[0].w==p.side.w && p.clan_dst[0].y==p.side.y && p.clan_dst[1].y==p.clan_dst[0].y+p.clan_dst[0].h &&
-          p.clan_dst[2].y==p.clan_dst[1].y+p.clan_dst[1].h && p.clan_dst[2].y+p.clan_dst[2].h==p.side.y+p.side.h &&
-          p.clan_src[0].w==150 && p.clan_src[2].x==150);
-    // v0.4.1 (option B): the date strip (x 0-240, the whole "…until next auction" line) spans the column at
-    // 150/240 of the column's scale, a fixed share of the shared scale at every window size.
-    CHECK(p.clan_src[1].w==240 && p.clan_dst[1].w==p.side.w && p.clan_dst[1].x==p.side.x);
-    {   const double block=double(p.clan_dst[0].w)/p.clan_src[0].w,date=double(p.clan_dst[1].w)/p.clan_src[1].w;
-        CHECK(std::abs(date/block-150.0/240.0)<0.01 && std::abs(double(p.clan_dst[1].h)/p.clan_src[1].h-date)<0.1); }
-    CHECK(std::abs(p.side.w-p.side.h*150.0*240/(335.0*240+17*150))<=1.0);
-    // Other info pages keep the whole upper screen beside the play view.
-    {Plan q=plan(1280,720,*std::make_unique<Tracker>(),true,false);CHECK(q.clan_dst[0].w==0 && q.side.w==384);}
-    CHECK(!shows_wide(*on,false,342));
+    // v0.4.3 (owner: remove the old menus): no old clan column; the Clan card owns the page, the game's 16:9 screen otherwise.
+    CHECK(p.wide.w==1280);
+    CHECK(shows_wide(*on,false,342));
     // v0.4 next: a sub-page (Quest List, Loot, Laws...) covers the parchment but keeps the clan page
     // above: the clan layout stays, however long the sub-page is open.
     const auto sub=blank(0xc35d41);
@@ -448,8 +433,8 @@ static void check_bazaar(){
     for(int i=0;i<10;++i)on->update(upper.data(),shop.data());
     CHECK(on->page==Page::bazaar && on->slide==Tracker::slide_frames);
     Plan p=plan(1280,720,*on,false,false,342);
-    CHECK(p.side.w==384 && p.side.h==288 && p.wide.w==0 && p.base.main.x+p.base.main.w<=p.side.x && p.side.x+p.side.w<=1280);
-    CHECK(!shows_wide(*on,false,342));
+    CHECK(p.wide.w==1280 && shows_wide(*on,false,342)); // v0.4.3: no old side column (the Bazaar card owns the page)
+    CHECK(!moves_edge_cards(*on,false,342,false)); // the Bazaar card reads the game's pieces at their DS places (build 41)
     CHECK(context_hint(*on)!=nullptr);
     const auto room=blank(0x203040);                            // back to the shop counter
     for(int i=0;i<=static_cast<int>(Tracker::hold_frames);++i)on->update(room.data(),shop.data());
@@ -459,12 +444,14 @@ static void check_bazaar(){
 static void check_auction(){
     auto upper=blank(0x203040);
     const int pts[][3]={{9,0,0x594979},{80,0,0x924959},{160,0,0xb26971},{246,0,0x594979},{44,5,0xb26971},{100,20,0x924959},
-                        {182,18,0x924959},{1,60,0x924959},{100,44,0x924959},{1,150,0x924959},{254,150,0x924959}};
+                        {182,18,0x924959},{1,60,0x924959},{100,44,0x924959},{1,150,0x924959},{254,44,0x924959}};
     for(const auto& q:pts)put(upper,q[0],q[1],static_cast<uint32_t>(q[2]));
     CHECK(auction_page(upper.data()) && !bazaar_page(upper.data()));
+    // v0.4.3: a fourth area row's band at (254,150) keeps the page (Fluorgis lists four areas).
+    {auto four=upper;put(four,254,150,0x692849);CHECK(auction_page(four.data()));}
     // v0.4.0: the Areas page's selection arrow (x 0..10, row 2 selected: 0xeb8a00 at 3,100) keeps the page.
     {auto arrow=upper;for(int y=88;y<=104;++y)for(int x=2;x<=9;++x)put(arrow,x,y,0xeb8a00);CHECK(auction_page(arrow.data()));}
-    auto most=upper;put(most,254,150,0x203040);CHECK(!auction_page(most.data()));
+    auto most=upper;put(most,254,44,0x203040);CHECK(!auction_page(most.data()));
     const auto room=blank(0x302018);
     auto off=std::make_unique<Tracker>();
     for(int i=0;i<10;++i)off->update(upper.data(),room.data());
@@ -472,13 +459,14 @@ static void check_auction(){
     auto on=std::make_unique<Tracker>();on->clan_side=true;
     for(int i=0;i<10;++i)on->update(upper.data(),room.data());
     CHECK(on->page==Page::auction && on->slide==Tracker::slide_frames);
+    // v0.4.3 (owner, Dec 12: "You must remove those not just patch over"): no old side column in widescreen. Under
+    // the Auction House card (viewer_auction_house) the window keeps the game's own 16:9 room, its pieces at DS places.
     Plan p=plan(1280,720,*on,false,false,342);
-    // v0.4.0: the play view at full height (960x720) and the page as a 2x column (this test page
-    // has no area bands: one row, viewer_auction::column(1)).
-    CHECK(on->auction_rows==1 && p.base.main.w==960 && p.base.main.h==720 && p.auction_n==8);
-    CHECK(p.side.w==288 && p.side.y==0 && p.side.h==720 && p.wide.w==0 && !shows_wide(*on,false,342)); // full height (owner)
-    CHECK(p.auction_dst[7].y+p.auction_dst[7].h==720);                 // the page's bottom border at the bottom
-    CHECK(p.auction_dst[0].x>=p.side.x && p.auction_dst[0].w==288);
+    CHECK(p.wide.w==1280 && shows_wide(*on,false,342) && p.pieces_in_place);
+    CHECK(!moves_edge_cards(*on,false,342,false));
+    // v0.4.3 (decision 3): a 4:3 wide-gate frame shows the game's own screen; no side column there either.
+    const Plan dev=plan(1280,720,*on,false,false,256);
+    CHECK(dev.base.main.w>0 && dev.wide.w==0);
     for(int i=0;i<=static_cast<int>(Tracker::hold_frames);++i)on->update(room.data(),room.data());
     CHECK(on->page==Page::other && on->slide==0);
 }
@@ -563,11 +551,11 @@ static void check_widescreen(){
     CHECK(to_stacked(p,40,400).x==-1);                           // side strips are not the touch screen
     const viewer_layout::Point q=to_stacked(p,160,ds_to_px(p,100));CHECK(q.x==0 && q.y>=192);
     // ws6: a wide frame from the runtime (battle scene, story intro included) is
-    // shown on any page; outside a battle I/R3 still opens the top screen beside
-    // a 4:3 play view; without a wide frame nothing is wide.
+    // shown on any page; outside a battle I/R3 is the classic view (drawn by the window; no side
+    // layout here); without a wide frame nothing is wide.
     auto none=std::make_unique<Tracker>();
     CHECK(plan(1280,720,*none,false,false,342).wide.w==1280);
-    CHECK(plan(1280,720,*none,true,false,342).wide.w==0 && plan(1280,720,*none,true,false,342).side.w>0);
+    CHECK(plan(1280,720,*none,true,false,342).wide.w==0);
     CHECK(shows_wide(*t,true,342) && !shows_wide(*none,true,342) && !shows_wide(*t,false,256));
     CHECK(plan(1280,720,*t,false,false,256).wide.w==0);
 }

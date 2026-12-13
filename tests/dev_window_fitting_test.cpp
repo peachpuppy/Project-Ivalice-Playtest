@@ -215,23 +215,14 @@ int main(){
         CHECK(seen_one);
         w16(rec+0x44,10);w16(rec+0x46,11);t.update(info.data(),scene.data(),ram.data());
     }
-    // The A tab: drawn on a copy of the play screen only above the game's "(X) Item List" tab
-    // (authored stand-in: its edge, highlight, body, shade and bottom rows at the right end).
+    // The game's "(X) Item List" tab at the play screen's lower right (authored stand-in: its edge,
+    // highlight, body, shade and bottom rows at the right end); the selected-unit card looks for it.
     {
         auto lower=screen(0x405a40);
         for(int x=160;x<256;++x){put(lower,x,177,viewer_fitting_room::c_tab_edge);put(lower,x,178,viewer_fitting_room::c_tab_light);
             for(int y=179;y<189;++y)put(lower,x,y,viewer_fitting_room::c_tab_body);
             put(lower,x,189,viewer_fitting_room::c_tab_shade);put(lower,x,190,viewer_fitting_room::c_tab_black);}
         CHECK(viewer_fitting_room::x_tab_at_bottom(lower.data()) && !viewer_fitting_room::x_tab_at_bottom(scene.data()));
-        auto copy=lower;
-        CHECK(viewer_fitting_room::draw_a_tab(copy.data(),"Select"));
-        int ink=0,disc=0,below=0;
-        for(int y=0;y<192;++y)for(int x=0;x<256;++x){const uint32_t v=copy[static_cast<size_t>(y)*256+x];
-            ink+=v==viewer_fitting_room::c_tab_ink;disc+=v==viewer_fitting_room::c_tab_disc;
-            if(y>=177)below+=v!=lower[static_cast<size_t>(y)*256+x];}
-        CHECK(ink>20 && disc>20 && below==0); // the game's own tab is untouched
-        auto plain=scene;CHECK(!viewer_fitting_room::draw_a_tab(plain.data(),"Select") && plain==scene);
-        CHECK(viewer_fitting_room::tab_text_w("Select")==25);
     }
     // Choosing a slot: the hovered slot's item is the one replaced later.
     w32(viewer_fitting_room::fitting_room_step_addr,2);w32(selected_item_addr,10);
@@ -323,7 +314,7 @@ int main(){
         // ability page is shown in the panel's place; with no drawn page, the viewer's info layout shows it.
         const bool was_active=t.active;
         t.update(abil.data(),scene.data(),ram.data());
-        CHECK(was_active?(t.tracking && t.active && t.set_abilities && viewer_fitting_room::shows_game_page(t) && viewer_fitting_room::a_tab_label(t)[0]==0):!t.tracking);
+        CHECK(was_active?(t.tracking && t.active && t.set_abilities && viewer_fitting_room::shows_game_page(t)):!t.tracking);
         t.update(info.data(),scene.data(),ram.data());
         CHECK(t.tracking && t.unit_menu);
         // The foot's A label and the comparison bar differ ("Equip"/"Buy", "CHANGE TO"/"TRYING ON").
@@ -555,11 +546,6 @@ int main(){
         for(int f:{180,120,60,0})s.step(true,f,10);CHECK(s.slide==5 && !s.redraw);
         for(int k=0;k<5;++k)s.step(false,0,10);CHECK(s.slide==0 && !s.good);          // gone; the next opening starts afresh
         s.step(true,256,10);CHECK(s.slide==1 && s.redraw);
-        CHECK(s.replaces_native_side);
-        s.step(false,0,10,true);CHECK(s.slide==0 && s.replaces_native_side);
-        s.step(false,0,10,true);CHECK(s.replaces_native_side);
-        s.step(false,0,10,false);CHECK(!s.replaces_native_side);
-        s.step(false,0,10,true);CHECK(!s.replaces_native_side); // another page never owned by this panel
     }
     std::puts("dev_window_fitting: record, stat rule, steps, Unit Info menu, enter/leave, drawing, wide battle panel PASS");
     return 0;

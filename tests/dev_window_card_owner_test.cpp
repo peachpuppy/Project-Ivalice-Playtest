@@ -11,10 +11,7 @@ static void check(bool value,int line){
 
 using namespace viewer_card_owner;
 
-static Frame widescreen(){Frame f;f.hud=true;f.wide=true;f.merchant=true;return f;}
-static bool old_draft(Show s){return s==Show::old_panel;}
-// The older Shop / Item List detail panel or the brown Fitting panel can only come from these.
-static bool draws_old_merchant_panel(Show s){return shop_panel_allowed(s);}
+static Frame widescreen(){Frame f;f.hud=true;f.merchant=true;return f;}
 
 int main(){
     // 1. A ready card always wins, in every family; nothing is drawn under it.
@@ -36,7 +33,6 @@ int main(){
         f.card=false;f.card_family=Family::none;f.unit_page=true; // the Fitting-like unit tracker wakes up
         for(int frame=0;frame<10000;++frame){
             CHECK(decide(f,held)==Show::held);
-            CHECK(!draws_old_merchant_panel(decide(f,held)));
             held=next_held(f,held);
         }
         // The game closes the visit: the hold ends at once (no stale card over the next screen).
@@ -80,33 +76,30 @@ int main(){
         CHECK(decide(f,Family::none)==Show::native);
         f.unit_page=true; // opened from Unit Info: still the Item List family
         CHECK(decide(f,Family::none)==Show::native);
-        // Entering from the roster: the card asks to keep the roster until its first picture.
+        // Entering from the roster: no old drawn Unit Info page while the card gets ready (owner, Dec 12).
         f.holding_parent=true;
-        CHECK(decide(f,Family::none)==Show::unit_page);
+        CHECK(decide(f,Family::none)==Show::native);
         // The Item List card is never held (its own bridge covers its gaps; its end is the roster).
         f.holding_parent=false;f.card=true;f.card_family=Family::none;
         CHECK(next_held(f,Family::none)==Family::none);
     }
 
-    // 6. Party Unit Info (roster, Unit Menu, Change Equipment; Jobs / Set Abilities handing back):
-    //    no card exists for these pages, so the drawn Unit Info page stays (current design).
+    // 6. Party Unit Info (roster, Unit Menu, Equipment, Jobs, Set Abilities): cards own these pages; a frame without
+    //    a card shows the game's own 16:9 screen, never the old drawn Unit Info page (owner, Dec 12).
     {
         Frame f=widescreen();f.unit_page=true;
-        CHECK(decide(f,Family::none)==Show::unit_page);
-        CHECK(legacy_geometry(Show::unit_page));
-        CHECK(!draws_old_merchant_panel(Show::unit_page));
-        // Change Jobs: its card is not held, so the class-change animation shows as approved.
+        CHECK(decide(f,Family::none)==Show::native && !legacy_geometry(Show::native));
+        // Change Jobs: its card is not held, so the class-change animation shows the game's own screen.
         f.card=true;f.card_family=Family::none;
         CHECK(next_held(f,Family::none)==Family::none);
         f.card=false;
-        CHECK(decide(f,Family::none)==Show::unit_page);
+        CHECK(decide(f,Family::none)==Show::native);
     }
 
     // 7. Battle Unit Info is unchanged.
     {
         Frame f=widescreen();f.battle=true;f.unit_page=true;
         CHECK(decide(f,Family::none)==Show::battle);
-        CHECK(!draws_old_merchant_panel(Show::battle));
         f.card=true;f.card_family=Family::shop;
         CHECK(next_held(f,Family::none)==Family::none);
     }
@@ -120,34 +113,28 @@ int main(){
         CHECK(decide(f,Family::shop)==Show::classic);
     }
 
-    // 9. Exhaustive: in widescreen no combination of inputs reaches an old draft panel; a held
-    //    picture only appears while its own family is open; the list-left geometry only for the
-    //    Unit Info / battle pages.
+    // 9. Exhaustive: a held picture only appears while its own family is open; the drawn-page
+    //    geometry only for battle Unit Info.
     for(unsigned bits=0;bits<(1u<<10);++bits){
         for(int h=0;h<3;++h){
-            Frame f;f.hud=true;f.wide=true;
+            Frame f;f.hud=true;
             f.classic=bits&1;f.card=bits&2;f.merchant=bits&4;f.battle=bits&8;f.holding_parent=bits&16;
             f.shop_visit=bits&32;f.fitting_room=bits&64;f.shop_list=bits&128;f.unit_page=bits&256;
             f.card_family=(bits&512)?Family::shop:Family::fitting;
             const Family held=static_cast<Family>(h);
             const Show s=decide(f,held);
-            CHECK(!old_draft(s));
-            CHECK(!draws_old_merchant_panel(s));
             if(s==Show::held)CHECK(owned(f,held) && !f.card && !f.classic);
-            if(legacy_geometry(s))CHECK(s==Show::battle || (s==Show::unit_page && f.unit_page));
-            if(s==Show::unit_page)CHECK(!f.shop_visit && !f.fitting_room);
+            if(legacy_geometry(s))CHECK(s==Show::battle);
             const Family next=next_held(f,held);
             if(next!=Family::none)CHECK(!f.classic && !f.battle && (f.card || owned(f,next)));
         }
     }
 
-    // 10. The non-widescreen single-screen layout (opt-in, not shipped) keeps its own panels.
+    // 10. The standard (stacked) window has no HUD: the usual drawing, nothing held.
     {
-        Frame f;f.hud=true;f.wide=false;f.merchant=true;f.shop_visit=true;
-        CHECK(decide(f,Family::none)==Show::old_panel);
-        CHECK(next_held(f,Family::shop)==Family::none);
-        f.hud=false;
+        Frame f;f.merchant=true;f.shop_visit=true;f.card_family=Family::shop;
         CHECK(decide(f,Family::none)==Show::normal);
+        CHECK(next_held(f,Family::shop)==Family::none);
     }
 
     // 11. QA drop ranges (IVALICE_DEV_CARD_DROP): strict parsing, inclusive ranges.

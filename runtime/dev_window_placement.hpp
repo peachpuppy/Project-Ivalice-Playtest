@@ -9,10 +9,10 @@
  * screens are the same whatever the window size.
  *
  * A client "shape" is width = a*k, height = b*k + band for a whole k, so the
- * picture keeps its exact proportions: 16:9 is {16,9,0} (1280x720 is k=80),
- * the single-screen 16:10 view is {16,10,0}, and the original stacked
- * two-screen window is {2,3,band}: two 4:3 screens above each other under a
- * help band of `band` pixels. */
+ * picture keeps its exact proportions: 16:9 is {16,9,0} (1280x720 is k=80; the
+ * widescreen layout), and the original stacked two-screen window is
+ * {2,3,band}: two 4:3 screens above each other under a help band of `band`
+ * pixels. */
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -30,9 +30,8 @@ struct Box {
 
 struct Shape {int a=16,b=9,band=0;};
 inline Shape wide_shape(){return {16,9,0};}
-inline Shape single_shape(){return {16,10,0};}
 inline Shape stacked_shape(int band){return {2,3,band};}
-// Smallest sensible client: 320x180 (16:9), 320x200 (16:10), 128x192 stacked.
+// Smallest sensible client: 320x180 (16:9), 128x192 stacked.
 inline int min_k(const Shape& s){return s.a==2?64:20;}
 
 // The help band of the stacked window: 44 pixels at 100% scaling.

@@ -13,13 +13,11 @@ progress: for a polished playthrough from start to finish, play the original two
 It's playable from New Game well into the story, and I'm looking for playtesters to find what
 breaks.
 
-**New in v0.4.3** — Much more of the game in Widescreen. The Unit Menu, Change Jobs,
-Set Abilities and Equipment (with Help) are widescreen cards, and so are Dispatch, Equip Units,
-the Pub's quests and Clan Trials, Clan Territory, Clan Privileges and the Bazaar. In battle the
-Judge card shows during COMMENCE. R3 shows the two original screens, and holding R2 / RT (or Tab)
-fast-forwards up to 3x.
-[v0.4.3 release notes](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.3) ·
-[v0.4.2](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.2)
+**New in v0.4.4** — The Auction House has its own widescreen card, with every area, champion and token
+on screen. The older widescreen side panel no longer flashes on menus, Shop icons and the TOTAL box are drawn
+whole, and the map dials sit whole at the screen edge.
+[v0.4.4 release notes](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.4) ·
+[v0.4.3](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.3)
 
 ## Download and play (Windows 10/11, 64-bit)
 

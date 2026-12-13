@@ -37,7 +37,7 @@
 #include <cstdlib>
 #include <optional>
 #include "dev_window_layout.hpp"
-#include "dev_window_auction.hpp"
+#include "dev_window_auction.hpp" // the Auction House page readers (rows, page_dim)
 
 namespace viewer_hud {
 
@@ -130,8 +130,10 @@ inline bool auction_page(const uint32_t* upper){
            close_to(at(upper,182,18),0x924959) && close_to(at(upper,1,60),0x924959) &&
            // v0.4.0: (100,44), plain ground under the Tokens row; (3,100) was under the Areas
            // page's selection arrow (row 2 selected: 0xeb8a00), so the layout flipped while browsing.
+           // v0.4.3: (254,44) replaces (254,150), which is inside the fourth area row's band: a house listing four
+           // areas (Fluorgis, run-63 frame 14031) was never recognised.
            close_to(at(upper,100,44),0x924959) && close_to(at(upper,1,150),0x924959) &&
-           close_to(at(upper,254,150),0x924959);
+           close_to(at(upper,254,44),0x924959);
 }
 // Formation: the lower screen's wide "2/6 Unit(s)" badge (left edge; `stride`
 // = row width, so the widened frame can be searched where the badge moved).
@@ -215,10 +217,6 @@ inline Rect field_crop(const uint32_t* upper,const Field& f){
     return {f.label_x,f.y0,x1-f.label_x,f.y1-f.y0};
 }
 
-// Objective, Forbidden, Privilege (upper screen rows 0..63).
-constexpr Rect src_header{0,0,256,64};
-// v0.4: the newly drawn Judge panel (dev_window_law.hpp, DS pixels); the law rect has its shape.
-constexpr int law_panel_w=216,law_panel_h=76;
 // v0.4 (owner: option 2): the Judge card, the game's own law header layout at the battlefield's
 // scale (1 DS px = 1 battlefield px), trimmed to its content (dev_window_law.hpp render_card).
 constexpr int law_card_w=222,law_card_h=66;
@@ -428,7 +426,6 @@ struct Tracker {
     // clan layout stays while that upper page stays, until the lower screen fades out (leaving the menu:
     // the main menu and maps show the same upper page, so the fade is what ends it).
     bool clan_open=false;
-    int auction_rows=3; // v0.4.0: area rows on the Auction House page (viewer_auction::rows)
     // law_commence_frames: only a safety limit (the banner lasts ~250 frames; the turns close the card).
     static constexpr unsigned hold_frames=12,slide_frames=6,law_frames=240,law_commence_frames=900,battle_gap_frames=300;
     // `left`: the widened lower screen when the runtime moved HUD pieces (the
@@ -440,13 +437,11 @@ struct Tracker {
             // Pages the viewer does not lay out (clan_side off: the SDL viewer, the standard layout) stay "other".
             if(!clan_side && (seen==Page::clan || seen==Page::bazaar || seen==Page::auction))seen=Page::other;
             if(seen==Page::clan)clan_open=true;
-            // The Auction House column needs the number of area rows: read from the page while it is drawn in full.
-            if(seen==Page::auction && auction_page(upper))auction_rows=viewer_auction::rows(upper);
         }else if(seen==Page::other && clan_side){
             if(clan_menu(upper,lower)){seen=Page::clan;clan_open=true;}
             else if(clan_open && clan_upper(upper) && !faded_out(lower))seen=Page::clan; // a Clan Menu sub-page
             else if(bazaar_page(upper))seen=Page::bazaar;
-            else if(auction_page(upper)){seen=Page::auction;auction_rows=viewer_auction::rows(upper);}
+            else if(auction_page(upper))seen=Page::auction;
             else if(viewer_auction::page_dim(upper))seen=Page::auction; // v0.4.0: during the door's fade (no snap)
         }
         if(seen!=Page::clan)clan_open=false;
@@ -516,7 +511,6 @@ inline void set_groups(UiLayout& L,const int* groups,unsigned count,int wide_w){
 struct QueuePlace {int x=0,y=0;}; // top-left of each sprite (screen px)
 struct Plan {
     viewer_layout::Plan base;   // main (battlefield) and the I/R3 pop-up
-    Rect side;                  // info side panel (w==0 when hidden)
     bool queue=false;           // draw the turn queue
     int ds=0;                   // screen px per DS px, x1000 (battlefield grid)
     int mini=1;                 // queue sprite scale (whole screen px per DS px)
@@ -531,24 +525,13 @@ struct Plan {
     Rect law_tab;               // v0.4.3 gap 6: the narrow objective/law tab beside the privilege list (h: from w)
     Rect cover;                 // a viewer panel laid over the battlefield (battle Unit Info): its clicks are the viewer's
     Rect wide;                  // widescreen battle frame (w==0 when not wide); base.main = its middle 256 DS px
+    // A page is up outside a battle (info, Clan, Bazaar): the game's pieces stay at their DS places (moves_edge_cards),
+    // so a tap maps 1:1 inside the middle 256 DS px and the 16:9 side strips are not the touch screen (review, Dec 12:
+    // without this a tap in a strip reached the game's edge column through the battle edge rule).
+    bool pieces_in_place=false;
     Rect anchor;                // what the queue, helm and law panel attach to (wide frame or main)
     std::array<Rect,4> chip_src{},chip_dst{}; // weakness chips beside the damage preview
-    // v0.4 (owner): the Clan Menu's clan page as a full-height column of the game's own art: its
-    // clan block (name, members, areas, quests, date) above its CLAN TALENTS block (talents, CP,
-    // gil), each a part of the upper screen (w==0 when not shown).
-    std::array<Rect,3> clan_src{},clan_dst{}; // clan block, its date strip, talents
-    // v0.4.0: the Auction House page re-laid as a column of the game's own pixels (viewer_auction):
-    // parts of the upper screen and their places on screen (auction_n == 0 when not shown).
-    std::array<Rect,viewer_auction::max_pieces+1> auction_src{},auction_dst{}; // + the page's bottom border
-    int auction_n=0;
 };
-// The clan page's blocks (upper screen, DS px): the clan block left of the talents panel's
-// border (x 150), and the talents panel with CP and gil (Wood Village clan page, 966-59).
-// v0.4.1 (lead/owner, option B): the date strip under them (rows 175-191) carries a line that runs
-// past x 150 ("Auction ends in 12 day(s)." to x 236; "... until next auction"), so the strip is
-// its own piece, x 0-240, drawn across the column's width: clan_date_share of the shared scale.
-constexpr Rect clan_block{0,0,150,175},clan_date{0,175,240,17},clan_talents{150,14,106,160};
-constexpr int clan_date_num=clan_block.w,clan_date_den=clan_date.w; // 150/240 = 0.625 of the column's scale
 
 // Layout constants in DS units (relative to the battlefield's top-left).
 constexpr int lip_row=26;      // lip top row (just under the height readout)
@@ -569,25 +552,38 @@ constexpr int helm_x=201,helm_y=0,helm_size=19; // right edge 3 DS px left of Ba
 
 // ws6 (2026-11-28): the widened frame is shown whenever the runtime has one
 // (its width gate decides: battle scenes, from the story intro on), not only on
-// battle pages, so a battle never opens in 4:3 and jumps to 16:9 later. Not
-// while the info page slides in, and not while I/R3 shows the top screen beside
-// the play view outside a battle. The runtime moves edge-anchored 3D cards under
+// battle pages, so a battle never opens in 4:3 and jumps to 16:9 later. Not while
+// I/R3 shows the top screen beside the play view outside a battle, and (since the
+// v0.4.3 removal) the old side columns are gone. The runtime moves edge-anchored 3D cards under
 // the same rule (dev_window_wide_hud).
 // v0.4 (owner: "when we select menus that slide out during battles, I don't think we should shift
 // the battle screen"): inside a battle (Unit Info and the other pages opened from it included) the
 // 16:9 battlefield keeps its size and place; pages slide in over its right side instead.
 inline bool battle_view(const Tracker& t,int wide_w){return wide_w>screen_w && t.battle_open;}
+// v0.4.3 (owner, Dec 12: "old menus were flashing ... You must remove those not just patch over"): in widescreen the
+// redesigned cards own the info, Clan and Bazaar pages. The old side column (the game's top screen in a gold frame
+// beside a shrunken 4:3 play view, or laid over the battlefield) and the old Clan column are gone: a frame without a
+// card shows the game's own 16:9 screen. The Auction House's v0.4.0 column was the last one (owner, Dec 12: "You
+// redesign it"); its card is viewer_auction_house (dev_auction_house.hpp). v0.4.3 (decision 3 "Delete"): the
+// non-widescreen developer layouts are gone too, and a page on a 4:3 wide-gate frame shows the game's own screen, so
+// no side column is laid out any more (owner: remove old menus, don't mask them).
 inline bool shows_wide(const Tracker& t,bool info,int wide_w){
-    return wide_w>screen_w && (battle_view(t,wide_w) || (t.slide==0 && !(info && t.page!=Page::battle)));
+    return wide_w>screen_w && (battle_view(t,wide_w) ||
+                               !(info && t.page!=Page::battle));
 }
 // Whether the runtime moves the game's edge-anchored cards to the 16:9 edges (dev_window_wide_hud).
-// `page_layout`: a viewer page layout is up (shop list, fitting room, Unit Info). Outside battles it
-// shows the game's 4:3 screen, so the cards stay at their DS places. Inside a battle the 16:9 field
+// `page_layout`: a merchant/unit tracker page is up (shop list, fitting room, Unit Info). Outside battles the cards
+// on such pages read the game's pieces at their DS places, so they stay there (the picture around them is 16:9). Inside a battle the 16:9 field
 // stays put under the page, so the cards stay at the edges too. Without this, battle Unit Info's
 // UNIT MENU card ended at the old 4:3 edge, cut off in mid-air (owner, 2026-12-01: a regression
 // since the field stopped moving, b2b1603).
 inline bool moves_edge_cards(const Tracker& t,bool info,int wide_w,bool page_layout){
-    return shows_wide(t,info,wide_w) && (!page_layout || battle_view(t,wide_w));
+    // The Bazaar, Clan, Item List and Unit Info cards read the game's own pieces at their DS places while such a page
+    // is up (t.slide>0), so the runtime keeps them there exactly as when the old side column was shown; only the
+    // picture around them is now 16:9 (owner, Dec 12; main PC build 41: moving them cut the Bazaar card's names
+    // and pills and the Item List's footer pills).
+    const bool page_up=t.slide>0 && !battle_view(t,wide_w);
+    return shows_wide(t,info,wide_w) && !page_up && (!page_layout || battle_view(t,wide_w));
 }
 
 // v0.4.1 (owner: "we should keep it all relative"): the area every single-screen layout is
@@ -637,70 +633,9 @@ inline void place_law(Plan& p,bool shown,bool tab=false){
 inline Plan plan(int w,int h,const Tracker& t,bool info,bool law_open,int wide_w=256,const UiLayout* ui=nullptr){
     Plan p;
     w=std::max(0,w);h=std::max(0,h);
-    p.base=viewer_layout::plan(w,h,viewer_layout::Arrange::overlay,info);
-    // Outside battles, I/R3 opens the top screen beside the play view (not over
-    // it: menus keep their Back / Main Menu buttons visible and clickable).
-    const bool side_info=info && t.page!=Page::battle && t.slide==0;
-    if(t.slide>0 || side_info){
-        // Info page (or I/R3 outside battle): the top screen beside the play view,
-        // the pair centred. Panel 2x at 1280x800 (40% of the width); 1.5x on
-        // windows wider than 16:10 (30%), so the play view stays large at 16:9.
-        // While the game's info page is shown, I/R3 adds nothing (same screen).
-        const unsigned slide=side_info?Tracker::slide_frames:t.slide;
-        const int margin=std::max(0,h/50);
-        if(t.page==Page::clan && !side_info){
-            // v0.4: the clan page's two blocks stacked in one column as tall as the window
-            // (the game's own pixels, each block at one scale), the play screen beside it.
-            // Heights in clan-block pixels x clan_date_den (the date strip counts at its share).
-            const int64_t art_h=int64_t(clan_block.h+clan_talents.h)*clan_date_den+int64_t(clan_date.h)*clan_date_num;
-            const int col_h=std::max(0,h-2*margin);
-            const int col_w=static_cast<int>(int64_t(col_h)*clan_block.w*clan_date_den/art_h);
-            const Rect play=viewer_layout::fit(0,0,std::max(0,w-col_w-3*margin),h);
-            const int x0=std::max(0,(w-(play.w+margin+col_w))/2);
-            const int target=x0+play.w+margin;
-            const int x=w-(w-target)*static_cast<int>(slide)/static_cast<int>(Tracker::slide_frames);
-            const int top_h=static_cast<int>(int64_t(col_h)*clan_block.h*clan_date_den/art_h);
-            const int date_h=static_cast<int>(int64_t(col_h)*clan_date.h*clan_date_num/art_h);
-            const int low_w=static_cast<int>(static_cast<int64_t>(col_w)*clan_talents.w/clan_block.w);
-            p.side={x,margin,col_w,col_h};
-            p.clan_src={clan_block,clan_date,clan_talents};
-            p.clan_dst={Rect{x,margin,col_w,top_h},Rect{x,margin+top_h,col_w,date_h},
-                        Rect{x+(col_w-low_w)/2,margin+top_h+date_h,low_w,col_h-top_h-date_h}};
-            p.base.main={x0,play.y,play.w,play.h};
-            p.base.info={};p.base.info_on_top=false;
-        }else if(t.page==Page::auction && !side_info){
-            // v0.4.0: the Auction House, one layout for the whole visit (Auction Menu, Areas,
-            // Records): the play view at full height, never resized or moved while inside; the
-            // house page beside it as a column of the game's own pixels (viewer_auction), sliding in.
-            const viewer_auction::Column c=viewer_auction::column(t.auction_rows);
-            const viewer_auction::Layout L=viewer_auction::layout(w,h,c.h,margin);
-            const int x=w-(w-L.col.x)*static_cast<int>(slide)/static_cast<int>(Tracker::slide_frames);
-            p.side={x,L.col.y,L.col.w,L.col.h};
-            p.auction_n=c.n;
-            for(int k=0;k<c.n;++k){const viewer_auction::Piece& q=c.p[static_cast<size_t>(k)];
-                p.auction_src[static_cast<size_t>(k)]=q.src;
-                const int x1=L.px(q.x),y1=L.px(q.y); // edges from the same rounding, so the pieces meet without gaps
-                p.auction_dst[static_cast<size_t>(k)]={x+x1,L.col.y+y1,L.px(q.x+q.src.w)-x1,L.px(q.y+q.src.h)-y1};}
-            // The page's own bottom border at the bottom of the full-height column (owner: fill the height).
-            const Rect& bs=viewer_auction::bottom_src;
-            p.auction_src[static_cast<size_t>(c.n)]=bs;
-            p.auction_dst[static_cast<size_t>(c.n)]={x,L.col.y+L.col.h-L.px(bs.h),L.px(bs.w),L.px(bs.h)};
-            p.auction_n=c.n+1;
-            p.base.main=L.play;
-            p.base.info={};p.base.info_on_top=false;
-        }else{
-        const bool wide_window=static_cast<int64_t>(w)*10>static_cast<int64_t>(h)*16;
-        const Rect full=viewer_layout::fit(0,0,wide_window?w*3/10:w*2/5,h-2*margin);
-        const Rect play=viewer_layout::fit(0,0,std::max(0,w-full.w-3*margin),h);
-        const int x0=std::max(0,(w-(play.w+margin+full.w))/2);
-        // In a battle the page slides in over the battlefield's right side (the field stays put).
-        const int target=battle_view(t,wide_w)?w-full.w-margin:x0+play.w+margin;
-        const int x=w-(w-target)*static_cast<int>(slide)/static_cast<int>(Tracker::slide_frames);
-        p.side={x,(h-full.h)/2,full.w,full.h};
-        p.base.main={x0,play.y,play.w,play.h};
-        p.base.info={};p.base.info_on_top=false;
-        }
-    }
+    p.base=viewer_layout::plan(w,h,info);
+    // v0.4.3 (decision 3): I/R3 in widescreen is the classic view (both DS screens, drawn before this plan is used).
+    if(t.slide>0){p.base.info={};p.base.info_on_top=false;} // a card owns the page: I/R3 adds no second top screen
     if(shows_wide(t,info,wide_w)){
         // Widescreen battle: the whole widened frame at the native pixel scale;
         // the middle 256 DS pixels are the guest's screen (touch, preview, chips).
@@ -708,7 +643,7 @@ inline Plan plan(int w,int h,const Tracker& t,bool info,bool law_open,int wide_w
         const int extra=(wide_w-screen_w)/2;
         p.base.main={p.wide.x+static_cast<int>(static_cast<int64_t>(p.wide.w)*extra/wide_w),p.wide.y,
                      static_cast<int>(static_cast<int64_t>(p.wide.w)*screen_w/wide_w),p.wide.h};
-        if(info && !side_info && t.slide==0){p.base.info=viewer_layout::plan(w,h,viewer_layout::Arrange::overlay,true).info;p.base.info_on_top=true;} // a page already shows the top screen
+        p.pieces_in_place=t.slide>0 && !battle_view(t,wide_w);
     }
     const Rect& m=p.base.main;
     p.anchor=p.wide.w>0?p.wide:m;
@@ -821,8 +756,12 @@ inline int ui_touch_x(const UiLayout& L,int wx,int y,bool* edge=nullptr){
 // Pointer -> stacked lower-screen coordinates. HUD pieces and the side panel
 // are not touch areas (the upper screen never was a touch screen).
 inline viewer_layout::Point to_stacked(const Plan& p,int px,int py,const UiLayout* ui=nullptr){
-    if(p.side.contains(px,py) || p.queue_area.contains(px,py) || p.helm.contains(px,py) ||
+    if(p.queue_area.contains(px,py) || p.helm.contains(px,py) ||
        p.law.contains(px,py) || p.cover.contains(px,py))return {};
+    if(p.wide.w>0 && p.pieces_in_place){
+        if(!p.base.main.contains(px,py))return {};
+        return viewer_layout::to_stacked(p.base,px,py);
+    }
     if(p.wide.w>0 && ui && ui->valid && !(p.base.info_on_top && p.base.info.contains(px,py))){
         if(!p.wide.contains(px,py))return {};
         const int wide_w=screen_w+2*ui->extra;
@@ -854,7 +793,7 @@ inline int moved_cards_top(const Plan& p,const UiLayout* ui,int x0,int x1){
 // Whether a click at (px,py) reaches the game only through the edge rule above (the window then
 // ignores a second such click within a short time, so a double click cannot confirm an edge tile).
 inline bool edge_point(const Plan& p,int px,int py,const UiLayout* ui){
-    if(p.wide.w<=0 || !ui || !ui->valid || !p.wide.contains(px,py) || p.side.contains(px,py) || p.queue_area.contains(px,py) ||
+    if(p.wide.w<=0 || p.pieces_in_place || !ui || !ui->valid || !p.wide.contains(px,py) || p.queue_area.contains(px,py) ||
        p.helm.contains(px,py) || p.law.contains(px,py) || p.cover.contains(px,py) || (p.base.info_on_top && p.base.info.contains(px,py)))return false;
     const int wide_w=screen_w+2*ui->extra;
     bool edge=false;
@@ -869,7 +808,7 @@ inline bool edge_point(const Plan& p,int px,int py,const UiLayout* ui){
 // (v0.4: the gold edge lines and note box are gone). True when such a refused point is under (px,py).
 inline bool refused_point(const Plan& p,int px,int py,const UiLayout* ui=nullptr){
     if(p.wide.w<=0 || !p.wide.contains(px,py) || p.helm.contains(px,py))return false;
-    if(p.side.contains(px,py) || p.queue_area.contains(px,py) || p.law.contains(px,py) || p.cover.contains(px,py))return false; // viewer panels
+    if(p.queue_area.contains(px,py) || p.law.contains(px,py) || p.cover.contains(px,py))return false; // viewer panels
     if(p.base.info_on_top && p.base.info.contains(px,py))return false;
     return to_stacked(p,px,py,ui).x<0;
 }

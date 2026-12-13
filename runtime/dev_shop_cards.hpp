@@ -36,16 +36,90 @@ inline void ink(const uint32_t* src,Canvas& c,Rect r,int x,int y,Accept ok){
         if(ok(v))c[(y+j)*width+x+i]=v;
     }
 }
-inline bool tab_ink(uint32_t v){
+// The game's category strip (Shop / Fitting Room lower screen): a textured brown ground on rows 5..19 (blue 0x24..0x30;
+// row 4 is a full-width black rule, row 20 the strip's black border) with the category name, the D-pad arrows and the
+// category icons drawn on it. The icons' own dark shading (6d341c, 96451c: blue 0x1c) is close to the ground, so the
+// ground is told apart by colour AND by touching the strip's edge (a flood fill): a ground-coloured hole inside a shape
+// is copied too. Measured on the real frame 966 Shop 3595 (owner Dec 12: icons and the D-pad were cut off).
+constexpr int category_top=5,category_rows=15;
+inline bool category_ground(uint32_t v){
     const int r=v>>16,g=(v>>8)&255,b=v&255;
-    return !(r>=100 && r<=168 && g>=42 && g<=83 && b>=24 && b<=55);
+    return r>=100 && r<=168 && g>=42 && g<=83 && b>=33 && b<=55;
 }
+// Where the strip is this frame: the game slides it down into place when the menu opens (Shop route 3455-3460: its
+// black bottom border on rows 13, 15, ... 20; at rest rule row 4, border row 20, Shop and Fitting Room alike). Returns
+// how far it sits above its resting place (0 at rest, negative while sliding in), or 1 when no border is on screen
+// (no strip this frame: nothing is copied).
+constexpr int category_border=20;
+inline int category_offset(const uint32_t* l){
+    // The border row is mostly pure black (198..254 of 256 measured; the sliding list can cover part of it) and the row
+    // above it is the strip's ground.
+    for(int r=10;r<=24;++r){
+        int black=0,ground=0;
+        for(int i=0;i<256;++i){black+=px(l,i,r)==0;ground+=category_ground(px(l,i,r-1));}
+        if(black>=180 && ground>=100)return r-category_border;
+    }
+    return 1;
+}
+// Which pixels of the strip are the open ground (true) rather than something the game drew on it; `off` from
+// category_offset. Rows above the screen (while sliding in) are neither ground nor copied.
+inline std::array<bool,256*category_rows> category_ground_mask(const uint32_t* l,int off=0){
+    std::array<bool,256*category_rows> open{};
+    std::vector<int> todo;
+    auto push=[&](int i,int j){
+        if(i<0 || i>=256 || j<0 || j>=category_rows || category_top+off+j<0 || open[j*256+i] ||
+           !category_ground(px(l,i,category_top+off+j)))return;
+        open[j*256+i]=true;todo.push_back(j*256+i);
+    };
+    for(int i=0;i<256;++i){push(i,0);push(i,category_rows-1);}
+    for(int j=0;j<category_rows;++j){push(0,j);push(255,j);}
+    while(!todo.empty()){
+        const int k=todo.back();todo.pop_back();const int i=k%256,j=k/256;
+        push(i+1,j);push(i-1,j);push(i,j+1);push(i,j-1);
+    }
+    return open;
+}
+// Everything the strip draws spans game rows 2..19 (the selected sprite from row 2); game row r goes to card row
+// y-3+r, so in the Shop card's 21-row header bar (y-2..y+18) there is 1 row above and 2 below (window check, build 40:
+// with row r at y-1+r the icons sat on the bar's bottom edge).
+constexpr int category_shift=-3;
 inline void category(const uint32_t* l,Canvas& c,Layout& h,int x,int y){
-    ink(l,c,{0,6,256,12},x,y+5,tab_ink);
-    // Only the selected category's coloured sprite can stick above the strip.
-    // Do not copy the scene or the old full-width black rule from rows 0..5.
-    ink(l,c,{124,0,111,6},x+124,y-1,[](uint32_t v){return (v>>16)>170 && ((v>>8)&255)>65 && (v&255)<110;});
-    h.map({0,1,256,18},x,y);
+    h.map({0,1,256,19},x,y+category_shift+1); // taps follow the strip: game rows 1..19 where they are drawn
+    // No strip on this frame (no border, or no ground: e.g. the game already shows the roster, Fitting Room raw frame
+    // 4830): nothing is copied rather than a block of whatever is there (review, Dec 12).
+    const int off=category_offset(l);
+    if(off>0)return;
+    const auto open=category_ground_mask(l,off);
+    if(std::count(open.begin(),open.end(),true)<int(open.size())/4)return;
+    // The strip's rows go where the game has them, so it slides in with the game's own slide, clipped to the header
+    // bar (card rows y-2..); the game's black border below it and the scene behind are never copied (window check,
+    // build 46: a fixed row window showed them as a dark line while the strip slid in, frames 3456-3460).
+    const int bar_top=y+category_shift+1;
+    for(int j=0;j<category_rows;++j){
+        const int sy=category_top+off+j,cy=y+category_shift+sy;
+        if(sy<0 || cy<bar_top || cy>=height)continue;
+        for(int i=0;i<256;++i){const int cx=x+i;
+            if(!open[j*256+i] && cx>=0 && cx<width)c[cy*width+cx]=px(l,i,sy);}
+    }
+    // The selected category's sprite rises above the strip (game rows 2..4: Shop 3595, Fitting Room 4760), over the
+    // Shop's dark scene / the Fitting Room's parchment and the black rule. Its orange box marks its columns: inside them
+    // copy everything that is not dark (the scene, the rule); in the column right of it only the sprite's shadow
+    // (96451c, row 4) - the Fitting Room's parchment sits there and left of the box (main PC build 43 copied it as a
+    // grey patch). Only rows 2..4 and only a box as narrow as a category icon (review, Dec 12).
+    constexpr int sprite_top=2,sprite_widest=16;
+    int left=256,right=-1;
+    const int s0=std::max(0,sprite_top+off),s1=category_top+off; // the sprite's rows this frame
+    for(int j=s0;j<s1;++j)for(int i=124;i<235;++i){
+        const uint32_t v=px(l,i,j);
+        if((v>>16)>170 && ((v>>8)&255)>65 && (v&255)<110){left=std::min(left,i);right=std::max(right,i);}
+    }
+    const int t0=std::max(s0,bar_top-(y+category_shift)); // clipped to the header bar
+    if(right>=0 && right-left+1<=sprite_widest && t0<s1){
+        ink(l,c,{left,t0,right-left+1,s1-t0},x+left,y+category_shift+t0,[](uint32_t v){
+            return std::max({v>>16,(v>>8)&255u,v&255u})>=0x40u;});
+        ink(l,c,{right+1,t0,1,s1-t0},x+right+1,y+category_shift+t0,[](uint32_t v){
+            return v==0x96451cu;});
+    }
 }
 inline int gil_y(const uint32_t* l){
     for(int y=89;y<=158;++y)
@@ -141,6 +215,7 @@ inline bool quantity_sliding(const uint32_t* l){
     for(int y=68;y<101;y+=2)if(px(l,6,y)==0xe7a655 && px(l,248,y)==0xe7a655)return true;
     return false;
 }
+constexpr int quantity_total_right=202; // last TOTAL ink column; the card's inner border is x 206
 inline void quantity_card(const uint32_t* l,Canvas& c,Layout& h,const DrawData& d,int y){
     rounded(c,11,y,197,41,4,0xf2d394);rounded(c,12,y+1,195,39,3,0xa6623e);
     band(c,15,y+3,189,13,0x75412f);
@@ -149,7 +224,13 @@ inline void quantity_card(const uint32_t* l,Canvas& c,Layout& h,const DrawData& 
     ink(l,c,{112,79,44,13},80,y+17,[](uint32_t v){return v==0xf7b665 || v==0x4d140c;});
     ink(l,c,{156,68,17,33},127,y+6,[](uint32_t v){return v==0 || v==0xd76d14 ||
         v==0xffffef || v==0xffefae || v==0x5d1c14 || v==0x96342c;});
-    ink(l,c,{174,79,64,13},147,y+17,[](uint32_t v){return v==0x4d140c || v==0x5d1c14 || v==0xffefae;});
+    // TOTAL: the game right-aligns the amount near its own box edge, which lands on the card's border here
+    // (Codex Dec 10: "80" touched the outline). Keep it right-aligned, ending 4 pixels inside the inner border.
+    const auto total_ink=[](uint32_t v){return v==0x4d140c || v==0x5d1c14 || v==0xffefae;};
+    int total_right=-1;
+    for(int x=237;x>=174 && total_right<0;--x)
+        for(int sy=79;sy<92;++sy)if(total_ink(px(l,x,sy))){total_right=x;break;}
+    ink(l,c,{174,79,64,13},total_right<0?147:std::min(147,quantity_total_right-(total_right-174)),y+17,total_ink);
     h.map({156,68,17,33},127,y+6);
 }
 struct Description {

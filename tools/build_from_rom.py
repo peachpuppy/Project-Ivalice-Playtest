@@ -12,7 +12,10 @@ Steps, each checked before the next:
    the 172 MB ARM9 body is then cut into equal parts (tools/split_cpu0_body.py) so it
    compiles in parallel, and each part is checked;
 5. the executable is compiled with tools/build_private_dev_boot.py (Release,
-   software 3D, runtime IPO), from this checkout as it is.
+   software 3D, runtime IPO), from this checkout as it is. On Linux the parts are
+   compiled instead of the one big file, with --jobs compilers at once; on Windows the
+   tester route (--portable-toolchain) compiles the parts through the build plan.
+   While the compiler runs, a "still compiling" line is printed every few minutes.
 
 Nothing is downloaded and the ROM is only read. Output goes to --out (default
 ./ivalice-build next to this checkout's parent), never into the repository.
@@ -23,6 +26,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -271,19 +275,159 @@ def split_body(final, split):
     say('split %s into %d parts; all match the recipe' % (S.BODY, len(hashes)))
 
 
-def compile_package(devboot, final, ndsrecomp):
-    command = [sys.executable, '-B', str(REPO / 'tools' / 'build_private_dev_boot.py'), '--package', str(final),
+HEARTBEAT_SECONDS = 300
+# Linux: the generated guest code (dev_cpu0/dev_cpu1) at -O1 instead of -O2. On the Legion this halves its
+# compile time (GNU as no longer relaxes -O2's alignment padding); identity is unchanged and game speed is
+# the same or slightly better (docs/DEV_LOG.md, 2026-12-12). The hand-written runtime stays at -O2.
+LINUX_GENERATED_OPT = '-O1'
+
+
+def compile_progress(log):
+    """Last progress mark in a CMake build log ('[ 96%]' from make, '[812/1160]' from ninja), or ''."""
+    try:
+        with open(log, 'rb') as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 65536))
+            tail = f.read().decode('utf-8', 'replace')
+    except OSError:
+        return ''
+    marks = re.findall(r'^\[ *([0-9]+%|[0-9]+/[0-9]+)\]', tail, re.M)
+    return marks[-1] if marks else ''
+
+
+def run_with_heartbeat(command, what, log=None, every=HEARTBEAT_SECONDS):
+    """Run a long compile step and say it is still working every `every` seconds, so a long
+    step (one big file can take an hour on a handheld) never looks frozen. Returns the exit code."""
+    started = time.time()
+    process = subprocess.Popen(command, **low_priority())
+    try:
+        while True:
+            try:
+                return process.wait(timeout=every)
+            except subprocess.TimeoutExpired:
+                mark = compile_progress(log) if log else ''
+                say('still %s: %d min so far%s' % (what, (time.time() - started) // 60, ', at ' + mark if mark else ''))
+    except BaseException:
+        process.terminate()  # Ctrl+C or the setup script stopped: do not leave a compiler behind
+        raise
+
+
+def split_copy_banks(final):
+    """Linux: cut the large overlay-copy banks into ~6 MB parts too (tools/split_cpu0_body.py; each split
+    is joined back and compared with its recipe-checked bank). -> ['bank=N', ...] for the compiler."""
+    import split_cpu0_body as S
+    plan = S.plan_bank_parts(final)
+    done = S.write_bank_parts(final, plan)
+    if done:
+        say('split %d large copy banks into %d parts (%d kept whole); each joins back to its checked bank'
+            % (len(done), sum(plan[bank] for bank in done), len(plan) - len(done)))
+    return ['%s=%d' % (bank, plan[bank]) for bank in done]
+
+
+CACHE_MARKER = 'IVALICE_SETUP_CACHE'
+
+
+def sync_tree(src, dst):
+    """Make dst a byte copy of src (no hidden folders, no __pycache__). Files whose bytes are unchanged keep
+    their old time stamps, so the build only recompiles what really changed; changed files are rewritten."""
+    wanted = set()
+    for path in sorted(src.rglob('*')):
+        rel = path.relative_to(src)
+        if any(part.startswith('.') or part == '__pycache__' for part in rel.parts) or not path.is_file():
+            continue
+        wanted.add(rel)
+        target = dst / rel
+        data = path.read_bytes()
+        if not (target.is_file() and not target.is_symlink() and target.read_bytes() == data):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_symlink() or target.exists():
+                target.unlink()
+            target.write_bytes(data)
+        shutil.copymode(path, target)
+    for path in sorted(dst.rglob('*'), reverse=True):
+        rel = path.relative_to(dst)
+        if path.is_file() and rel not in wanted:
+            path.unlink()
+        elif path.is_dir() and not any(path.iterdir()):
+            path.rmdir()
+
+
+def compiler_identity():
+    """Text that changes whenever the C/C++ compiler, assembler, linker or CMake changes."""
+    lines = []
+    for tool in ('cc', 'c++', 'cmake'):
+        try:
+            lines.append(subprocess.run([tool, '--version'], capture_output=True, text=True).stdout.splitlines()[0])
+        except (OSError, IndexError):
+            lines.append(tool + ' missing')
+    for prog in ('cc1', 'cc1plus', 'as', 'ld', 'lto1'):
+        try:
+            found = subprocess.run(['cc', '-print-prog-name=' + prog], capture_output=True, text=True).stdout.strip()
+            path = Path(found) if os.path.isabs(found) else Path(shutil.which(found) or found)
+            lines.append('%s %s' % (prog, R.sha256(path.read_bytes())))
+        except OSError:
+            lines.append(prog + ' missing')
+    return '\n'.join(lines) + '\n'
+
+
+def open_cache(cache):
+    """Prepare the setup cache folder (outside the install): one setup at a time (lock), and the reusable
+    build folder is emptied when the compiler changed or an earlier setup stopped midway. -> lock handle."""
+    cache.mkdir(parents=True, exist_ok=True)
+    if any(cache.iterdir()) and not (cache / CACHE_MARKER).is_file():
+        raise SystemExit('--cache %s is not empty and is not a Project Ivalice setup cache' % cache)
+    (cache / CACHE_MARKER).write_text('Project Ivalice setup cache: safe to delete (the next setup is slower).\n')
+    handle = (cache / 'setup.lock').open('w')
+    if os.name != 'nt':
+        import fcntl
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise SystemExit('another setup is using %s' % cache)
+    work, stamp = cache / 'work', cache / 'compiler.txt'
+    identity = compiler_identity()
+    reason = None
+    if (work / 'BUILD_IN_PROGRESS').exists():
+        reason = 'an earlier setup stopped midway'
+    elif stamp.is_file() and stamp.read_text() != identity:
+        reason = 'the compiler changed'
+    elif not stamp.is_file() and work.exists():
+        reason = 'no compiler record'
+    if reason:
+        say('setup cache: starting from scratch (%s)' % reason)
+        shutil.rmtree(work, ignore_errors=True)
+    elif work.exists():
+        say('setup cache: reusing earlier compiled files from', cache)
+    stamp.write_text(identity)
+    return handle
+
+
+def compile_package(devboot, final, ndsrecomp, jobs=2, cpu0_parts=0, linux=os.name != 'nt', split_banks=(),
+                    repo=REPO, workspace=None):
+    command = [sys.executable, '-B', str(repo / 'tools' / 'build_private_dev_boot.py'), '--package', str(final),
                '--private-root', str(devboot), '--source', str(ndsrecomp), '--configuration', 'Release',
                '--software-3d', '--runtime-ipo', '--label', 'native-build-01']
-    if os.name != 'nt':
+    if linux:
         # Linux/SteamOS: the game window, sound and gamepads come from SDL2 (runtime/dev_window_sdl.cpp).
         # Without it the game builds but can only run headless. SDL2 development files must be installed.
         command.append('--sdl-window')
-    say('compiling (this takes a while)')
-    result = subprocess.run(command, **low_priority())
-    if result.returncode:
+        # The ARM9 body as equal parts (split_body above), compiled side by side instead of one
+        # 172 MB file on one core; and as many compilers at once as the caller asked for.
+        command += ['--jobs', str(max(1, jobs)), '--generated-opt=' + LINUX_GENERATED_OPT]
+        if cpu0_parts:
+            command += ['--cpu0-parts', str(cpu0_parts)]
+        for entry in split_banks:
+            command += ['--split-bank', entry]
+    if workspace is not None:
+        command += ['--workspace', str(workspace)]
+        say('compiling (this takes a while): %d jobs%s'
+            % (max(1, jobs), ', ARM9 body as %d parts' % cpu0_parts if cpu0_parts else ''))
+    else:
+        say('compiling (this takes a while)')
+    code = run_with_heartbeat(command, 'compiling', final / 'native-build-01' / 'build.log')
+    if code:
         raise SystemExit('compile failed; see %s' % (final / 'native-build-01' / 'build.log'))
-    exe = final / 'native-build-01' / ('ivalice_dev_boot.exe' if os.name == 'nt' else 'ivalice_dev_boot')
+    exe = final / 'native-build-01' / ('ivalice_dev_boot' if linux else 'ivalice_dev_boot.exe')
     say('built', exe)
     return exe
 
@@ -299,6 +443,9 @@ def main(argv=None):
     ap.add_argument('--jobs', type=int, default=4)
     ap.add_argument('--portable-toolchain', type=Path,
                     help='compile with this llvm-mingw folder (tools/build_game_portable.py) instead of CMake/MSVC')
+    ap.add_argument('--cache', type=Path,
+                    help='keep compiled files in this folder (outside the install) and reuse them next time: '
+                         'a new version then recompiles only the files whose source changed')
     a = ap.parse_args(argv)
     out = a.out.resolve()
     if out == REPO or REPO in out.parents:
@@ -306,9 +453,23 @@ def main(argv=None):
     started = time.time()
     ndsrecomp = a.ndsrecomp.resolve()
     check_ndsrecomp(ndsrecomp)
+    repo, workspace, cache_lock = REPO, None, None
+    if a.cache and not a.no_build:
+        if a.portable_toolchain:
+            raise SystemExit('--cache works with the CMake route only')
+        cache = Path(os.path.abspath(a.cache))
+        if cache in (out, REPO) or out in cache.parents or REPO in cache.parents or cache in out.parents:
+            raise SystemExit('--cache must be a folder of its own, outside --out and the game folder')
+        cache_lock = open_cache(cache)
+        # Same paths every time: the game source and translator are mirrored into the cache, so the
+        # compiler commands do not change between versions and unchanged objects stay valid.
+        sync_tree(REPO, cache / 'repo')
+        sync_tree(ndsrecomp, cache / 'ndsrecomp')
+        repo, ndsrecomp, workspace = cache / 'repo', cache / 'ndsrecomp', cache / 'work'
     translator = find_translator(ndsrecomp, a.translator)
     say('ndsrecomp checkout ok; translator', translator)
     devboot, final = regenerate(a.recipe.resolve(), a.rom.resolve(), ndsrecomp, translator, out, max(1, a.jobs))
+    cpu0_parts = (R.load_manifest(a.recipe.resolve()).get('split') or {}).get('parts', 0)
     say('package ready in %.0f s: %s' % (time.time() - started, final))
     if a.no_build:
         return
@@ -316,11 +477,13 @@ def main(argv=None):
         command = [sys.executable, '-B', str(REPO / 'tools' / 'build_game_portable.py'), '--package', str(final),
                    '--upstream', str(ndsrecomp), '--toolchain', str(a.portable_toolchain.resolve()),
                    '--build', str(out / 'portable-build'), '--jobs', str(max(1, a.jobs))]
-        result = subprocess.run(command, **low_priority())
-        if result.returncode:
-            raise SystemExit('portable compile failed (exit %d)' % result.returncode)
+        code = run_with_heartbeat(command, 'compiling')
+        if code:
+            raise SystemExit('portable compile failed (exit %d)' % code)
     else:
-        compile_package(devboot, final, ndsrecomp)
+        linux = os.name != 'nt'
+        compile_package(devboot, final, ndsrecomp, max(1, a.jobs), cpu0_parts if linux else 0,
+                        split_banks=split_copy_banks(final) if linux else (), repo=repo, workspace=workspace)
     # Widescreen panels: names the game does not keep in memory (the battle laws), read from this cartridge dump
     # into a private file beside the game (tools/make_widescreen_assets.py). Optional: without it the viewer keeps
     # its previous panels, so a failure here never fails the build.

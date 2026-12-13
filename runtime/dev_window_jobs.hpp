@@ -12,8 +12,8 @@
  * (Yes / Cancel) on the lower screen; the page keeps the change column meanwhile.
  * Y (Help) lays the job's description over the list.
  *
- * In the 16:9 window this page is the drawn Unit Info page of dev_window_fitting.hpp
- * beside the game's lower screen (the merchant layout), the change column included.
+ * In the 16:9 window this page is drawn by the Jobs card (dev_jobs_cards.hpp); the drawn Unit Info page of
+ * dev_window_fitting.hpp beside the game's lower screen is the non-widescreen layout only (v0.4.3).
  *
  * Where the values come from (read-only; found on the campaign replay's Moorabella
  * save, Luso the Soldier, twelve highlighted jobs, build 966-49, 2026-12-01):

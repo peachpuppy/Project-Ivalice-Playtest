@@ -72,7 +72,30 @@ def main():
                         help='diagnostic build only: identify first dispatch of each exact bank/version; repeatable')
     parser.add_argument('--cpu0-shards', type=int, default=1, metavar='N',
                         help='compile N stable resident ARM9 body shards (2..32), with exact emission verification; 1 uses the monolith')
+    parser.add_argument('--cpu0-parts', type=int, default=0, metavar='N',
+                        help='compile authored_cpu0_part_00..N-1.c (tools/split_cpu0_body.py, already in the package) '
+                             'instead of the one 172 MB authored_cpu0.c, so the ARM9 body compiles in parallel; 0 = off')
+    parser.add_argument('--split-bank', action='append', default=[], metavar='BANK=N',
+                        help='compile copy bank BANK as BANK_part_00..N-1.c (tools/split_cpu0_body.py, already in '
+                             'the package) instead of BANK.c; repeatable')
+    parser.add_argument('--generated-opt', default='', choices=('', '-O0', '-O1', '-O2', '-O3', '-Os', '-Og'),
+                        help='optimisation level for the generated guest code only (dev_cpu0/dev_cpu1), GCC/Clang '
+                             'Release builds; default: the configuration level')
+    parser.add_argument('--workspace', type=Path,
+                        help='keep the managed CMake workspace (source mirror + objects) here instead of inside the '
+                             'private root, so a later build of a new version reuses every unchanged object')
+    parser.add_argument('--jobs', type=int, default=2, metavar='N',
+                        help='compiler processes at once (cmake --build --parallel N); default 2')
     args = parser.parse_args()
+    if args.cpu0_parts and not 2 <= args.cpu0_parts <= 64:
+        parser.error('--cpu0-parts must be 0 (off) or 2..64')
+    if args.cpu0_parts and args.cpu0_shards > 1:
+        parser.error('--cpu0-parts and --cpu0-shards cannot be combined')
+    if args.jobs < 1:
+        parser.error('--jobs must be at least 1')
+    banks = [entry.partition('=')[0] for entry in args.split_bank]
+    if any(not re.fullmatch(r'copy_cpu[01]_[0-9]+=([2-9]|[1-5][0-9]|6[0-4])', entry) for entry in args.split_bank)             or len(set(banks)) != len(banks):
+        parser.error('--split-bank must be copy_cpuN_M=2..64, each bank once')
     if args.runtime_ipo and args.configuration != 'Release':
         parser.error('--runtime-ipo requires --configuration Release')
     with activity(args.private_root, 'build'):
@@ -100,6 +123,8 @@ def build(args):
         for bank in observed_banks:
             observations[bank] = observe_bank(prepared, manifest, bank)
     workspace = root / ('incremental-native-01' if args.configuration=='Debug' else 'incremental-native-release-01')
+    if getattr(args, 'workspace', None):
+        workspace = Path(os.path.abspath(args.workspace))
     marker = workspace / 'MANAGED_BY_IVALICE'
     if workspace.exists():
         if workspace.resolve() != workspace or not marker.is_file() or marker.read_bytes() != MARKER:
@@ -145,6 +170,21 @@ def build(args):
             migrations[name] = OBSERVATION_MIGRATION
         repo = Path(__file__).resolve().parent.parent
         verify_build_inputs(compiled, mirror, repo, args.source.resolve())
+        part_count = getattr(args, 'cpu0_parts', 0) or 0
+        if part_count:
+            # Same functions as authored_cpu0.c, cut between functions (tools/split_cpu0_body.py);
+            # the parts must already be in the package, checked against the recipe by build_from_rom.py.
+            import split_cpu0_body
+            missing = [name for name in split_cpu0_body.part_names(part_count) if name not in prepared]
+            if missing:
+                raise ValueError('CPU0 parts missing from the package: ' + ', '.join(missing))
+        split_banks = list(getattr(args, 'split_bank', None) or [])
+        for entry in split_banks:
+            import split_cpu0_body
+            bank, count = entry.split('=')
+            missing = [name for name in split_cpu0_body.part_names(int(count), bank) if name not in prepared]
+            if bank + '.c' not in prepared or missing:
+                raise ValueError('copy bank parts missing from the package: ' + (', '.join(missing) or bank + '.c'))
         shard_receipt = None
         if shard_count > 1:
             shard_receipt = stage_shards(package, prepared, mirror, workspace, args.source, shard_count)
@@ -157,6 +197,10 @@ def build(args):
                      '-DIVALICE_BUILD_DEV_BOOT=ON', '-DIVALICE_UPSTREAM_SOURCE_DIR=' + str(args.source.resolve()),
                      '-DIVALICE_DEV_BOOT_PROFILE_DIR=' + str(mirror),
                      '-DIVALICE_DEV_BOOT_CPU0_SHARDS:STRING=' + str(shard_count),
+                     # Always explicit, so a reused CMake cache never keeps an earlier run's choice.
+                     '-DIVALICE_DEV_BOOT_CPU0_PARTS:STRING=' + str(part_count),
+                     '-DIVALICE_DEV_BOOT_SPLIT_BANKS:STRING=' + ';'.join(split_banks),
+                     '-DIVALICE_DEV_BOOT_GENERATED_OPT:STRING=' + (getattr(args, 'generated_opt', '') or ''),
                      '-DIVALICE_DEV_SOFTWARE_3D=' + ('ON' if args.software_3d else 'OFF'),
                      '-DIVALICE_DEV_RUNTIME_IPO=' + ('ON' if runtime_ipo else 'OFF'),
                      '-DIVALICE_DEV_SDL_WINDOW=' + ('ON' if getattr(args, 'sdl_window', False) else 'OFF')]
@@ -173,7 +217,7 @@ def build(args):
             # Optimize without compiling away any inherited assert checks.
             optimized='/O2 /Ob2 /UNDEBUG' if os.name=='nt' else '-O2 -UNDEBUG'
             configure += ['-DCMAKE_C_FLAGS_RELEASE='+optimized,'-DCMAKE_CXX_FLAGS_RELEASE='+optimized]
-        compile_command = [str(cmake), '--build', str(build), '--config', args.configuration, '--target', 'ivalice_dev_boot', '--parallel', '2']
+        compile_command = [str(cmake), '--build', str(build), '--config', args.configuration, '--target', 'ivalice_dev_boot', '--parallel', str(getattr(args, 'jobs', 2) or 2)]
         for name, command in [('configure.log', configure), ('build.log', compile_command)]:
             if shard_receipt is not None:
                 verify_selection(mirror, args.source, shard_receipt)
@@ -231,6 +275,9 @@ def build(args):
         if soft3d_backend is not None:
             record['soft3d_backend'] = soft3d_backend
         if shard_receipt is not None:record['cpu0_shards'] = shard_receipt
+        if part_count:record['cpu0_parts'] = part_count
+        if split_banks:record['split_banks'] = split_banks
+        if getattr(args, 'generated_opt', ''):record['generated_opt'] = args.generated_opt
         (output / 'build.json').write_text(json.dumps(record, indent=2))
         print('Private native profile compiled with standard dependency tracking; %d source/data files verified, %d compatibility edits recorded. NOT RUN.' % (len(source_hashes), len(migrations)))
         return 0

@@ -151,20 +151,12 @@ int main(){
     w32(objective_ptr_addr,group);CHECK(!read(r,charset,Assets{}).ok);
     CHECK(read(r,charset,a).ok);
 
-    // Drawing: the red bar, the law in its colour, the privilege only when there is one.
-    std::vector<uint32_t> px(static_cast<size_t>(panel_w)*panel_h,0);
-    s=read(r,charset,a);render(s,px.data(),panel_w,panel_h,"J / L3: close");
-    auto count=[&](uint32_t c,int y0,int y1){int n=0;for(int y=y0;y<y1;++y)for(int x=0;x<panel_w;++x)n+=px[static_cast<size_t>(y)*panel_w+x]==c;return n;};
-    CHECK(count(c_bar,1,15)>1000 && count(c_bang,1,15)>0 && count(c_bar_text,3,13)>20);
-    CHECK(count(c_law,28,38)>20 && count(c_forbid,18,27)>20 && count(c_grant,52,62)>10 && count(c_grant_label,42,51)>10);
-    CHECK(count(c_hint,66,75)>10);
-    w8(privilege_addr,0);s=read(r,charset,a);px.assign(px.size(),0);render(s,px.data(),panel_w,panel_h,nullptr);
-    CHECK(count(c_grant,41,64)==0 && count(c_grant_label,41,64)==0 && count(c_hint,66,75)==0);
-    // Icons and the extra glyphs have widths; a long objective stops at the panel edge.
-    CHECK(text_width("\x11")==8 && text_width("\x01")==6 && text_width("A")==6);
+    w8(privilege_addr,0);s=read(r,charset,a);CHECK(s.ok && !s.grant[0]); // no privilege: an empty row
+    // Icons and the extra glyphs have widths (the shared painter; the Unit Info page uses it too).
+    {const Painter p{nullptr,0,0};
+     CHECK(p.glyph(0,0,'\x11',0,0,false)==7 && p.glyph(0,0,ch_up,0,0,false)==5 && p.glyph(0,0,'A',0,0,false)==5);}
     build_group(group,enc("Defeat the very long list of enemies across the whole map"));
-    s=read(r,charset,a);px.assign(px.size(),0);render(s,px.data(),panel_w,panel_h,nullptr);
-    CHECK(s.ok && count(c_bar_text,3,13)>20);
+    s=read(r,charset,a);CHECK(s.ok);
     {   // v0.4 Judge card: a tiny font in the asset layout ('A' and the up arrow), the Judge sprite, the card.
         std::vector<uint8_t> img,tab={0xEF,0xBB,0xBF,' ','A',0xE2,0x86,0x91},wid={3,0,4,5,6};
         auto put16=[&](std::vector<uint8_t>& v,unsigned x){v.push_back(static_cast<uint8_t>(x));v.push_back(static_cast<uint8_t>(x>>8));};

@@ -38,22 +38,23 @@ DEFAULT_PARTS = 16
 PART = re.compile(re.escape(BANK) + r'_part_[0-9]{2}\.c')
 
 
-def part_names(count):
+def part_names(count, bank=BANK):
     if type(count) is not int or not 2 <= count <= 64:
         raise ValueError('part count must be an integer from 2 to 64')
-    return ['%s_part_%02d.c' % (BANK, i) for i in range(count)]
+    return ['%s_part_%02d.c' % (bank, i) for i in range(count)]
 
 
-def parse(data):
+def parse(data, bank=BANK):
     """-> (preamble, [prototype lines], [definition chunks]); raises if the layout is unexpected."""
     if not data.startswith(BANNER):
         raise ValueError('not an ordinary generated CPU0 body')
+    proto_head = b'void ' + bank.encode() + b'_'
     cut = data.index(INCLUDE) + len(INCLUDE)
     preamble = data[:cut]
     end = data.index(b'\n\n', cut)
     protos = data[cut:end + 1].split(b'\n')[:-1]
     for line in protos:
-        if not (line.startswith(PROTO_HEAD) and line.endswith(PROTO_TAIL)) or b' ' in line[5:]:
+        if not (line.startswith(proto_head) and line.endswith(PROTO_TAIL)) or b' ' in line[5:]:
             raise ValueError('unexpected prototype line: %r' % line[:80])
     body = data[end + 2:]
     # every definition is "/* 0x... */\nvoid NAME(void) {\n...\n}\n\n"
@@ -71,11 +72,11 @@ def parse(data):
     return preamble, protos, chunks
 
 
-def join(parts):
+def join(parts, bank=BANK):
     """The original monolithic file from its parts (inverse of split)."""
     preamble, protos, defs = None, [], []
     for data in parts:
-        p, pr, ch = parse(data)
+        p, pr, ch = parse(data, bank)
         if preamble is not None and p != preamble:
             raise ValueError('part banners differ')
         preamble = p
@@ -84,10 +85,10 @@ def join(parts):
     return preamble + b''.join(l + b'\n' for l in protos) + b'\n' + b''.join(defs)
 
 
-def split(data, count):
+def split(data, count, bank=BANK):
     """-> list of `count` byte strings; join(result) == data is checked before returning."""
-    names = part_names(count)
-    preamble, protos, chunks = parse(data)
+    names = part_names(count, bank)
+    preamble, protos, chunks = parse(data, bank)
     total = sum(len(c) + len(p) for c, p in zip(chunks, protos))
     bounds, run, k = [0], 0, 1
     for i, (c, p) in enumerate(zip(chunks, protos)):
@@ -104,17 +105,17 @@ def split(data, count):
         if a == b:
             raise ValueError('a part would be empty; use fewer parts')
         parts.append(preamble + b''.join(l + b'\n' for l in protos[a:b]) + b'\n' + b''.join(chunks[a:b]))
-    if join(parts) != data:
+    if join(parts, bank) != data:
         raise ValueError('joined parts differ from the generated body')
     return parts
 
 
-def write_parts(package, count=DEFAULT_PARTS):
-    """Split PACKAGE/authored_cpu0.c into PACKAGE/authored_cpu0_part_NN.c; -> {name: sha256}."""
+def write_parts(package, count=DEFAULT_PARTS, bank=BANK):
+    """Split PACKAGE/<bank>.c into PACKAGE/<bank>_part_NN.c; -> {name: sha256}."""
     package = Path(package)
-    data = (package / BODY).read_bytes()
+    data = (package / (bank + '.c')).read_bytes()
     hashes = {}
-    for name, part in zip(part_names(count), split(data, count)):
+    for name, part in zip(part_names(count, bank), split(data, count, bank)):
         target = package / name
         if target.is_symlink() or target.exists() and not target.is_file():
             raise ValueError('part destination must be a regular file: ' + name)
@@ -123,6 +124,36 @@ def write_parts(package, count=DEFAULT_PARTS):
         tmp.replace(target)  # new directory entry: never writes through a hard link
         hashes[name] = hashlib.sha256(part).hexdigest()
     return hashes
+
+
+# Other generated code banks with the same layout (banner, own prototypes, plain void functions that only
+# call each other through dispatch tables): the overlay copies copy_cpu0_N.c / copy_cpu1_N.c. A few of them
+# are 20-52 MB and became the last files still compiling once the body was split.
+COPY_BANK = re.compile(r'copy_cpu[01]_[0-9]+')
+BANK_PART_BYTES = 6 * 1000 * 1000
+
+
+def plan_bank_parts(package, part_bytes=BANK_PART_BYTES):
+    """-> {bank: part count} for every copy bank bigger than 1.5 x part_bytes (largest first)."""
+    plan = {}
+    for path in sorted(Path(package).glob('copy_cpu*.c'), key=lambda p: (-p.stat().st_size, p.name)):
+        bank, size = path.stem, path.stat().st_size
+        if COPY_BANK.fullmatch(bank) and size > part_bytes * 3 // 2:
+            plan[bank] = min(64, -(-size // part_bytes))
+    return plan
+
+
+def write_bank_parts(package, plan):
+    """Split each planned bank (layout checked, parts joined back and compared); -> {bank: {name: sha256}}.
+    A bank whose layout is not the plain one (e.g. prototypes in another order than the definitions) is
+    left whole and missing from the result; it then compiles as one file, as before."""
+    done = {}
+    for bank, count in plan.items():
+        try:
+            done[bank] = write_parts(package, count, bank)
+        except ValueError:
+            continue
+    return done
 
 
 def main(argv=None):

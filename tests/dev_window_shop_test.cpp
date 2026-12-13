@@ -56,8 +56,6 @@ static void build_ram(){
     // The learnable-job list (sysdata member 36): row r -> job r here, except row 42 -> Juggler (49) as in the game.
     for(int r=0;r<learnable_jobs_count;++r)w8(learnable_jobs_addr+4u*static_cast<uint32_t>(r),static_cast<uint8_t>(r==42?49:r));
 }
-template<size_t N> static void copy(char (&d)[N],const char* s){std::snprintf(d,N,"%s",s);}
-static void copy(char* d,const char* s){std::snprintf(d,name_cap,"%s",s);}
 static std::vector<uint32_t> screen(uint32_t c){return std::vector<uint32_t>(256*192,c);}
 static void put(std::vector<uint32_t>& s,int x,int y,uint32_t c){s[static_cast<size_t>(y)*256+x]=c;}
 
@@ -163,11 +161,9 @@ int main(){
             for(int i=0;i<3;++i){none.update(upper.data(),card.data(),nullptr);none.update(jobs_top.data(),unit_items.data(),nullptr);}
             CHECK(!none.unit_list && !none.jobs_page);
         }
-        {   // Items tab: not equipment, so the panel shows the name and icon only (the game's ITEM page).
+        {   // Items tab: not equipment (the game's ITEM page shows the name and icon only).
             const Item plain=plain_item(412);
             CHECK(plain.ok && plain.plain && plain.id==412);
-            const Content pc=build(plain,true,0);
-            CHECK(pc.n==2 && pc.row[0].kind==Kind::bar && pc.row[1].kind==Kind::title && pc.row[1].icon==412);
         }
 
         // ---- RAM parsing through the tracker ----
@@ -260,64 +256,22 @@ int main(){
         CHECK(!merchant_visit(Ram{ram.data()},0).list);
         w32(list_ptr_addr,0);
     }
-    // ---- content: only changed stats, with direction and amount ----
+    // ---- item data: only changed stats, with direction and amount ----
     {
-        Item it=read_item(Ram{ram.data()},14);copy(it.name,"Dagger");
-        Content c=build(it);
-        int stats=0;bool evasion_row=false,none=false;
-        for(int i=0;i<c.n;++i){const Row& r=c.row[static_cast<size_t>(i)];
-            if(r.kind==Kind::stat){++stats;if(!std::strcmp(r.text,"Evasion"))evasion_row=!std::strcmp(r.value,"+2");}
-            if(r.kind==Kind::note && !std::strcmp(r.text,"Teaches none"))none=true;
-            CHECK(r.kind!=Kind::element);}
-        CHECK(stats==2 && evasion_row && none);
-        // The same ability for three jobs: one ability line, three job lines.
-        Item shield;shield.ok=true;copy(shield.name,"Shield");shield.ability_count=3;
-        for(int k=0;k<3;++k){shield.ability[static_cast<size_t>(k)]=7;copy(shield.ability_name[static_cast<size_t>(k)].data(),"Guard");}
-        copy(shield.job_name[0].data(),"Soldier");copy(shield.job_name[1].data(),"Warrior");copy(shield.job_name[2].data(),"Paladin");
-        Content sc=build(shield);int abl=0,jobl=0;
-        for(int i=0;i<sc.n;++i){abl+=sc.row[static_cast<size_t>(i)].kind==Kind::ability;jobl+=sc.row[static_cast<size_t>(i)].kind==Kind::job;}
-        CHECK(abl==1 && jobl==3);
+        Item it=read_item(Ram{ram.data()},14);
+        int stats=0;for(int k=0;k<stat_count;++k)stats+=it.stat[static_cast<size_t>(k)]!=0;
+        CHECK(it.ok && stats==2 && it.stat[evasion]==2 && it.ability_count==0 && it.element==0);
         Item helm=read_item(Ram{ram.data()},200);
-        Content h=build(helm);int n=0;for(int i=0;i<h.n;++i)if(h.row[static_cast<size_t>(i)].kind==Kind::stat)++n;
+        int n=0;for(int k=0;k<stat_count;++k)n+=helm.stat[static_cast<size_t>(k)]!=0;
         CHECK(n==6);
-        // Largest possible item: 8 stats, an element and 3 abilities with jobs fits at 1280x720,
-        // and still draws inside a short panel by tightening.
-        Item big;big.ok=true;copy(big.name,"Ama-no-murakumo");big.element=7;
-        for(int s=0;s<stat_count;++s)big.stat[static_cast<size_t>(s)]=10+s;
-        big.ability_count=3;
-        for(int k=0;k<3;++k){big.ability[static_cast<size_t>(k)]=k+1;copy(big.ability_name[static_cast<size_t>(k)].data(),"Hoarfrost Blade");copy(big.job_name[static_cast<size_t>(k)].data(),"Moogle Knight");}
-        Content b=build(big);
-        CHECK(fit_level(b,layout(1280,720).ph-20)<=1 && fit_level(b,layout(1920,1080).ph-20)<=1); // everything, jobs included
-        CHECK(fit_level(b,180)==2 && content_h(b,2)<=180);
-        // ---- drawing: frame, title, gold amounts ----
-        const Layout L=layout(1280,720);
-        std::vector<uint32_t> out(static_cast<size_t>(L.pw)*L.ph,0x123456);
-        render(c,out.data(),L.pw,L.ph,Mode::buy);
-        auto sell_panel=out;
-        render(c,sell_panel.data(),L.pw,L.ph,Mode::sell);
-        CHECK(sell_panel!=out);
-        CHECK(std::equal(out.begin(),out.begin()+(L.ph-20)*L.pw,sell_panel.begin()));
-        CHECK(out[1]==c_outer && out[0]==0 && out[static_cast<size_t>(L.pw)+2]==c_rim);
-        CHECK(out[static_cast<size_t>(L.ph/2)*L.pw+L.pw/2]==c_fill || true);
-        int gold=0,bright=0,stray=0;
-        for(uint32_t v:out){if(v==c_gold)++gold;if(v==c_bright)++bright;if(v==0x123456)++stray;}
-        CHECK(gold>10 && bright>20 && stray==0);
         // Every glyph used has rows of equal width.
         for(const Glyph& g:glyphs){const int w=glyph_w(&g);
             for(int j=0;j<glyph_rows && g.row[j];++j)CHECK(static_cast<int>(std::strlen(g.row[j]))==w);}
         CHECK(text_w("Attack")>20 && glyph('%')==glyph('?'));
-        // v0.4: ability-type tags and job chips (owner: keep the original screens' icons).
+        // v0.4: ability types (owner: keep the original screens' icons).
         CHECK(ability_kind(371)==a_ability && ability_kind(821)==a_ability && ability_kind(822)==r_ability &&
               ability_kind(829)==r_ability && ability_kind(850)==r_ability && ability_kind(851)==p_ability &&
               ability_kind(867)==p_ability);
-        Item tagged;tagged.ok=true;copy(tagged.name,"Khukuri");tagged.ability_count=2;
-        tagged.ability[0]=371;copy(tagged.ability_name[0].data(),"Molotov Cocktail");copy(tagged.job_name[0].data(),"Juggler");
-        tagged.ability[1]=829;copy(tagged.ability_name[1].data(),"Counter");copy(tagged.job_name[1].data(),"Soldier");
-        std::vector<uint32_t> tp(static_cast<size_t>(L.pw)*L.ph,0);
-        render(build(tagged),tp.data(),L.pw,L.ph,Mode::buy);
-        int green=0,red=0,chips=0;
-        for(uint32_t v:tp){green+=v==ability_tag[a_ability].fill;red+=v==ability_tag[r_ability].fill;chips+=v==0x2c41c7u;}
-        CHECK(green>10 && red>10 && chips>40);
     }
     // ---- v0.4: the game's item icons (an authored sheet and palettes here) ----
     {
@@ -362,25 +316,6 @@ int main(){
         CHECK(menu.learn_menu(upper.data(),icons,equipment,5)==0);                           // already known
         upper[static_cast<size_t>((menu_icon_y+menu_row_h+8)*screen_w+menu_icon_x+8)]=0xffffffu; // shape broken
         CHECK(nearest_palette(upper.data(),icons,5,menu_icon_x,menu_icon_y+menu_row_h)==-1);
-        // The panel's title row carries the icon only when asked and when icons are loaded.
-        Item it;it.ok=true;it.id=5;copy(it.name,"Khukuri");
-        const Layout L=layout(1280,720);
-        std::vector<uint32_t> a(static_cast<size_t>(L.pw)*L.ph,0),b=a;
-        render(build(it,true,2),a.data(),L.pw,L.ph,Mode::buy,&icons);
-        render(build(it),b.data(),L.pw,L.ph,Mode::buy,&icons);
-        int pal2=0,blue=0,without=0;
-        for(uint32_t v:a){pal2+=v==icons.rgb[32+1];blue+=v==icons.rgb[2];}
-        for(uint32_t v:b)without+=v==icons.rgb[32+1] || v==icons.rgb[2];
-        CHECK(pal2==84 && blue==16 && without==0); // 10x10 - 4x4 in palette 2, and its middle
-        CHECK(content_h(build(it,true,2),0)==content_h(build(it),0)+5);
-        // v0.4: the Item List panel: no A/B bar, the Unit Info colours, the item icon unchanged.
-        std::vector<uint32_t> u(a.size(),0);
-        render(build(it,true,2),u.data(),L.pw,L.ph,Mode::unknown,&icons,true);
-        int button=0,unit_rim=0,shop_rim=0,pal2u=0;
-        for(uint32_t v:u){button+=v==c_button;unit_rim+=v==0x61fbfbu;shop_rim+=v==c_rim;pal2u+=v==icons.rgb[32+1];}
-        CHECK(button==0 && unit_rim>0 && shop_rim==0 && pal2u==84);
-        int button_shop=0;for(uint32_t v:a)button_shop+=v==c_button;
-        CHECK(button_shop>0);
     }
     std::puts("dev_window_shop_test: ok");
     return 0;

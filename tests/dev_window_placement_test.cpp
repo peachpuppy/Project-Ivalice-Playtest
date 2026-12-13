@@ -20,8 +20,7 @@ static void check_first_size(){
     CHECK(w+24<=1920*85/100 && h+92<=1128*85/100);
     // 1920x1080 at 100% (work area 1920x1040).
     largest_client(1920,1040,16,59,wide_shape(),85,w,h);CHECK(w==1456 && h==819 && w*9==h*16);
-    // The single-screen 16:10 view and the stacked window keep their shapes.
-    largest_client(1920,1040,16,59,single_shape(),85,w,h);CHECK(w==1312 && h==820);
+    // The stacked window keeps its shape.
     largest_client(1920,1040,16,59,stacked_shape(stacked_band(96)),85,w,h);
     CHECK(w==520 && h==824 && (h-44)*256/384==w);
     // Small screens: smaller, never below the minimum.

@@ -67,6 +67,44 @@ class Split(unittest.TestCase):
                 S.main(['--package', str(pkg), '--parts', '3', '--check'])
 
 
+def copy_bank(bank, sizes):
+    return body(sizes).replace(b'authored_cpu0_dev_', bank.encode() + b'_mapped_')
+
+
+class CopyBanks(unittest.TestCase):
+    def test_copy_bank_round_trip(self):
+        data = copy_bank('copy_cpu0_244', [3, 1, 4, 1, 5, 9, 2, 6] * 4)
+        parts = S.split(data, 3, 'copy_cpu0_244')
+        self.assertEqual(S.join(parts, 'copy_cpu0_244'), data)
+        with self.assertRaises(ValueError):
+            S.split(data, 3)  # its prototypes are not the body's
+
+    def test_plan_only_large_copy_banks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pkg = Path(folder)
+            (pkg / 'copy_cpu0_244.c').write_bytes(copy_bank('copy_cpu0_244', [40] * 60))
+            (pkg / 'copy_cpu1_7.c').write_bytes(copy_bank('copy_cpu1_7', [20] * 60))
+            (pkg / 'copy_cpu0_3.c').write_bytes(copy_bank('copy_cpu0_3', [1] * 4))
+            (pkg / 'copy_cpu0_244_dispatch.c').write_bytes(b'x' * 100000)
+            (pkg / S.BODY).write_bytes(body([40] * 60))
+            size = (pkg / 'copy_cpu0_244.c').stat().st_size
+            plan = S.plan_bank_parts(pkg, -(-size // 4))
+            self.assertEqual(list(plan), ['copy_cpu0_244', 'copy_cpu1_7'])  # largest first; small/dispatch/body left
+            self.assertEqual(plan['copy_cpu0_244'], 4)
+            hashes = S.write_bank_parts(pkg, plan)
+            self.assertEqual(sorted(hashes['copy_cpu0_244']), S.part_names(4, 'copy_cpu0_244'))
+            parts = [(pkg / n).read_bytes() for n in S.part_names(4, 'copy_cpu0_244')]
+            self.assertEqual(S.join(parts, 'copy_cpu0_244'), (pkg / 'copy_cpu0_244.c').read_bytes())
+            # a bank whose prototypes are not in definition order is left whole
+            odd = copy_bank('copy_cpu0_9', [40] * 60).replace(b'void copy_cpu0_9_mapped_2000000_arm(void);\n', b'')
+            odd = odd.replace(b'void copy_cpu0_9_mapped_2000008_arm(void);\n',
+                              b'void copy_cpu0_9_mapped_2000008_arm(void);\nvoid copy_cpu0_9_mapped_2000000_arm(void);\n')
+            (pkg / 'copy_cpu0_9.c').write_bytes(odd)
+            done = S.write_bank_parts(pkg, {'copy_cpu0_9': 3, 'copy_cpu1_7': 2})
+            self.assertEqual(list(done), ['copy_cpu1_7'])
+            self.assertFalse((pkg / 'copy_cpu0_9_part_00.c').exists())
+
+
 class Plan(unittest.TestCase):
     def plan(self):
         job = lambda src, out: {'src': src, 'out': out, 'argv': ['{toolchain}/bin/clang.exe', '-O2', '-o', out, '-c', src]}

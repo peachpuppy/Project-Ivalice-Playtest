@@ -191,15 +191,13 @@ int main(int argc,char** argv){
             {"compose-stacked",nullptr,false,false,false,600,812},
             {"compose-stacked-fine",nullptr,false,false,true,1200,1300},
             {"compose-stacked-small",nullptr,false,false,false,200,300},
-            {"compose-overlay",  "single",false,false,false,1616,909},
-            {"compose-overlay-fine","single",false,false,true,1920,1200},
-            {"compose-side",     "single-side",true,false,false,1600,900},
-            {"compose-panel",    "single-panel",true,false,false,1280,800},
-            {"compose-hud",      "single-hud",false,false,false,1616,909},
+            {"compose-hud",      "single-hud",false,true,false,1616,909},
+            {"compose-hud-fine", "single-hud",false,true,true,1920,1200},
+            {"compose-hud-16x10","single-hud",false,true,false,1280,800},
             {"compose-classic",  "single-hud",true,true,false,1920,1200},
         };
         for(const Case& c:cases){
-            window.layout=c.layout?viewer_layout::parse(c.layout):viewer_layout::Options{};
+            window.layout=c.layout?viewer_layout::parse(c.layout,c.wide):viewer_layout::Options{};
             window.layout.info=c.info;window.wide_mode=c.wide;
             if(c.fine){window.fine_pixels=fine;window.fine_w=512;window.fine_h=384;}else window.fine_w=0;
             const RECT area{0,0,c.w,c.h};

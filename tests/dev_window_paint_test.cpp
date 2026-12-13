@@ -70,9 +70,11 @@ static void check_stylus(){
     CHECK(!dev_window_touch(&window).down);
     CHECK(DestroyWindow(handle));CHECK(UnregisterClassW(type.lpszClassName,instance));
 }
-// Single-screen presentation (IVALICE_DEV_LAYOUT=single): lower screen fills
-// the height, upper screen is a toggleable pop-up; touches map to the lower
-// screen and never through the pop-up; host-only R3 never reaches the game.
+// The widescreen layout (IVALICE_DEV_LAYOUT=single-hud with IVALICE_DEV_WIDE), the only single-screen
+// layout since v0.4.3 (decision 3), on a 4:3 frame: the lower screen fills the height of the 16:9 box;
+// I / R3 shows the classic view (both DS screens side by side); touches map to the lower screen;
+// host-only R3 never reaches the game.
+static void widescreen(DevWindow& window){window.layout=viewer_layout::parse("single-hud",true);window.wide_mode=true;}
 static void check_single(){
     HDC target=CreateCompatibleDC(nullptr);CHECK(target);
     BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
@@ -80,8 +82,8 @@ static void check_single(){
     info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
     void* data=nullptr;HBITMAP bitmap=CreateDIBSection(target,&info,DIB_RGB_COLORS,&data,nullptr,0);CHECK(bitmap && data);
     HGDIOBJ original=SelectObject(target,bitmap);CHECK(original && original!=HGDI_ERROR);
-    DevWindow window;window.layout=viewer_layout::parse("single");
-    CHECK(single_screen(&window) && !window.layout.info);
+    DevWindow window;widescreen(window);
+    CHECK(single_screen(&window) && hud_mode(&window) && !window.layout.info);
     // Warm up Windows' font cache (normal and semibold Segoe UI) before counting objects.
     window.hint_until=std::chrono::steady_clock::now()+std::chrono::hours(1);
     RECT warmup{0,0,1280,800};CHECK(compose_frame(&window,target,warmup));release_backing(&window);
@@ -90,35 +92,32 @@ static void check_single(){
     std::fill(window.pixels.begin(),window.pixels.begin()+256*192,0x0000ff00);  // upper green
     std::fill(window.pixels.begin()+256*192,window.pixels.end(),0x00ff0000);    // lower red
     RECT area{0,0,1280,800};
+    // The 16:9 box: 1280x720 at y 40 in this 1280x800 window; the play view 960x720 in its middle.
     CHECK(compose_frame(&window,target,area));
     CHECK(GetPixel(target,640,400)==RGB(255,0,0));   // main = lower screen
     CHECK(GetPixel(target,1100,100)==RGB(255,0,0));  // no pop-up while hidden
-    CHECK(GetPixel(target,107,0)==RGB(255,0,0) && GetPixel(target,1172,799)==RGB(255,0,0));
+    CHECK(GetPixel(target,160,40)==RGB(255,0,0) && GetPixel(target,1119,759)==RGB(255,0,0));
     CHECK(GetPixel(target,1200,400)==RGB(0,0,0));    // right bar
-    window.layout.info=true;CHECK(compose_frame(&window,target,area));
-    CHECK(GetPixel(target,1100,100)==RGB(0,255,0));  // pop-up = upper screen
-    CHECK(GetPixel(target,640,400)==RGB(255,0,0));
-    for(auto arrange:{viewer_layout::Arrange::side,viewer_layout::Arrange::panel}){
-        window.layout.arrange=arrange;CHECK(compose_frame(&window,target,area));
-        const auto plan=single_plan(&window,area);
-        CHECK(GetPixel(target,plan.main.x+plan.main.w/2,plan.main.y+plan.main.h/2)==RGB(255,0,0));
-        CHECK(GetPixel(target,plan.info.x+plan.info.w/2,plan.info.y+plan.info.h/2)==RGB(0,255,0));
-    }
+    CHECK(GetPixel(target,640,20)==RGB(0,0,0));      // bar above the 16:9 box
+    // I / R3: the classic view, the two DS screens side by side (1280x480 at y 120 of the box).
+    window.layout.info=true;CHECK(classic_view(&window) && compose_frame(&window,target,area));
+    CHECK(GetPixel(target,320,400)==RGB(0,255,0));   // upper screen at the left
+    CHECK(GetPixel(target,960,400)==RGB(255,0,0));   // lower screen at the right
+    CHECK(GetPixel(target,640,100)==RGB(0,0,0));
     // Startup hint: drawn over the top of the play view while active, gone after.
-    window.layout.arrange=viewer_layout::Arrange::overlay;window.layout.info=false;
+    window.layout.info=false;
     window.hint_until=std::chrono::steady_clock::now()+std::chrono::hours(1);
     CHECK(compose_frame(&window,target,area));
-    CHECK(GetPixel(target,640,84)==RGB(20,24,36));   // hint box background
+    CHECK(GetPixel(target,640,116)==RGB(20,24,36));  // hint box background (box y 72 + 4)
     CHECK(GetPixel(target,640,400)==RGB(255,0,0));   // rest of the play view untouched
     window.hint_until={};CHECK(compose_frame(&window,target,area));
-    CHECK(GetPixel(target,640,84)==RGB(255,0,0));
+    CHECK(GetPixel(target,640,116)==RGB(255,0,0));
     window.hint_until=std::chrono::steady_clock::now()+std::chrono::hours(1);
     for(int n=0;n<100;++n){area.right=640+n*7;area.bottom=400+n*5;CHECK(compose_frame(&window,target,area));}
     window.hint_until={};
-    // Battle HUD (single-hud, pass 2): battlefield fills the height; the turn
+    // Battle HUD (single-hud, pass 2) on a 4:3 frame: battlefield fills the height; the turn
     // queue (keyed game minis) stands on the lip under the height readout with
-    // the gold marker; helm plate upper right; law panel open at battle start.
-    window.layout=viewer_layout::parse("single-hud");CHECK(hud_mode(&window));
+    // the gold marker; helm plate upper right; law panel place open at battle start.
     area={0,0,1280,800};
     std::fill(window.pixels.begin(),window.pixels.begin()+256*192,0x00ebd38a);   // cream
     for(int x:{60,200})window.pixels[4*256+x]=0x00b23028;window.pixels[40*256+20]=0x00928241;
@@ -147,22 +146,23 @@ static void check_single(){
       bool gold=false;for(int x=hp.lip.x;x<hp.lip.x+hp.lip.w;++x)gold|=at(x,hp.lip.y+viewer_hud::ds_to_px(hp,1)+1)==RGB(0xf7,0xdf,0x65);
       CHECK(gold);                                                                      // marker inside the lip
       CHECK(at(hp.helm.x+viewer_hud::ds_to_px(hp,1)+1,hp.helm.y+viewer_hud::ds_to_px(hp,6))==RGB(0x14,0x4d,0x7d)); // helm plate
-      CHECK(at(hp.law.x+hp.law.w/2,hp.law.y+hp.law.h/2)==RGB(0xeb,0xd3,0x8a)); // law panel (header)
       // Widescreen (owner, 2026-12-06: never an older draft): the law is not readable here
       // (law.ok false), so no panel at all; the battlefield shows where the old crop was.
-      CHECK(!window.law.ok);window.wide_mode=true;CHECK(compose_frame(&window,target,area));
+      CHECK(!window.law.ok);
       CHECK(at(hp.law.x+hp.law.w/2,hp.law.y+hp.law.h/2)==RGB(255,0,0));
-      CHECK(at(hp.law.x+4,hp.law.y+4)==RGB(255,0,0));
-      window.wide_mode=false;CHECK(compose_frame(&window,target,area)); }
+      CHECK(at(hp.law.x+4,hp.law.y+4)==RGB(255,0,0)); }
     std::fill(window.pixels.begin(),window.pixels.begin()+256*192,0x00002830);   // blue info page
     window.pixels[4*256+60]=0x000082a2;window.pixels[4*256+200]=0x0000598a;
     for(int i=0;i<10;++i)window.hud.update(window.pixels.data());CHECK(window.hud.page==viewer_hud::Page::info);
     CHECK(compose_frame(&window,target,area));
     { const auto hp=hud_plan(&window,inner);
-      CHECK(at(hp.side.x+hp.side.w/2,hp.side.y+hp.side.h/2)==RGB(0,0x28,0x30));
-      CHECK(at(hp.base.main.x+hp.base.main.w/2,360)==RGB(255,0,0)); }
+      // v0.4.3 (decision 3): a page on a 4:3 frame shows the game's own screen, no old side column or gold frame.
+      CHECK(at(hp.base.main.x+hp.base.main.w/2,360)==RGB(255,0,0));
+      bool old_frame=false;
+      for(int y=0;y<bx.h;y+=2)for(int x=0;x<bx.w;x+=2)old_frame|=at(x,y)==RGB(200,170,90) || at(x,y)==RGB(0,0x28,0x30);
+      CHECK(!old_frame); }
     std::fill(window.pixels.begin(),window.pixels.begin()+256*192,0x0000ff00);
-    window.layout=viewer_layout::parse("single");window.hud={};
+    window.hud={};
     release_backing(&window);
     CHECK(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)==before);
     SelectObject(target,original);DeleteObject(bitmap);DeleteDC(target);
@@ -171,28 +171,24 @@ static void check_single(){
     HINSTANCE instance=GetModuleHandleW(nullptr);
     WNDCLASSW type{};type.hInstance=instance;type.lpfnWndProc=window_proc;
     type.lpszClassName=L"IvaliceAuthoredSingle";CHECK(RegisterClassW(&type));
-    DevWindow touch;touch.layout=viewer_layout::parse("single");
+    DevWindow touch;widescreen(touch);
     HWND handle=CreateWindowExW(0,type.lpszClassName,L"",WS_POPUP,0,0,1280,800,nullptr,nullptr,instance,&touch);
     CHECK(handle);touch.frames=10;
-    SendMessageW(handle,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(106,400));   // left bar
+    SendMessageW(handle,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(159,400));   // left bar
     CHECK(!dev_window_touch(&touch).down);
-    SendMessageW(handle,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(107,0));
+    SendMessageW(handle,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(160,40));
     auto pen=dev_window_touch(&touch);CHECK(pen.down && pen.x==0 && pen.y==0);
-    SendMessageW(handle,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(1172,799));
+    SendMessageW(handle,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(1119,759));
     pen=dev_window_touch(&touch);CHECK(pen.down && pen.x==255 && pen.y==191);
-    SendMessageW(handle,WM_LBUTTONUP,0,MAKELPARAM(1172,799));touch.frames=20;
-    // 'I' toggles the pop-up; a press under it is not a touch.
+    SendMessageW(handle,WM_LBUTTONUP,0,MAKELPARAM(1119,759));touch.frames=20;
+    // 'I' toggles the classic view; only its right-hand (lower) screen is the stylus.
     SendMessageW(handle,WM_KEYDOWN,'I',0);CHECK(touch.layout.info);
     SendMessageW(handle,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(1000,100));
     CHECK(!dev_window_touch(&touch).down);
-    SendMessageW(handle,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(640,400));
+    SendMessageW(handle,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(960,400));
     pen=dev_window_touch(&touch);CHECK(pen.down && pen.x==128 && pen.y==96);
-    SendMessageW(handle,WM_LBUTTONUP,0,MAKELPARAM(640,400));
+    SendMessageW(handle,WM_LBUTTONUP,0,MAKELPARAM(960,400));
     SendMessageW(handle,WM_KEYDOWN,'I',0);CHECK(!touch.layout.info);
-    // F2 cycles arrangements; side/panel always show the info screen.
-    SendMessageW(handle,WM_KEYDOWN,VK_F2,0);CHECK(touch.layout.arrange==viewer_layout::Arrange::side && touch.layout.info);
-    SendMessageW(handle,WM_KEYDOWN,VK_F2,0);CHECK(touch.layout.arrange==viewer_layout::Arrange::panel);
-    SendMessageW(handle,WM_KEYDOWN,VK_F2,0);CHECK(touch.layout.arrange==viewer_layout::Arrange::overlay);
     // Esc: a short press never closes; releasing cancels (hold timing: controls test).
     SendMessageW(handle,WM_KEYDOWN,VK_ESCAPE,0);CHECK(touch.quit_hold.held && !touch.closing);
     check_quit_hold(&touch);CHECK(!touch.closing);
@@ -214,7 +210,7 @@ static void check_menu_and_controls(){
     HINSTANCE instance=GetModuleHandleW(nullptr);
     WNDCLASSW type{};type.hInstance=instance;type.lpfnWndProc=window_proc;
     type.lpszClassName=L"IvaliceAuthoredMenu";CHECK(RegisterClassW(&type));
-    DevWindow window;window.layout=viewer_layout::parse("single");
+    DevWindow window;widescreen(window);
     window.menu=build_menu();CHECK(window.menu);
     RECT frame{0,0,960,540};AdjustWindowRect(&frame,WS_OVERLAPPEDWINDOW,TRUE);
     HWND handle=CreateWindowExW(0,type.lpszClassName,L"",WS_OVERLAPPEDWINDOW,0,0,frame.right-frame.left,frame.bottom-frame.top,
@@ -229,7 +225,7 @@ static void check_menu_and_controls(){
     // Greyed / ticked items follow the layout.
     update_menu(&window);
     CHECK(!(GetMenuState(window.menu,MENU_INFO,MF_BYCOMMAND)&MF_GRAYED));
-    CHECK(GetMenuState(window.menu,MENU_LAW,MF_BYCOMMAND)&MF_GRAYED); // no objective panel in plain single mode
+    CHECK(!(GetMenuState(window.menu,MENU_LAW,MF_BYCOMMAND)&MF_GRAYED)); // the objective panel (J) in widescreen
     SendMessageW(handle,WM_COMMAND,MENU_INFO,0);CHECK(window.layout.info);
     update_menu(&window);CHECK(GetMenuState(window.menu,MENU_INFO,MF_BYCOMMAND)&MF_CHECKED);
     SendMessageW(handle,WM_COMMAND,MENU_INFO,0);CHECK(!window.layout.info);
@@ -308,7 +304,7 @@ static void check_dpi_and_place(){
     HINSTANCE instance=GetModuleHandleW(nullptr);
     WNDCLASSW type{};type.hInstance=instance;type.lpfnWndProc=window_proc;
     type.lpszClassName=L"IvaliceAuthoredDpi";CHECK(RegisterClassW(&type));
-    DevWindow window;window.layout=viewer_layout::parse("single");
+    DevWindow window;widescreen(window);
     window.menu=build_menu();CHECK(window.menu);
     RECT frame{0,0,320,180};AdjustWindowRect(&frame,WS_OVERLAPPEDWINDOW,TRUE);
     HWND handle=CreateWindowExW(0,type.lpszClassName,L"",WS_OVERLAPPEDWINDOW,0,0,frame.right-frame.left,frame.bottom-frame.top,
@@ -352,7 +348,7 @@ static void check_dpi_and_place(){
                                       window.normal_outer.left==40 && window.normal_outer.top==60);
     save_placement(&window);
     std::string text;CHECK(viewer_controls::read_file(place,text));
-    viewer_place::Saved saved=viewer_place::read(text,"single");
+    viewer_place::Saved saved=viewer_place::read(text,"widescreen");
     CHECK(saved.ok && saved.x==40 && saved.y==60 && saved.w==320 && saved.h==180 && saved.dpi==96 && !saved.maximized);
     Placement chosen=choose_placement(&window);
     if(std::strcmp(chosen.source,"saved")==0){ // the primary monitor's work area starts near 0,0 (usual)
@@ -361,16 +357,16 @@ static void check_dpi_and_place(){
     }else std::fprintf(stderr,"paint test: saved place not used here (%s)\n",chosen.source);
     // A place on a monitor that is gone is ignored: the default size, on a monitor.
     std::filesystem::remove(place,ignore);
-    {std::ofstream out(std::filesystem::path(place),std::ios::binary);out<<"[single]\nx = -100000\ny = 50\nwidth = 320\nheight = 180\n";}
+    {std::ofstream out(std::filesystem::path(place),std::ios::binary);out<<"[widescreen]\nx = -100000\ny = 50\nwidth = 320\nheight = 180\n";}
     chosen=choose_placement(&window);
-    CHECK(std::strcmp(chosen.source,"default-saved-offscreen")==0 && chosen.w%16==0 && chosen.h*16==chosen.w*10);
+    CHECK(std::strcmp(chosen.source,"default-saved-offscreen")==0 && chosen.w%16==0 && chosen.w*9==chosen.h*16);
     std::vector<MonitorArea> monitors;EnumDisplayMonitors(nullptr,nullptr,add_monitor,reinterpret_cast<LPARAM>(&monitors));
     std::vector<viewer_place::Box> works;for(const MonitorArea& m:monitors)works.push_back(m.work);
     CHECK(!monitors.empty() && viewer_place::pick_work(chosen.outer,works)>=0);
-    std::fprintf(stderr,"paint test: default single client=%dx%d dpi=%d at=%d,%d\n",chosen.w,chosen.h,chosen.dpi,chosen.outer.x,chosen.outer.y);
+    std::fprintf(stderr,"paint test: default widescreen client=%dx%d dpi=%d at=%d,%d\n",chosen.w,chosen.h,chosen.dpi,chosen.outer.x,chosen.outer.y);
     // Other presentations keep their own sections.
     window.layout=viewer_layout::Options{};CHECK(std::strcmp(place_section(&window),"standard")==0);
-    window.layout=viewer_layout::parse("single-hud");window.wide_mode=true;CHECK(std::strcmp(place_section(&window),"widescreen")==0);
+    widescreen(window);CHECK(std::strcmp(place_section(&window),"widescreen")==0);
     chosen=choose_placement(&window);CHECK(chosen.w*9==chosen.h*16); // exact 16:9 by default
     // Battle in 16:9: the edge cards move outward, except in the R3 / I classic view, which shows
     // the true DS lower screen (owner, 2026-12-06).
@@ -379,7 +375,6 @@ static void check_dpi_and_place(){
     window.layout.info=true;CHECK(classic_view(&window) && !dev_window_wide_hud(&window));
     window.layout.info=false;CHECK(dev_window_wide_hud(&window));
     window.hud.battle_open=false;window.wide_w=256;
-    window.layout=viewer_layout::parse("single");window.wide_mode=false;
     window.place_path.clear();
     CHECK(DestroyWindow(handle));CHECK(UnregisterClassW(type.lpszClassName,instance));
     std::filesystem::remove_all(folder,ignore);

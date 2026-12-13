@@ -1,8 +1,8 @@
 #pragma once
 /* Original, portable screen layout for the development viewers.
- * Pure functions only: a client size and the chosen arrangement in, the
- * rectangles where the two DS screens are drawn out, plus the reverse mapping
- * from a pointer position to the lower (touch) screen.
+ * Pure functions only: a client size in, the rectangles where the two DS
+ * screens are drawn out, plus the reverse mapping from a pointer position to
+ * the lower (touch) screen.
  *
  * This is presentation only. It never reads or writes guest state, so the
  * game's instructions, RAM, saves and screens are the same in every layout.
@@ -10,18 +10,19 @@
  * In Final Fantasy Tactics A2 the DS LOWER screen is the play view (battle
  * map, towns, world map, dialogue, shops) and the UPPER screen is an
  * information panel (objective/law, turn order, clan and unit details).
- * The single-screen layouts therefore make the lower screen the "main" view
- * and show the upper screen as "info".
+ * The single-screen layout therefore makes the lower screen the "main" view
+ * and shows the upper screen as "info".
  *
- *   stacked   original two-screen window (upper above lower); unchanged.
- *   single    one 16:10-friendly view. Arrangements:
- *     overlay  (owner's choice, default) main fills the height; info is a
- *              pop-up in the top-right corner, shown or hidden by a key.
- *     side     main on the left, info panel beside it on the right.
- *     panel    main 3:2 of the width, info above an empty area reserved for
- *              future native panels.
- *   Every arrangement keeps the DS 4:3 shape of each screen (no stretching);
- *   free space becomes black bars. With info hidden, main fills the window. */
+ *   stacked   Standard: the original two-screen window (upper above lower).
+ *   single    Widescreen: IVALICE_DEV_LAYOUT=single-hud with IVALICE_DEV_WIDE
+ *             (the battle HUD and the 16:9 cards, dev_window_hud.hpp). Main
+ *             keeps the DS 4:3 shape and fills the height; info is a pop-up in
+ *             the top-right corner (I / R3). Free space becomes black bars.
+ *
+ * v0.4.3 (owner, 2026-12-12, decision 3 "Delete"): the developer-only
+ * single-screen layouts (the overlay, info, side and panel variants, and
+ * single-hud without 16:9) and their F2 arrangements are gone. Testers only
+ * ever run Standard and Widescreen; docs/DECISIONS.md lists the old names. */
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -31,7 +32,6 @@ namespace viewer_layout {
 constexpr int screen_w=256,screen_h=192;
 
 enum class Mode : uint8_t {stacked,single};
-enum class Arrange : uint8_t {overlay,side,panel};
 
 struct Rect {
     int x=0,y=0,w=0,h=0;
@@ -41,45 +41,25 @@ struct Rect {
 
 struct Options {
     Mode mode=Mode::stacked;
-    Arrange arrange=Arrange::overlay;
-    bool info=false; // starting visibility of the info screen in single mode
-    bool hud=false;  // battle HUD pass (dev_window_hud.hpp): overlay + band/side panel
+    bool info=false; // I / R3 is on (widescreen: the classic view of both DS screens); off at start
 };
 
-// IVALICE_DEV_LAYOUT values. Anything unknown (or unset) keeps the original
-// stacked window, so a typo can never change the default presentation.
-//   single | single-overlay   overlay, info hidden at start
-//   single-info               overlay, info shown at start
-//   single-side               side panel
-//   single-panel              panel with reserved area
-//   single-hud                overlay + battle HUD (band, Inspect side panel)
-inline Options parse(const char* value){
+// IVALICE_DEV_LAYOUT (with `wide`: IVALICE_DEV_WIDE is set). Only "single-hud" with `wide` opens the
+// single-screen (Widescreen) layout; anything else (unset, unknown, a removed developer layout, or
+// single-hud without IVALICE_DEV_WIDE) keeps the original stacked window, so a typo can never change
+// the default presentation. `note` (when given) is a one-line reason to print when a set value was
+// not used, else nullptr.
+inline Options parse(const char* value,bool wide,const char** note=nullptr){
     Options out;
-    if(!value)return out;
-    struct Entry {const char* name;Arrange arrange;bool info;bool hud=false;};
-    static constexpr Entry table[]={
-        {"single",Arrange::overlay,false},{"single-overlay",Arrange::overlay,false},
-        {"single-info",Arrange::overlay,true},{"single-side",Arrange::side,true},
-        {"single-panel",Arrange::panel,true},{"single-hud",Arrange::overlay,false,true},
-    };
-    for(const Entry& e:table)if(std::strcmp(value,e.name)==0){
-        out.mode=Mode::single;out.arrange=e.arrange;out.info=e.info;out.hud=e.hud;return out;
+    if(note)*note=nullptr;
+    if(!value || !*value)return out;
+    if(std::strcmp(value,"single-hud")==0){
+        if(wide){out.mode=Mode::single;return out;}
+        if(note)*note="single-hud needs IVALICE_DEV_WIDE=1; using the standard two-screen window";
+        return out;
     }
+    if(note)*note="unknown or removed layout; using the standard two-screen window";
     return out;
-}
-inline Arrange next(Arrange a){
-    switch(a){
-    case Arrange::overlay:return Arrange::side;
-    case Arrange::side:return Arrange::panel;
-    default:return Arrange::overlay;
-    }
-}
-inline const char* name(Arrange a){
-    switch(a){
-    case Arrange::overlay:return "overlay";
-    case Arrange::side:return "side";
-    default:return "panel";
-    }
 }
 
 // Largest rectangle of aspect aw:ah inside w x h, centred.
@@ -101,47 +81,21 @@ inline Rect fit(int x,int y,int w,int h){
 struct Plan {
     Rect main;        // DS lower screen (play view, touch)
     Rect info;        // DS upper screen; w==0 when hidden
-    Rect reserved;    // empty area for future native panels (panel only)
-    bool info_on_top=false; // info is drawn over main (overlay)
+    bool info_on_top=false; // info is drawn over main (the pop-up)
 };
 
-inline Plan plan(int w,int h,Arrange arrange,bool info){
+// Main fills the height (4:3, centred); with `info` the upper screen is a pop-up in the top-right corner.
+inline Plan plan(int w,int h,bool info){
     Plan p;
     w=std::max(0,w);h=std::max(0,h);
-    if(!info){p.main=fit(0,0,w,h);return p;}
-    switch(arrange){
-    case Arrange::overlay:{
-        p.main=fit(0,0,w,h);
-        // About a third of the window height, at least DS size when possible.
-        const int ih=std::min(h,std::max(std::min(screen_h,h),h*9/25));
-        const int iw=ih*screen_w/screen_h;
-        const int margin=std::max(0,h/50);
-        p.info={std::max(0,w-iw-margin),std::min(margin,std::max(0,h-ih)),iw,ih};
-        p.info_on_top=true;
-        break;
-    }
-    case Arrange::side:{
-        // Info is 1/2 the main scale: main takes 2/3 of the combined width.
-        const Rect both=fit(0,0,w*2/3,h);
-        int mw=both.w,mh=both.h;
-        // Shrink to fit if the full height would make the pair too wide.
-        if(mw+mw/2>w){mw=w*2/3;mh=mw*screen_h/screen_w;}
-        const int iw=mw/2,ih=mh/2,total=mw+iw;
-        const int left=(w-total)/2,top=(h-mh)/2;
-        p.main={left,top,mw,mh};
-        p.info={left+mw,top,iw,ih};
-        break;
-    }
-    case Arrange::panel:{
-        // Main 3/5 of the width; info (2/3 of main scale) and a reserved area on the right.
-        p.main=fit(0,0,w*3/5,h);
-        const int rx=p.main.x+p.main.w,rw=w-rx;
-        const Rect top=fit(rx,0,rw,std::min(h/2,rw*screen_h/screen_w));
-        p.info={rx+(rw-top.w)/2,0,top.w,top.h};
-        p.reserved={rx,p.info.h,rw,h-p.info.h};
-        break;
-    }
-    }
+    p.main=fit(0,0,w,h);
+    if(!info)return p;
+    // About a third of the window height, at least DS size when possible.
+    const int ih=std::min(h,std::max(std::min(screen_h,h),h*9/25));
+    const int iw=ih*screen_w/screen_h;
+    const int margin=std::max(0,h/50);
+    p.info={std::max(0,w-iw-margin),std::min(margin,std::max(0,h-ih)),iw,ih};
+    p.info_on_top=true;
     return p;
 }
 
@@ -162,7 +116,7 @@ inline void initial_size_wide(int work_w,int work_h,int& w,int& h){
     w=h*16/9;
     if(w>work_w-40 && work_w>640){w=work_w-40;h=w*9/16;}
 }
-// Initial client size for single mode: 16:10, fitting the work area.
+// Initial client size for the single-screen layout (SDL viewer): 16:10, fitting the work area.
 inline void initial_size(int work_w,int work_h,int& w,int& h){
     h=std::max(400,std::min(800,work_h-80));
     w=h*16/10;

@@ -437,7 +437,6 @@ int main(){
         for(int k=0;k<10;++k)w16(0x02240000u+2u*k,vals[k]);
         for(unsigned i=0;i<viewer_fitting_room::Tracker::evasion_retry_frames;++i)t.update(info.data(),scene.data(),ram.data());
         CHECK(t.evasion_known && t.active && t.value(evasion)==9);
-        CHECK(std::strcmp(viewer_fitting_room::a_tab_label(t),"Select")==0);
     }
     const Layout L=layout(1280,720);
     CHECK(viewer_fitting_room::two_column_page(L.pw,L.ph));
@@ -454,7 +453,6 @@ int main(){
     t.update(info.data(),scene.data(),ram.data());
     CHECK(t.tracking && t.active && t.step==Step::change_job && t.version!=before);
     CHECK(t.evasion_known && t.value(evasion)==9 && t.value(move)==4 && t.value(jump)==2);
-    CHECK(viewer_fitting_room::a_tab_label(t)[0]==0);  // the game's lower screen stays as it is
     CHECK(!viewer_fitting_room::shows_game_page(t));    // Change Jobs: the drawn page
     std::vector<uint32_t> own(static_cast<size_t>(L.pw)*L.ph,0);
     viewer_fitting_room::render(t,own.data(),L.pw,L.ph);
@@ -686,7 +684,7 @@ int main(){
         for(int k=0;k<10;++k)w16(0x02240000u+2u*k,0);               // the game drops its page values meanwhile
         for(int i=0;i<200;++i){
             a.update(abil.data(),scene.data(),ram.data());
-            CHECK(a.active && a.set_abilities && viewer_fitting_room::shows_game_page(a) && viewer_fitting_room::a_tab_label(a)[0]==0);
+            CHECK(a.active && a.set_abilities && viewer_fitting_room::shows_game_page(a));
         }
         a.update(info.data(),scene.data(),ram.data());               // back on the unit page
         CHECK(a.active && !a.set_abilities && !viewer_fitting_room::shows_game_page(a) && a.value(evasion)==9);

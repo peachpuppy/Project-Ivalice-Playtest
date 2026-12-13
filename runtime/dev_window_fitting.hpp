@@ -810,8 +810,7 @@ inline void draw_panel(const Tracker& t,uint32_t* out,int pw,int ph,const viewer
     cv.frame();
     const bool trying=t.step==Step::try_item && t.shown.ok;
     // Unit and slot views (owner, 2026-11-30): no A/B bar here. The game's own (B) tab is the B,
-    // and the A tab sits with the game's tabs on the play screen (draw_a_tab), which leaves the
-    // panel's height to the item icons. Trying an item on keeps the bar: "A Buy" / "A Equip".
+    // which leaves the panel's height to the item icons. Trying an item on keeps the bar: "A Buy" / "A Equip".
     const int foot=trying?cv.foot(t.unit_menu?"Equip":"Buy"):ph-1;
     if(!t.unit.ok)return;
     if(two_column_page(pw,ph)){draw_info_page(t,cv,pw,ph,icons,memory,draws,art);return;}
@@ -991,19 +990,14 @@ inline void draw_panel(const Tracker& t,uint32_t* out,int pw,int ph,const viewer
 using viewer_shop::unit_info_colours;using viewer_shop::unit_info_colour; // the Unit Info menu's panel colours
 // Draw the fitting-room panel into `out` (pw x ph, 0x00RRGGBB, row stride pw),
 // at the brightness of the game's fade (black while both screens are black).
-// ---- the A tab on the play screen (v0.4, owner 2026-11-30) ----------------------------
-// The game shows its own button tabs at the play screen's right edge: an orange tab with a
-// white button disc and light lettering with a dark outline ("(X) Item List" at the bottom of
-// the Unit Info list, "(B)" at the top right). On the Unit Info list the viewer adds a newly
-// drawn "(A) Select" tab in the same style, stacked just above "(X) Item List", as the game
-// stacks its own tabs (in battles "(X) Config" over "(Y) Unit Info"). Colours sampled from the
-// game's tab (Moorabella, frame 19300); lettering newly drawn to the game's size: capitals 8
-// rows, small letters 6, one-pixel strokes, a one-pixel dark outline and a shadow row below.
-constexpr uint32_t c_tab_edge=0x652c0c,c_tab_light=0xffcf55,c_tab_rim=0xf7be45,c_tab_body=0xe7a634,
-                   c_tab_shade=0xae5d14,c_tab_black=0x000000,c_tab_disc=0xffffef,c_tab_disc_shade=0xaeae96,c_tab_disc_dark=0x6d6d5d,
-                   c_tab_ink=0xcfe7df,c_tab_outline=0x1c243c;
-constexpr int tab_h=14,tab_x_tab_top=177; // the game's "(X) Item List" tab: rows 177..190
-// Is the game's bottom tab ("(X) Item List") at the play screen's lower right? Its top edge,
+// ---- the game's bottom tab on the play screen ---------------------------------------------
+// The game shows its own button tabs at the play screen's right edge: an orange tab with a white
+// button disc ("(X) Item List" at the bottom of the Unit Info list). Colours sampled from the
+// game's tab (Moorabella, frame 19300). v0.4.3 (decision 3 "Delete"): the newly drawn "(A) Select"
+// tab the non-widescreen layout stacked above it (draw_a_tab, a_tab_label) is gone; the selected-unit
+// card still looks for the game's tab.
+constexpr uint32_t c_tab_edge=0x652c0c,c_tab_light=0xffcf55,c_tab_body=0xe7a634,c_tab_shade=0xae5d14,c_tab_black=0x000000;
+// Is the game's bottom tab ("(X) Item List", rows 177..190) at the play screen's lower right? Its top edge,
 // highlight, body, lower shade and bottom edge along the right end (all 14 rows).
 inline bool x_tab_at_bottom(const uint32_t* lower){
     using viewer_shop::close_to;using viewer_shop::px;
@@ -1013,58 +1007,6 @@ inline bool x_tab_at_bottom(const uint32_t* lower){
            !close_to(px(lower,x,182),c_tab_body,8) || !close_to(px(lower,x,189),c_tab_shade,8) || !close_to(px(lower,x,190),c_tab_black,8))return false;
     return true;
 }
-// Newly drawn letters for the tab (rows 0..7 = capitals; small letters use rows 2..7).
-struct TabGlyph {char c;const char* row[8];};
-constexpr TabGlyph tab_glyphs[]={
-    {'S',{".###","#...","#...",".##.","...#","...#","...#","###."}},
-    {'e',{"....","....",".##.","#..#","####","#...","#...",".###"}},
-    {'l',{"#","#","#","#","#","#","#","#"}},
-    {'c',{"....","....",".###","#...","#...","#...","#...",".###"}},
-    {'t',{"...",".#.","###",".#.",".#.",".#.",".#.","..#"}},
-};
-inline const TabGlyph* tab_glyph(char c){for(const TabGlyph& g:tab_glyphs)if(g.c==c)return &g;return nullptr;}
-inline int tab_text_w(const char* s){int w=0;for(;s && *s;++s)if(const TabGlyph* g=tab_glyph(*s))w+=static_cast<int>(std::strlen(g->row[0]))+1;return w>0?w-1:0;}
-// Draw "(A) <label>" onto `lower` (a 256 x 192 copy of the play screen, 0x00RRGGBB), stacked
-// above the game's bottom tab. Returns false (nothing drawn) when that tab is not there.
-inline bool draw_a_tab(uint32_t* lower,const char* label){
-    if(!lower || !x_tab_at_bottom(lower))return false;
-    auto put=[&](int x,int y,uint32_t c){if(x>=0 && y>=0 && x<viewer_shop::screen_w && y<192)lower[y*viewer_shop::screen_w+x]=c;};
-    const int text_x=26,y0=tab_x_tab_top-tab_h-1,x0=viewer_shop::screen_w-(text_x+tab_text_w(label)+7);
-    // The tab: the game's rounded left end, rim, highlight, body and lower shade.
-    static constexpr int lefts[tab_h]={10,8,7,6,6,5,5,5,5,6,6,7,8,10};
-    for(int r=0;r<tab_h;++r){const int l=x0+lefts[r];
-        for(int x=l;x<viewer_shop::screen_w;++x){
-            uint32_t c=c_tab_body;
-            if(r==0)c=c_tab_edge;
-            else if(r==1)c=x<l+2?c_tab_edge:c_tab_light;
-            else if(r<=10)c=x==l?(r<=4?c_tab_edge:c_tab_black):x==l+1?c_tab_rim:c_tab_body;
-            else if(r==11)c=x==l?c_tab_black:x<l+3?c_tab_shade:c_tab_body;
-            else if(r==12)c=x<l+2?c_tab_black:c_tab_shade;
-            else c=c_tab_black;
-            put(x,y0+r,c);}}
-    // The button disc: the game's 12 x 12 disc shape (black rim, white face, grey and dark
-    // corner shading), 11 px into the tab on its top edge, the letter in two-pixel strokes.
-    static constexpr const char* disc[12]={"...######...","..#dgWWgd#..",".#gWWWWWWg#.","#dWWWWWWWWd#","#gWWWWWWWWg#","#WWWWWWWWWW#",
-                                           "#WWWWWWWWWW#","#gWWWWWWWWg#","#dWWWWWWWWd#","##gWWWWWWg##",".##dgWWgd##.","..########.."};
-    static constexpr const char* letter_a[7]={"..##..",".####.","##..##","##..##","######","##..##","##..##"};
-    for(int j=0;j<12;++j)for(int i=0;i<12;++i){const char k=disc[j][i];
-        if(k!='.')put(x0+11+i,y0+j,k=='#'?c_tab_black:k=='g'?c_tab_disc_shade:k=='d'?c_tab_disc_dark:c_tab_disc);}
-    for(int j=0;j<7;++j)for(int i=0;i<6;++i)if(letter_a[j][i]=='#')put(x0+14+i,y0+2+j,c_tab_black);
-    // The label: outline (and the shadow row below) first, then the letters.
-    for(int pass=0;pass<2;++pass){
-        int x=x0+text_x;const int ty=y0+2;
-        for(const char* s=label;*s;++s){const TabGlyph* g=tab_glyph(*s);if(!g)continue;
-            const int gw=static_cast<int>(std::strlen(g->row[0]));
-            for(int j=0;j<8;++j)for(int i=0;i<gw;++i)if(g->row[j][i]=='#'){
-                if(pass)put(x+i,ty+j,c_tab_ink);
-                else for(int dy=-1;dy<=2;++dy)for(int dx=-1;dx<=1;++dx)put(x+i+dx,ty+j+dy,c_tab_outline);}
-            x+=gw+1;}
-    }
-    return true;
-}
-// The A tab's label for the fitting room / Unit Info step ("" = no A tab: the try-on view keeps its bar).
-// Change Jobs keeps the game's own lower screen as it is (its list, (Y) Help and the Yes / Cancel question).
-inline const char* a_tab_label(const Tracker& t){return t.active && t.step!=Step::try_item && t.step!=Step::change_job && !t.set_abilities?"Select":"";}
 // v0.4 (lead, 2026-12-01): on the slot step (fitting room and Unit Info > Change Equipment) the game's own
 // upper page shows the highlighted item's abilities with AP progress, MASTER marks and the teaching job:
 // information players plan with, which the drawn page does not carry (AP is not mapped). So on that step
@@ -1189,12 +1131,7 @@ struct BattlePageSlide {
     unsigned slide=0;   // 0 = out of sight .. frames = fully in
     bool good=false;    // a full-brightness picture of this opening exists
     bool redraw=false;  // this frame: copy the game's page into the panel
-    bool replaces_native_side=false;
-    void step(bool page,int fade,unsigned frames,bool holding_native_info=false){
-        // After Back, the original info page can still be held by the HUD while
-        // the unit menu has already closed. Keep its automatic inset suppressed
-        // through that handoff. A newly recognized native page can open normally.
-        replaces_native_side=page || (replaces_native_side && holding_native_info);
+    void step(bool page,int fade,unsigned frames){
         redraw=page && fade>=256;
         if(redraw)good=true;
         const bool in=redraw && good;

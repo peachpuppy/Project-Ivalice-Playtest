@@ -112,9 +112,9 @@ int main(){
     CHECK(framed[0]==1+(height-stock_top)/2);
     const Canvas settled=framed;frame_room(framed,scene,6);CHECK(framed==settled);
     framed=scene;frame_room(framed,scene,height-stock_top);CHECK(framed==scene);
-    for(int x=0;x<256;++x)set(x,4,0);
+    for(int x=0;x<256;++x){set(x,4,0);set(x,category_border,0);for(int y=category_top;y<category_top+category_rows;++y)set(x,y,0x752c24);} // the game's strip: rule, ground, border
     set(135,3,0xf7961c);category(lower.data(),c,hits,20,4);
-    CHECK(c[7*width+50]==0xabcdef && c[6*width+155]==0xf7961c);
+    CHECK(c[(4+category_shift+4)*width+50]==0xabcdef && c[(4+category_shift+3)*width+155]==0xf7961c); // rule row 4 not copied; sprite row 3
     for(int x=0;x<34;++x)set(x,190,0);
     set(10,181,0xffffef);shoulders(lower.data(),c,hits,8,48);
     CHECK(c[53*width+20]==0xffffef && c[62*width+20]!=0);
@@ -177,5 +177,45 @@ int main(){
     put(widget,viewer_shop::stock_info_control);CHECK(viewer_shop::has_widget(source,viewer_shop::stock_info_control));
     put(0x021310a8,29);CHECK(!viewer_shop::has_widget(source,viewer_shop::stock_info_control));
     put(0x021310a8,4);put(0x02130fc8+12,widget+1);CHECK(!viewer_shop::has_widget(source,viewer_shop::stock_info_control));
+    {   // Buy quantity: the game's right-aligned TOTAL ends 4 pixels inside the card's inner border (x 206).
+        Canvas q(256*192,0x112233),qc(width*height,0x404060);
+        for(int y=80;y<91;++y)for(int x=226;x<=235;++x)q[y*256+x]=x%2?0x4d140c:0xffefae;
+        viewer_clan::Layout qh;const DrawData d{&assets};
+        quantity_card(q.data(),qc,qh,d,60);
+        auto ink_at=[&](int x){for(int y=77;y<91;++y){const uint32_t v=qc[y*width+x];
+            if(v==0x4d140c || v==0xffefae)return true;}return false;};
+        CHECK(ink_at(quantity_total_right) && ink_at(quantity_total_right-9));
+        for(int x=quantity_total_right+1;x<width;++x)CHECK(!ink_at(x));
+        {   // Category strip: the icons' last game row (19) reaches the card, row 20 (the strip's border) does not.
+            auto rules=[](Canvas& f,int border){for(int x=0;x<256;++x){if(border-16>=0)f[(border-16)*256+x]=0;f[border*256+x]=0;}};
+            Canvas t(256*192,0x8a4a30),tc(width*height,0x404060);rules(t,20);
+            t[19*256+150]=0x1a0800;t[20*256+150]=0x1a0800;t[6*256+150]=0x1a0800;
+            t[5*256+12]=0x1a0800;t[4*256+12]=0x1a0800; // the D-pad's top outline (row 5) yes, the black rule (row 4) no
+            viewer_clan::Layout th;category(t.data(),tc,th,44,42);
+            CHECK(tc[(42-3+19)*width+44+150]==0x1a0800 && tc[(42-3+6)*width+44+150]==0x1a0800);
+            CHECK(tc[(42-3+20)*width+44+150]==0x404060);
+            CHECK(tc[(42-3+5)*width+44+12]==0x1a0800 && tc[(42-3+4)*width+44+12]==0x404060);
+            // Warm scene pixels far apart above the strip are not a selected sprite: nothing of rows 0..4 is copied.
+            Canvas w(256*192,0x8a4a30),wc(width*height,0x404060);rules(w,20);w[3*256+130]=0xf78e1c;w[3*256+200]=0xf78e1c;w[3*256+160]=0xffffff;
+            viewer_clan::Layout wh;category(w.data(),wc,wh,44,42);
+            for(int x=0;x<width;++x)for(int y=0;y<42-3+5;++y)CHECK(wc[y*width+x]==0x404060);
+            // The game slides the strip in from above (its border on row 15 here, 20 at rest): its rows are copied where
+            // the game has them, clipped to the header bar; the border and the scene below it never are.
+            Canvas sl(256*192,0x8a4a30),slc(width*height,0x404060);rules(sl,15);
+            for(int y=16;y<192;++y)for(int x=0;x<256;++x)sl[y*256+x]=0x10142c;   // the scene below the sliding strip
+            sl[14*256+150]=0x1a0800;sl[1*256+150]=0x1a0800;sl[0*256+150]=0x1a0800;
+            viewer_clan::Layout slh;category(sl.data(),slc,slh,44,42);
+            CHECK(slc[(42-3+14)*width+44+150]==0x1a0800 && slc[(42-3+1)*width+44+150]==0x1a0800);
+            CHECK(slc[(42-3+0)*width+44+150]==0x404060);                                // above the bar: clipped
+            for(int y=42-3+15;y<42-3+21;++y)for(int x=44;x<44+256;++x)CHECK(slc[y*width+x]==0x404060); // border, scene
+            // A frame without the strip's ground (another screen): nothing of it is copied.
+            Canvas g(256*192,0x30a040),gc(width*height,0x404060);viewer_clan::Layout gh;category(g.data(),gc,gh,44,42);
+            CHECK(std::all_of(gc.begin(),gc.end(),[](uint32_t v){return v==0x404060;}));
+        }
+        // A total with no ink leaves the card's TOTAL column empty.
+        Canvas e(256*192,0x112233),c2(width*height,0x404060);viewer_clan::Layout h2;
+        quantity_card(e.data(),c2,h2,d,60);
+        for(int x=140;x<width;++x)for(int y=77;y<91;++y)CHECK(c2[y*width+x]!=0x4d140c);
+    }
     return 0;
 }

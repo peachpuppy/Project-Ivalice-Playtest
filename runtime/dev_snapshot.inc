@@ -9,7 +9,7 @@
  * turn boundary after frame F's VBlank (the same boundary the input replay and
  * frame captures use), so taking one changes nothing in the run.
  *
- * File: "IVSNAP01", u32 version, u32 0, u64 layout fingerprint, then sections
+ * File: "IVSNAP01", u32 version, u32 optional display hint, u64 layout fingerprint, then sections
  * [u16 name length][name][u64 size][bytes] in walk order, then a u64 FNV-1a of
  * everything before it. The same image is the player's F5/F8 save state (end). */
 #include "dev_snapshot.h"
@@ -177,7 +177,6 @@ static void snapshot_walk(DevSnap* s){
     require(has_save==owns,"snapshot: save chip presence differs");
     if(has_save)dev_save_snapshot((DevSave*)profile->card_backup.context,s);
     char end[4]="end";dev_snap_blob(s,"end",end,sizeof(end));
-    if(!s->saving)dev_video_snapshot_loaded();
 }
 
 static uint64_t snap_frames[64];static unsigned snap_frame_count,snap_frame_next,snap_stop;
@@ -209,7 +208,7 @@ static void snapshot_path(char* path,size_t capacity,uint64_t frame){
 static void snapshot_image(DevSnapFile* f){
     memset(f,0,sizeof(*f));f->base.saving=1;f->base.blob=snap_blob;f->base.vblob=snap_vblob;f->base.fail=snap_fail;
     f->layout=1469598103934665603ull;
-    {const char magic[8]={'I','V','S','N','A','P','0','1'};const uint32_t head[2]={DEV_SNAP_VERSION,0};const uint64_t layout=0;
+    {const char magic[8]={'I','V','S','N','A','P','0','1'};const uint32_t head[2]={DEV_SNAP_VERSION,dev_video_snapshot_display()};const uint64_t layout=0;
      snap_put(f,magic,8);snap_put(f,head,8);snap_put(f,&layout,8);}
     snapshot_walk(&f->base);
     memcpy(f->data+16,&f->layout,8);
@@ -267,6 +266,7 @@ static void snapshot_apply(DevSnapFile* f,int keep_save){
     f->base.keep_save=keep_save;
     snapshot_walk(&f->base);
     require(f->at==f->size,"snapshot: trailing data (different build?)");
+    {uint32_t display;memcpy(&display,f->data+12,4);dev_video_snapshot_loaded(display);}
     /* Speed caches are not in the file: invalidate them as a CP15/WRAMCNT mapping change does,
      * so region code, write generations and the RAM page table refill from the restored memory. */
     ++rb_map_epoch;++rb_watch_epoch;bus_fast_flush();++gen_epoch;

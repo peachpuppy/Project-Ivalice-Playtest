@@ -73,7 +73,7 @@ struct State {
     }
     void update(const uint32_t* upper,const uint32_t* lower,const uint32_t* wide,int stride,
                 const viewer_fitting_room::Tracker& t,const viewer_law::Assets& assets,
-                const viewer_jobs::RosterBackdrop& backdrop,const uint8_t* ram){
+                const viewer_jobs::RosterBackdrop&,const uint8_t* ram){
         using Page=viewer_jobs::UnitMenuPage;
         visible=holding_parent=interactive=help_open=tutorial_open=false;
         hits.pieces.clear();
@@ -93,22 +93,15 @@ struct State {
         const bool choices=page.page==Page::ability_choices;
         const bool ready=(slots || choices) && landed(lower,choices) &&
                          px(upper,13,96)==0x08b2b2 && px(upper,15,96)==0x1882cb;
-        if(face.pixels.empty()){
-            if(const auto* p=assets.jobs_portraits.match(lower))face=*p;
-            else{holding_parent=!ready;return;}
-        }
         const auto msg=viewer_jobs_cards::dialog({ram});
         const auto lesson=tutorial({ram});
         const auto area=msg.kind==viewer_jobs_cards::Overlay::help || lesson.open?
                         viewer_item_cards::message_box(lower):viewer_layout::Rect{};
         if(ready && (!area.w || area.y+area.h<=(choices?89:70))){
             if(!wide || stride<256){wide=lower;stride=256;}
-            // A Help box covers the native floor sample in a 256-wide frame.
-            // Keep the unobstructed roster from this visit behind the card.
-            if(floor.empty() && (!area.w || stride>=320))backdrop.draw(floor,wide,stride);
-            if(floor.empty())backdrop.draw(next,nullptr,0);else next=floor;
-            viewer_jobs_cards::vitals(next,{&assets},t.unit);
-            viewer_jobs_portrait::Catalog::draw(face,viewer_shop::Canvas{next.data(),viewer_clan::width,viewer_clan::height},0,viewer_clan::height);
+            // v0.4.3 B + rework: the game's own roster picture at the one Unit Info placement (its portrait and HP card
+            // included; the game's windows are left out of it while this card is up), no painted floor.
+            viewer_jobs::roster_scene(next,wide,stride);
             const bool covered_header=choices && area.w && area.y+area.h>57;
             if(render(next,hits,scratch,upper,lower,t,assets,page,!area.w,!covered_header)){
                 // The native help can cover part of the set name while choices

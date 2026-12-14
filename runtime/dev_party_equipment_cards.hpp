@@ -82,40 +82,19 @@ inline void gear_heading(Canvas& c,const DrawData& d,int x,int y){
     viewer_fitting_cards::page_sprite(c,d.assets->page_art,viewer_shop::sprite_equipment_1,x,y);
     viewer_fitting_cards::page_sprite(c,d.assets->page_art,viewer_shop::sprite_equipment_2,x+32,y);
 }
-// The game's own lower-left block - field, units, cursor, portrait, name/HP
-// card - keeps the framing the DS gives it: everything left of the native
-// Equipment panel (DS x 130) at its DS column, so the name card's "Lv." starts
-// two pixels in as on the DS, and the screen's bottom row ends under the
-// ABILITIES strip. Nothing is cut by a rectangle of our own; the portrait's
-// left edge is the DS edge. The panel's title diamond reaches left to DS x 123
-// (rows 38-54, main-PC build 22 frame 2500): stop there on those rows so no
-// half diamond is left beside the card.
-constexpr int block_dx=0,block_dy=-31,block_right=126,diamond_x=122,diamond_top=34,diamond_bottom=58;
-inline void lower_block(Canvas& c,const uint32_t* frame,int stride){
-    const int left=(stride-256)/2;
-    for(int y=0;y<192;++y){
-        const int cy=y+block_dy;
-        if(cy<0 || cy>=viewer_clan::height)continue;
-        const int right=left+(y>=diamond_top && y<=diamond_bottom?diamond_x:block_right);
-        for(int x=0;x<right;++x){
-            const auto p=frame[y*stride+x]&0xffffffu;
-            // The same floor scanline repeats every 32 pixels. Compare at
-            // its actual phase so the outlines between diamonds disappear
-            // together with the two flat colours.
-            if(p==(frame[y*stride+x%32]&0xffffffu))continue;
-            const int cx=x-left+block_dx;
-            if(cx>=0)c[cy*viewer_clan::width+cx]=p;
-        }
-    }
-}
-inline void slots(Canvas& c,Layout& hits,const DrawData& d,const State& s,const uint32_t* lower,
-                  const viewer_jobs_portrait::Portrait&,const uint32_t* wide,int stride){
-    if(wide && stride>=256)lower_block(c,wide,stride);
-    else lower_block(c,lower,256);
-    box(c,129,4,118,117,0x103850,0x76a5f4,0x3973c9);
-    gear_heading(c,d,135,10);
+// v0.4.3 B + rework (owner, Dec 12): the card stands on the game's own roster picture at the one placement every Unit
+// Info card uses (viewer_jobs::roster_scene, frame 1:1 at (0,+24); the game's portrait and HP card at the left edge are
+// part of it), no painted floor. Slots page in the approved mock-up's arrangement, clear of the units (canvas x 0-209
+// from y 118 on this screen), the portrait and the HP card: ABILITIES of the highlighted item in a column at the top left,
+// the slot list beside it, the status panel at the right with Remove / Help under it.
+constexpr Rect slot_list{129,2,118,116},slot_abilities{3,3,123,107},remove_pill{271,155,110,16},help_pill{318,174,63,16},
+               close_help_pill{305,174,76,16};
+constexpr int slot_row_y=19;  // canvas row of slot 0 (16 apart); Optimize at slot_row_y+80
+inline void slots(Canvas& c,Layout& hits,const DrawData& d,const State& s,const uint32_t* lower){
+    box(c,slot_list.x,slot_list.y,slot_list.w,slot_list.h,0x103850,0x76a5f4,0x3973c9);
+    gear_heading(c,d,slot_list.x+6,slot_list.y+6);
     for(int i=0;i<6;++i){
-        const int sy=i<5?53+i*16:135,dy=i<5?21+i*16:101,h=i<5?16:14;
+        const int sy=i<5?53+i*16:135,dy=slot_row_y+(i<5?i*16:80),h=i<5?16:14;
         if(i==s.row)viewer_clan::rounded(c,133,dy,109,h,3,0x31ace0);
         for(int j=0;j<h;++j){
             const auto bg=px(lower,240,sy+j);
@@ -127,8 +106,8 @@ inline void slots(Canvas& c,Layout& hits,const DrawData& d,const State& s,const 
     // instead of drawing an available-looking Remove command on every row.
     bool remove=false;
     for(int y=162;y<174;++y)for(int x=171;x<247;++x)remove|=px(lower,x,y)==0xcfe7df;
-    if(remove)control(c,hits,lower,{155,161,96,14},{137,123,110,16},13);
-    control(c,hits,lower,{165,177,36,13},{184,142,63,16},13);
+    if(remove)control(c,hits,lower,{155,161,96,14},remove_pill,13);
+    control(c,hits,lower,{165,177,36,13},help_pill,13);
 }
 inline void inventory_header(Canvas& c,Layout& hits,const uint32_t* lower,bool wide_header){
     const int left=wide_header?64:5,top=wide_header?4:2;
@@ -195,18 +174,27 @@ inline bool inventory(Canvas& c,Layout& hits,const State& s,const uint32_t* lowe
     return true;
 }
 
+// The slots page: the DS top screen always shows the ABILITIES panel, empty or not; here it is a column of up to
+// three complete rows (the game's exact AP meter, digits or MASTER stamp, A/R/P art, job badge and spelling).
+inline void slot_ability_column(Canvas& c,const DrawData& d,const uint32_t* upper,int count){
+    const Rect r=slot_abilities;
+    box(c,r.x,r.y,r.w,r.h,0x07576b,0x62cfcc,0x08b2b2);
+    viewer_fitting_cards::page_sprite(c,d.assets->page_art,viewer_shop::sprite_abilities_1,r.x+7,r.y+3);
+    viewer_fitting_cards::page_sprite(c,d.assets->page_art,viewer_shop::sprite_abilities_2,r.x+39,r.y+3);
+    for(int i=0;i<count;++i){
+        const int y=r.y+12+i*31;
+        if(i)viewer_clan::band(c,r.x+5,y-1,r.w-10,1,0x148b9c);
+        ink(upper,c,{137,88+i*32,114,31},r.x+4,y,[](uint32_t p){
+            return p!=0x08b2b2 && p!=0x2092aa && p!=0x18eba2;
+        });
+    }
+}
 inline void item_details(Canvas& c,const DrawData& d,const Tracker& t,const uint32_t* upper,
                          bool slot,int count,const State& s){
-    const int y=slot?161:154;
-    if(!count && slot){
-        // The DS top screen always shows the ABILITIES panel here, empty or
-        // not; it also covers the bottom edge of the game's lower block.
-        box(c,3,y,377,50,0x07576b,0x62cfcc,0x08b2b2);
-        viewer_fitting_cards::page_sprite(c,d.assets->page_art,viewer_shop::sprite_abilities_1,10,y+3);
-        viewer_fitting_cards::page_sprite(c,d.assets->page_art,viewer_shop::sprite_abilities_2,42,y+3);
-    }
+    if(slot){slot_ability_column(c,d,upper,count);return;}
+    const int y=154;
     if(count){
-        box(c,3,y,count==1 && !slot?184:377,slot?50:43,0x07576b,0x62cfcc,0x08b2b2);
+        box(c,3,y,count==1?184:377,43,0x07576b,0x62cfcc,0x08b2b2);
         viewer_fitting_cards::page_sprite(c,d.assets->page_art,viewer_shop::sprite_abilities_1,10,y+3);
         viewer_fitting_cards::page_sprite(c,d.assets->page_art,viewer_shop::sprite_abilities_2,42,y+3);
         for(int i=0;i<count;++i){
@@ -220,7 +208,7 @@ inline void item_details(Canvas& c,const DrawData& d,const Tracker& t,const uint
             });
         }
     }
-    if(!slot && count>=2 && s.slot>=0 && s.slot<5){
+    if(count>=2 && s.slot>=0 && s.slot<5){
         // A full-width strip leaves no room for the equipment box; keep its
         // "was" reminder in the strip's empty header row instead.
         const auto& was=t.equipment[s.slot];
@@ -229,7 +217,7 @@ inline void item_details(Canvas& c,const DrawData& d,const Tracker& t,const uint
             viewer_jobs_cards::text(c,d,374-viewer_shop_cards::advance(d,label),y+1,label,0x87b9bf,0x1a4055);
         }
     }
-    if(!slot && count<=1){
+    if(count<=1){
         const int x=count?191:3;
         box(c,x,y,381-x,43,0x15384e,0x759cea,0x3672d3);
         gear_heading(c,d,x+8,y+3);
@@ -295,8 +283,8 @@ inline bool help_box(Canvas& c,Layout& hits,const DrawData& d,const uint32_t* lo
     std::erase_if(hits.pieces,[](const viewer_clan::Piece& p){return p.source.y<help_cover && p.source.x>=129;});
     // A tap on the box closes Help, like Y (the game's own Y Help control).
     target(hits,help_key,{3,y,244,h});
-    if(y>=158){
-        constexpr Rect pill{171,142,76,16};
+    {
+        constexpr Rect pill=close_help_pill;  // over the Help control, which Y / this pill now closes
         viewer_shop_cards::button_body(c,pill.x,pill.y,pill.w);
         const char* label="Close Help";
         const int x=pill.x+(pill.w-16-viewer_shop_cards::advance(d,label))/2;
@@ -311,20 +299,17 @@ inline bool help_box(Canvas& c,Layout& hits,const DrawData& d,const uint32_t* lo
 inline bool draw(Canvas& c,Layout& hits,const State& s,const Tracker& t,const viewer_law::Assets& assets,
                  const viewer_shop::IconMemory&,const viewer_jobs::RosterBackdrop&,
                  const uint32_t* upper,const uint32_t* lower,const uint32_t* wide,int stride,const uint8_t*,
-                 const viewer_jobs_portrait::Portrait* face=nullptr,const uint32_t* help_screen=nullptr){
+                 const uint32_t* help_screen=nullptr){
     hits.pieces.clear();
     if(!s.interactive || !upper || !lower || !assets.font.ok() || !assets.page_art.ok() ||
        !t.unit.ok || !t.name[0] || !t.job_name[0])return false;
     const bool slot=s.page==Page::slots;
     const int count=t.shown.ok?t.shown.ability_count:0;
-    if(count<0 || count>3)return false;
-    if(slot && !face)face=assets.jobs_portraits.match(lower);
-    if(slot && !face && wide && stride>=256)face=assets.jobs_portraits.match(wide,stride);
-    if(slot && !face)return false;
-    viewer_jobs::draw_backdrop(c,wide,stride);
+    if(count<0 || count>3 || !wide || stride<256)return false;
+    viewer_jobs::roster_scene(c,wide,stride);
     const DrawData d{&assets};
     status(c,d,t,upper);
-    if(slot)slots(c,hits,d,s,lower,*face,wide,stride);
+    if(slot)slots(c,hits,d,s,lower);
     else if(s.page!=Page::inventory || !inventory(c,hits,s,lower)){hits.pieces.clear();return false;}
     item_details(c,d,t,upper,slot,count,s);
     if(slot && s.help==Help::open && (!help_screen || !help_box(c,hits,d,help_screen))){hits.pieces.clear();return false;}

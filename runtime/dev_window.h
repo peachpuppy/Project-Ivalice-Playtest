@@ -24,6 +24,15 @@ int dev_window_present_wide(DevWindow*,const uint32_t* upper,const uint32_t* low
 /* 1 while the viewer shows a widescreen battle (the runtime then moves the
  * battle HUD pieces to the widened edges). */
 int dev_window_wide_hud(const DevWindow*);
+/* v0.4.3: > 0 while the Change Jobs accept card wants the game's left-edge pieces (portrait, HP card) moved left by that
+   many px (to where the Jobs card draws the portrait); 0 otherwise. */
+int dev_window_left_edge_hud(const DevWindow*);
+/* v0.4.3 B + rework: 1 while a Unit Info card replaces the game's own windows, so the 16:9 picture is rendered without
+   them (dev_geometry_set_presented_ui); 0 otherwise. */
+int dev_window_presented_ui(const DevWindow*);
+/* v0.4.3: the presentation this frame's 16:9 rows were rendered for (dev_video_presented_ui_mode); called before
+   dev_window_present_wide. */
+void dev_window_presented_frame(DevWindow*,int mode);
 /* Read-only view of ARM9 main RAM (0x02000000, 4 MiB) for presentation
  * panels that show game values (shop Buy details). The viewer never writes it. */
 void dev_window_guest_ram(DevWindow*,const uint8_t* main_ram);

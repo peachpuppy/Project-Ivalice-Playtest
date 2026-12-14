@@ -166,6 +166,12 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME authored_dev_window_card_owner COMMAND authored_dev_window_card_owner_test)
   set_tests_properties(authored_dev_window_card_owner PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_window_card_owner: PASS")
+  # v0.4.3: the Change Jobs accept card (widescreen; authored RAM, font and frame only; header-only, portable).
+  add_executable(authored_dev_jobs_accept_card_test tests/dev_jobs_accept_card_test.cpp)
+  target_include_directories(authored_dev_jobs_accept_card_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_jobs_accept_card_test)
+  add_test(NAME authored_dev_jobs_accept_card COMMAND authored_dev_jobs_accept_card_test)
+  set_tests_properties(authored_dev_jobs_accept_card PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_jobs_accept_card: PASS")
   # v0.4.3: the window's page (battle / Unit Info / Clan / Bazaar / Auction House) from game memory (pure logic, portable).
   add_executable(authored_dev_window_page_memory_test tests/dev_window_page_memory_test.cpp)
   target_include_directories(authored_dev_window_page_memory_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
@@ -326,6 +332,10 @@ if(BUILD_TESTING)
   add_test(NAME authored_rendered_emission_sources COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rendered_emission.py" -v)
   set_tests_properties(authored_rendered_emission_sources PROPERTIES TIMEOUT 20)
+  # v0.4.3: the Unit Info page's background layer (decorations) in the private asset tool; authored bytes only.
+  add_test(NAME authored_widescreen_assets_background COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_make_widescreen_assets_background.py" -v)
+  set_tests_properties(authored_widescreen_assets_background PROPERTIES TIMEOUT 20)
   set_tests_properties(authored_post_classification_sources PROPERTIES TIMEOUT 20)
   set_tests_properties(authored_result_classification_sources PROPERTIES TIMEOUT 20
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")

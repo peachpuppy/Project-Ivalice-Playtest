@@ -4,6 +4,7 @@
 #include "dev_window_jobs.hpp"
 #include "dev_selected_unit_state.hpp"
 #include "dev_selected_unit_cards.hpp"
+#include "dev_selected_unit_view.hpp"
 #include "dev_jobs_cards.hpp"
 #include "dev_ability_list.hpp"
 #include "dev_ability_card_state.hpp"
@@ -47,21 +48,23 @@ static void test_job_widget(){
         viewer_clan::Layout hits;
         viewer_jobs_cards::list(canvas,{},hits,lower.data(),model,true);
         auto hit=[&](int x,int y){return viewer_clan::touch(hits,384,216,x,y);};
-        // Rows 8..12 are displayed but the underlying control still expects rows 0..4.
+        // Rows 8..12 are displayed but the underlying control still expects rows 0..4. (v0.4.3: the list's box at
+        // jobs_list, the old layout's points moved with it.)
+        const int ox=viewer_jobs_cards::jobs_list.x-4,oy=viewer_jobs_cards::jobs_list.y-8;
         for(int i=0;i<5;++i){
-            auto p=hit(65,35+15*i);CHECK(p.x==139 && p.y==192+61+16*i);
+            auto p=hit(65+ox,35+oy+15*i);CHECK(p.x==139 && p.y==192+61+16*i);
         }
-        CHECK(hit(149,35).x<0 && hit(60,105).x<0);
+        CHECK(hit(149+ox,35+oy).x<0 && hit(60+ox,105+oy).x<0);
         hits.pieces.clear();viewer_jobs_cards::list(canvas,{},hits,lower.data(),model,false);
-        CHECK(hit(65,35).x<0);
+        CHECK(hit(65+ox,35+oy).x<0);
         viewer_jobs_cards::State card;card.visible=card.can_help=card.can_back=true;
         card.update_list_job(4);card.list_pixels.assign(1,0xcfe700);
         card.update_list_job(4);CHECK(card.list_pixels.size()==1);
         card.update_list_job(8);CHECK(card.list_pixels.empty());
-        CHECK(card.key_at(348,201)==DEV_BUTTON_Y && card.key_at(261,201)==DEV_BUTTON_B);
-        CHECK(!card.key_at(295,201) && !card.key_at(348,210) && !card.key_at(261,210));
-        card.can_help=false;CHECK(!card.key_at(348,201) && card.key_at(261,201)==DEV_BUTTON_B);
-        card.can_back=false;CHECK(!card.key_at(261,201));
+        CHECK(card.key_at(80,85)==DEV_BUTTON_Y && card.key_at(90,104)==DEV_BUTTON_B);
+        CHECK(!card.key_at(30,104) && !card.key_at(80,75) && !card.key_at(90,113));
+        card.can_help=false;CHECK(!card.key_at(80,85) && card.key_at(90,104)==DEV_BUTTON_B);
+        card.can_back=false;CHECK(!card.key_at(90,104));
         viewer_layout::Rect area{4,18,246,68};
         viewer_jobs_cards::draw_dialog(canvas,hits,lower.data(),area,{viewer_jobs_cards::Overlay::confirm,false});
         CHECK(hits.pieces.empty());
@@ -280,17 +283,17 @@ static void test_selected_unit_commands(){
     CHECK(read().passive_help && read().description_ready && !read().interactive);
     viewer_clan::Layout targets;
     auto touch=[&](int x,int y){return viewer_clan::touch(targets,384,216,x,y);};
-    viewer_selected_unit::map_help(targets,read(),false,false);
-    CHECK(touch(76,106).x==75 && touch(76,106).y==192+40); // Native tutorial tap.
-    CHECK(touch(143,124).x>=0); // Empty space inside the description still belongs to it.
+    viewer_selected_unit::map_help(targets,read());
+    {   // The description box (v0.4.3: x 78-265, y 97-160) maps onto the native text box interior.
+        const auto& box=viewer_selected_unit::words_box;
+        CHECK(touch(box.x+68,box.y+17).x==75 && touch(box.x+68,box.y+17).y==192+40); // Native tutorial tap.
+        CHECK(touch(box.x+box.w-4,box.y+40).x>=0); // Empty space inside the description still belongs to it.
+        CHECK(touch(box.x-1,box.y+17).x<0 && touch(box.x+20,box.y+box.h).x<0);
+    }
     CHECK(touch(22,47).x<0 && touch(203,201).x<0 && touch(346,201).x<0);
-    targets.pieces.clear();
-    viewer_selected_unit::map_help(targets,read(),true,true);
-    CHECK(touch(372,12).x>=7 && touch(372,12).x<249);
-    CHECK(touch(145,41).x>=0 && touch(146,41).x<0 && touch(22,47).x<0);
     w32(desc+0x288,1);CHECK(!read().passive_help && !read().description_ready);w32(desc+0x288,2);
     w16(command+0x10,220);CHECK(!read().passive_help);
-    targets.pieces.clear();viewer_selected_unit::map_help(targets,read(),false,false);
+    targets.pieces.clear();viewer_selected_unit::map_help(targets,read());
     CHECK(targets.pieces.empty()); // Closing list slides, no tutorial underneath.
     w16(command+0x10,256);w32(command+0x270,0x600);CHECK(!read().visible);
     w16(command+0x10,156);w32(command+0x270,0x616);w32(0x021299f0,command);
@@ -313,6 +316,21 @@ static void test_selected_unit_commands(){
 // Roster mode (authored pixels only): the field is copied whole from the 16:9
 // frame, the game's own 2D pieces stay out, and taps keep their DS point.
 static void test_selected_unit_roster(){
+    {
+        viewer_selected_unit::View v;
+        viewer_fitting_room::Tracker t;
+        t.active=t.unit_menu=t.unit.ok=t.unit.roster=true;
+        t.step=Step::choose_unit;t.fade=0;
+        viewer_law::Assets a;
+        a.font.chars.push_back(' ');a.font.image.assign(12,0);
+        a.page_art.tiles.resize(page_art_tiles*page_art_tile_bytes);
+        std::vector<uint32_t> black(342*192);
+        IconMemory icons;
+        auto tick=[&](int stride){v.update(black.data(),black.data(),black.data(),stride,t,a,icons,ram.data());};
+        tick(342);CHECK(v.preparing && !v.visible && !v.interactive && !v.holding_parent);
+        tick(256);CHECK(!v.preparing);
+        tick(342);t.unit_menu=false;tick(342);CHECK(!v.preparing);
+    }
     namespace su=viewer_selected_unit;
     std::fill(ram.begin(),ram.end(),0);
     constexpr uint32_t party=0x02006000,roster=0x02006010;
@@ -329,47 +347,56 @@ static void test_selected_unit_roster(){
     }
     w32(0x021299f0,0);w32(0x021326d4,2);CHECK(!su::roster_idle({ram.data()})); // a child page
     w32(0x021326d4,0);w32(roster,0x020ddc14);CHECK(!su::roster_idle({ram.data()})); // another scene
-    constexpr int stride=342,margin=(stride-256)/2;
-    std::vector<uint32_t> wide(stride*192);
-    for(int y=0;y<192;++y)for(int x=0;x<stride;++x)wide[y*stride+x]=(x%32)<16?0x8a9669:0xa2ae79;
-    auto at=[&](int dsx,int y)->uint32_t&{return wide[y*stride+margin+dsx];};
-    at(105,60)=0x111111;   // left end of the top bar: canvas x 0
-    at(250,60)=0x222222;   // right end of the top bar
-    at(104,60)=0x333333;   // left of the screen edge: not drawn
-    at(120,150)=0x444444;  // inside the name/HP plate: left out
-    at(230,10)=0x555555;   // the native B tab: left out
-    at(200,170)=0x666666;  // the native Select/Item List tabs: left out
-    at(110,30)=0x777777;   // a portrait pixel: left out
-    at(112,30)=0x888888;   // field beside the portrait's transparent pixel
-    viewer_jobs_portrait::Portrait face{};
-    face.left=100;face.top=20;face.width=12;face.height=20;
-    face.pixels.assign(12*20,0);face.pixels[(30-20)*12+(110-100)]=1;
-    std::vector<uint32_t> c(viewer_clan::width*viewer_clan::height,0);
+    // v0.4.3 B + rework: the roster card is the Back target, so none of its panels or pills may cover the formation,
+    // its plinths or the selection crystal (measured on the roster screen, rc3740: canvas x 81-289, y 46-178, row by
+    // row below), nor the game's portrait (x < 76 from y 116) and HP card (x < 132 from y 164).
+    struct Band {int top,bottom,left,right;};
+    // Include the crystal above slots 13, 14 and 19 as it bobs (p73 large).
+    constexpr Band formation[]={{56,86,125,136},{64,94,141,152},{72,102,93,104},
+                                {46,47,189,197},{48,59,186,213},{60,71,179,243},{72,83,155,265},{84,95,148,283},
+                                {96,107,116,284},{108,119,84,289},{120,131,81,288},{132,143,81,257},{144,155,105,244},
+                                {156,167,129,217},{168,178,153,193}};
+    auto clear=[&](viewer_layout::Rect r){
+        // a box's shadow reaches one column right and two rows down
+        const int x0=r.x,x1=r.x+r.w,y0=r.y,y1=r.y+r.h+1;
+        for(const auto& f:formation)if(y0<=f.bottom && y1>=f.top && x0<=f.right && x1>=f.left)return false;
+        if(x0<76 && y1>=116)return false;
+        if(x0<132 && y1>=164)return false;
+        return x0>=0 && y0>=0 && x1<384 && y1<216;
+    };
+    for(const auto r:{su::roster_header,su::roster_stats,su::roster_gear,su::roster_skills,
+                      su::roster_pills.select,su::roster_pills.items,su::roster_pills.back})CHECK(clear(r));
+    // The Unit Menu's pills sit inside its box's heading row, right of the heading, and do not overlap.
+    const auto inside=[](viewer_layout::Rect r,viewer_layout::Rect box){return r.x>=box.x+60 && r.y>=box.y+2 && r.x+r.w<=box.x+box.w-2 &&
+                                                                         r.y+r.h<=su::command_top;};
+    CHECK(inside(su::menu_pills.select,su::menu_box) && inside(su::menu_pills.items,su::menu_box) && inside(su::menu_pills.back,su::menu_box));
+    CHECK(su::menu_pills.select.x+su::menu_pills.select.w<su::menu_pills.items.x && su::menu_pills.items.x+su::menu_pills.items.w<su::menu_pills.back.x);
+    CHECK(su::command_top+2*su::command_h<=su::menu_box.y+su::menu_box.h-2 && su::menu_box.y+su::menu_box.h+2<=su::words_box.y);
+    CHECK(su::words_box.y+su::words_box.h+1<164); // above the game's HP card
+    CHECK(su::key_at(100,60,su::menu_pills)==DEV_BUTTON_A && su::key_at(230,60,su::menu_pills)==DEV_BUTTON_B &&
+          su::key_at(230,205,su::roster_pills)==DEV_BUTTON_B && !su::key_at(230,205,su::menu_pills));
+    // The formation's taps reach the same point of the game's screen (DS -> canvas +43,+24 at the 16:9 frame's width),
+    // never from a panel.
+    constexpr int stride=342;
     viewer_clan::Layout hits;
-    su::roster_field(c,hits,wide.data(),stride,face);
-    auto out=[&](int x,int y){return c[y*viewer_clan::width+x];};
-    CHECK(out(0,60)==0x111111 && out(145,60)==0x222222);
-    CHECK(out(15,150)==0 && out(125,10)==0 && out(95,170)==0 && out(5,30)==0);
-    CHECK(out(7,30)==0x888888);
-    CHECK(out(40,100)==0); // floor is left to the backdrop
-    const auto tap=viewer_clan::touch(hits,384,216,40,60);
-    CHECK(tap.x==145 && tap.y==192+60);
-    CHECK(viewer_clan::touch(hits,384,216,125,10).x<0); // no tap target where B sat
-    // Units 13-24 stand on bars 3 and 4, which start left of DS x 105: the
-    // field pans while one of them is selected; units 1-12 keep the view.
-    CHECK(su::roster_left(1)==105 && su::roster_left(7)==105 && su::roster_left(12)==105);
-    CHECK(su::roster_left(13)==73 && su::roster_left(18)==73);
-    CHECK(su::roster_left(19)==41 && su::roster_left(24)==41);
-    CHECK(su::roster_left(0)==105 && su::roster_left(25)==105);
-    at(41,100)=0x999999;   // bar 4's first slot region
-    std::fill(c.begin(),c.end(),0);
-    su::roster_field(c,hits,wide.data(),stride,face,41);
-    CHECK(out(0,100)==0x999999);
-    CHECK(out(64,60)==0x111111);   // DS 105 now sits 64 px in
-    CHECK(out(209,60)==0);         // DS 250 lies past the field's last column (DS 191)
-    const auto panned=viewer_clan::touch(hits,384,216,40,100);
-    CHECK(panned.x==81 && panned.y==192+100);
-    CHECK(viewer_clan::touch(hits,384,216,175,10).x<0);
+    su::map_roster(hits,stride);
+    CHECK(viewer_clan::touch(hits,384,216,79,115).x<0);
+    CHECK(viewer_clan::touch(hits,384,216,80,115).x==37);
+    CHECK(viewer_clan::touch(hits,384,216,79,116).x==36);
+    for(int row=0;row<4;++row)for(int slot=0;slot<6;++slot){
+        const int x=194+(row?1:0)-32*row+16*slot,y=64+16*row+8*slot;
+        const auto hit=viewer_clan::touch(hits,384,216,x,y);
+        CHECK(hit.x==x-43 && hit.y==192+y-24);
+    }
+    const auto unit=viewer_clan::touch(hits,384,216,43+150,24+80);
+    CHECK(unit.x==150 && unit.y==192+80);
+    const auto low=viewer_clan::touch(hits,384,216,43+140,24+145);
+    CHECK(low.x==140 && low.y==192+145);
+    for(const auto r:{su::roster_header,su::roster_stats,su::roster_gear,su::roster_skills,
+                      su::roster_pills.select,su::roster_pills.items,su::roster_pills.back})
+        for(int y=r.y;y<r.y+r.h;y+=3)for(int x=r.x;x<r.x+r.w;x+=3)CHECK(viewer_clan::touch(hits,384,216,x,y).x<0);
+    CHECK(viewer_clan::touch(hits,384,216,30,150).x<0); // the portrait
+    CHECK(viewer_clan::touch(hits,384,216,100,190).x<0); // the HP card
 }
 int main(){
     test_selected_unit_roster();

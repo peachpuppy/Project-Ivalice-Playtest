@@ -103,6 +103,12 @@ public:
     unsigned guest_count(unsigned underlying) const { return original_count ? original_count : underlying; }
     unsigned long long widened_frames() const { return frames; }
     bool active() const { return original_count != 0; }
+    // Read the game list without consuming the live frame's VBlank restore.
+    void snapshot_originals(melonDS::GPU3D& gpu) const {
+        if (!original_count) return;
+        std::copy_n(originals.begin(), original_count, gpu.RenderPolygonRAM.begin());
+        gpu.RenderNumPolygons = original_count;
+    }
     void coverage_ids(uint64_t& opaque, uint64_t& trans) const {
         if (!active()) return;
         // A far quad can contain opaque texels behind the terrain. Neither kind

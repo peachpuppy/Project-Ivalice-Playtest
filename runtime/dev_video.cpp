@@ -83,6 +83,7 @@ static void verify_effect_light();
 // the stretched pieces' polygon IDs of the same frame, for the composition gate.
 static std::vector<uint32_t> wide3d_attr[2];
 static uint64_t wide3d_backdrop[2][2];static uint32_t wide3d_clear_id[2];static unsigned wide3d_world[2],wide3d_cards[2];
+static int wide3d_presented[2]; // v0.4.3: the presentation the frame's 16:9 rows were rendered for (dev_geometry_presented_mode)
 static uint64_t completed_frames_for_wide();
 const uint32_t* nds_gpu3d_line(int y){
     if(dev_geometry_enabled()){
@@ -90,7 +91,8 @@ const uint32_t* nds_gpu3d_line(int y){
             std::vector<uint32_t>& frame=wide3d[completed_frames_for_wide()&1u];
             if(frame.size()==static_cast<size_t>(wide3d_width)*192u)
                 std::memcpy(frame.data()+static_cast<size_t>(y)*wide3d_width,dev_geometry_wide_line(y),wide3d_width*sizeof(uint32_t));
-            if(!y){wide3d_world[completed_frames_for_wide()&1u]=dev_geometry_wide_scene();wide3d_cards[completed_frames_for_wide()&1u]=dev_geometry_stage_cards();}
+            if(!y){wide3d_world[completed_frames_for_wide()&1u]=dev_geometry_wide_scene();wide3d_cards[completed_frames_for_wide()&1u]=dev_geometry_stage_cards();
+                   wide3d_presented[completed_frames_for_wide()&1u]=dev_geometry_presented_mode();}
             const unsigned slot=static_cast<unsigned>(completed_frames_for_wide()&1u);
             std::vector<uint32_t>& attr=wide3d_attr[slot];
             if(attr.size()==static_cast<size_t>(wide3d_width)*192u){
@@ -324,7 +326,8 @@ static uint64_t wide_gate_frame,wide_gate_narrow_frames,wide_gate_switches;
 static constexpr unsigned wide_gate_hold=30,wide_gate_cover_pct=85;
 static bool video_wide_gate_enabled();
 int dev_video_wide_effect_visible(){return wide_gate==1 || !video_wide_gate_enabled();}
-static void wide_gate_reset(){wide_gate=-1;wide_gate_streak=0;wide_gate_frame=0;wide_gate_narrow_frames=wide_gate_switches=0;}
+static bool stage_on=false,stage_opened=false;
+static void wide_gate_reset(){stage_on=stage_opened=false;wide_gate=-1;wide_gate_streak=0;wide_gate_frame=0;wide_gate_narrow_frames=wide_gate_switches=0;}
 static void wide_gate_update(){
     if(wide_gate_frame==completed_frames)return; // once per completed frame (window and captures both ask)
     wide_gate_frame=completed_frames;
@@ -368,14 +371,12 @@ static void wide_gate_update(){
     // visible decides: nothing drawn in the strips.)
     // Once shown 16:9 the dialogue box sits in a strip (966-77: right strip 12-29% drawn),
     // so a black stage that is already wide stays while it is still black with a card.
-    static bool stage_on=false;
     const bool black_stage=wide3d_cards[slot]>0 && dark*100u>=samples*60u &&
                            (wide_cover[0]+wide_cover[1]<=10u || (stage_on && wide_gate==1));
     stage_on=black_stage;
     const int verdict=wide3d_world[slot]>0 && wide_cover[0]>=wide_gate_cover_pct && wide_cover[1]>=wide_gate_cover_pct;
     // A black stage's 16:9 is not sticky: when the screen stops being one (the title
     // brightening after its fade, 966-78 frames 857-1229) it is 4:3 again at once.
-    static bool stage_opened=false;
     if(wide_gate<0 || boundary){if(wide_gate>=0 && wide_gate!=verdict)++wide_gate_switches;wide_gate=verdict;wide_gate_streak=0;stage_opened=false;}
     else if(black_stage && !wide_gate){wide_gate=1;wide_gate_streak=0;++wide_gate_switches;stage_opened=true;}
     else if(stage_opened && wide_gate==1 && !black_stage && !verdict){wide_gate=0;wide_gate_streak=0;++wide_gate_switches;stage_opened=false;}
@@ -448,6 +449,7 @@ static void verify_effect_light(){
     if(different || rows<192)std::fprintf(stderr,"DEV_EFFECT_VERIFY frame=%llu valid_rows=%u differing_pixels=%u\n",
         static_cast<unsigned long long>(completed_frames),rows,different);
 }
+int dev_video_presented_ui_mode(void){return completed_frames?wide3d_presented[(completed_frames-1u)&1u]:0;}
 const uint32_t* dev_video_presented_wide(unsigned screen,unsigned* width){
     if(width)*width=256u;
     if(screen>=2 || !completed_frames)return nullptr;
@@ -470,7 +472,8 @@ const uint32_t* dev_video_presented_wide(unsigned screen,unsigned* width){
     // strip. Own frame: the native composite in the middle, the wide 3D layer
     // in the side strips (the battle HUD is 3D cards, moved by
     // dev_geometry_set_ui_shift), and the composite's own edge colour where
-    // the 3D layer is empty.
+    // the 3D layer is empty. Unit Info uses its separate render across
+    // the whole width, including the centre (see write_center).
     const uint32_t* native=nds_gpu2d_framebuffer(static_cast<int>(screen));
     const std::vector<uint32_t>& frame3d=wide3d[(completed_frames-1u)&1u];
     const unsigned extra=(wide3d_width-256u)/2u;
@@ -488,7 +491,7 @@ const uint32_t* dev_video_presented_wide(unsigned screen,unsigned* width){
             dst[x]=(l>>24)?side_rgb(l,x):src[0];
             dst[wide3d_width-1u-x]=(r>>24)?side_rgb(r,wide3d_width-1u-x):src[255];
         }
-        std::memcpy(dst+extra,src,256u*sizeof(uint32_t));
+        scaled_composite::write_center(dst,src,line3d,extra,screen==1u && wide3d_presented[slot]!=0,side_rgb);
     }
     ++wide_own_frames;
     return wide_own.data();
@@ -758,7 +761,30 @@ void dev_video_snapshot(DevSnap* snap){
 }
 // After a load: frame samples at or before the restored frame are skipped; the restored frame
 // itself is written if it is one (from the restored front buffer).
-void dev_video_snapshot_loaded(){
+// The reserved v2 header word is checksummed but outside the machine layout.
+// Old files contain zero. Keep the two stage flags and pending hold with the
+// width so a rewind cannot inherit the scene we just left.
+static constexpr uint32_t display_tag=0x57470100u;
+static_assert(wide_gate_hold<=32);
+uint32_t dev_video_snapshot_display(){
+    if(wide3d_width<=256u || !video_wide_gate_enabled() || wide_gate<0)return 0;
+    return display_tag | unsigned(wide_gate) | (unsigned(stage_on)<<1) |
+        (unsigned(stage_opened)<<2) | (wide_gate_streak<<3);
+}
+void dev_video_snapshot_loaded(uint32_t display){
+    if(wide3d_width>256u && video_wide_gate_enabled()){
+        const unsigned streak=(display>>3)&31u;
+        const bool known=(display&0xffffff00u)==display_tag && streak<wide_gate_hold;
+        wide_gate=known?int(display&1u):-1;
+        wide_gate_streak=known?streak:0;
+        stage_on=known && (display&2u);
+        stage_opened=known && (display&4u);
+        // The side buffers still belong to the previous scene. Wait for a
+        // fresh frame before measuring them, including for legacy snapshots.
+        wide_gate_frame=completed_frames;
+        std::fprintf(stderr,"DEV_VIDEO_GATE_RESTORED frame=%llu gate=%d streak=%u\n",
+            static_cast<unsigned long long>(completed_frames),wide_gate,wide_gate_streak);
+    }
     while(sample_next<sample_count && sample_frames[sample_next]<completed_frames)++sample_next;
     if(sample_next<sample_count && sample_frames[sample_next]==completed_frames)capture_sample_frame();
 }

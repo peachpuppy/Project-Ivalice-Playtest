@@ -5,6 +5,18 @@
 
 namespace viewer_selected_unit {
 
+// The active message may be the parked or moving command list. Never
+// extend a hand-off over a different modal (e.g. a Dismiss confirmation).
+inline bool command_or_idle(const viewer_shop::Ram& r){
+    if(!r.p)return false;
+    const auto node=r.u32(0x021299f0);
+    if(!node)return true;
+    if(node%4 || !r.ok(node,0x6a6))return false;
+    const auto size=r.u32(node+0x14);
+    return (size==0x00640064 || size==0x00540064) &&
+           r.u32(node+0x69c)==0x00050003 && r.u32(node+0x6a0)==0x00070006;
+}
+
 struct State {
     bool visible=false,interactive=false,opening=false,closing=false,description_ready=false;
     bool passive_help=false,pre_entry=false;

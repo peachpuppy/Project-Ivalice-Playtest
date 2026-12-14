@@ -51,6 +51,20 @@ unsigned dev_geometry_polygons(void);
  * coordinates, inclusive box, dx) so the viewer can map clicks back. */
 typedef struct DevUiGroup {int x0,y0,x1,y1,dx;} DevUiGroup;
 void dev_geometry_set_ui_shift(unsigned extra);
+/* v0.4.3: with a shift set and px > 0, move only the groups touching the left edge, by px (Change Jobs accept card). */
+void dev_geometry_set_ui_shift_left_only(int px);
+/* v0.4.3 (off by default, no caller yet): leave the game's UI pieces inside these rectangles (x0,y0,x1,y1 quads, DS
+ * middle-256 coordinates, inclusive) out of the frame, except portrait art (dev_ui::hide_piece). count 0 turns it off.
+ * Note for a production caller: the cards also read the game's windows from the lower screen (JOBS list, dialog
+ * text, descriptions), which this would remove too. QA: IVALICE_DEV_HIDE_UI=from-to[,from-to] hides every UI piece
+ * but portrait art on those frames (roster-only captures). */
+void dev_geometry_set_hidden_ui(const int* rects,int count);
+/* v0.4.3 B + rework: 1 while a Unit Info card is up: the 16:9 picture (only) is rendered without the game's windows the
+ * card replaces, and with the game's portrait and HP card at the 16:9 left edge; 2 for the plain Unit Info roster: only
+ * that left-edge move. The guest's own render is unchanged. 0 off. */
+void dev_geometry_set_presented_ui(int mode);
+/* The presentation the current 16:9 rows were rendered for (0 none, 1 card, 2 plain roster). */
+int dev_geometry_presented_mode(void);
 unsigned dev_geometry_ui_groups(const DevUiGroup** groups);
 /* Widescreen battle backdrop (IVALICE_DEV_WIDE_BACKDROP=1 with IVALICE_DEV_WIDE;
  * presentation only). Far screen-space background quads that end exactly at

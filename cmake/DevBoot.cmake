@@ -255,7 +255,7 @@ if(BUILD_TESTING)
   endforeach()
   # 16:9 battle HUD grouping (dev_ui_shift.hpp) and System menu layout (dev_ui_system.hpp):
   # header-only, measured on real polygon dumps; until v0.4.3 these were built by hand.
-  foreach(ui_helper IN ITEMS ui_shift ui_system)
+  foreach(ui_helper IN ITEMS ui_shift ui_system unit_info_view)
     add_executable(dev_${ui_helper}_test tests/dev_${ui_helper}_test.cpp)
     target_include_directories(dev_${ui_helper}_test PRIVATE runtime)
     target_compile_features(dev_${ui_helper}_test PRIVATE cxx_std_20)

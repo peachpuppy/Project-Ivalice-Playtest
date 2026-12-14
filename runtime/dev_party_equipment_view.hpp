@@ -10,7 +10,6 @@ struct View {
     viewer_clan::Layout hits;
     bool visible=false, holding_parent=false, native_pair=false;
     uint32_t unit_record=0;
-    const viewer_jobs_portrait::Portrait* portrait=nullptr;
     // The settled card kept under the Optimize question and just after it.
     bool question_held=false;
     int since_question=0;
@@ -44,7 +43,6 @@ struct View {
         holding_parent=false;
         native_pair=false;
         unit_record=0;
-        portrait=nullptr;
         clean_lower.clear();clean_wide.clear();clean_row=-1;clean_stride=0;
     }
     void update(const uint32_t* upper,const uint32_t* lower,const uint32_t* wide,int stride,
@@ -133,16 +131,10 @@ struct View {
                 native_pair=true;
                 return;
             }
-            next.assign(viewer_clan::width*viewer_clan::height,0x1e3546);
-            visible=draw_jobs(next,hits,state,upper,lower);
+            visible=draw_jobs(next,hits,state,upper,lower,wide,stride);
             native_pair=!visible;
             if(visible)canvas.swap(next);else hits.pieces.clear();
             return;
-        }
-        if(state.page==Page::slots && !portrait){
-            portrait=assets.jobs_portraits.match(lower);
-            if(!portrait && wide && stride>256)
-                portrait=assets.jobs_portraits.match(wide,static_cast<unsigned>(stride));
         }
         const uint32_t* draw_lower=lower;
         const uint32_t* draw_wide=wide;
@@ -162,7 +154,7 @@ struct View {
                 draw_wide=patched_wide.data();
             }
         }
-        if(!draw(next,hits,state,t,assets,icons,backdrop,upper,draw_lower,draw_wide,stride,ram,portrait,lower)){
+        if(!draw(next,hits,state,t,assets,icons,backdrop,upper,draw_lower,draw_wide,stride,ram,lower)){
             hits.pieces.clear();
             if(question_held){
                 canvas=held;visible=true;native_pair=false;

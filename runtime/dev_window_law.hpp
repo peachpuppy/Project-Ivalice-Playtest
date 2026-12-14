@@ -113,15 +113,17 @@ struct Assets {
     Font font;JudgeArt judge; // v0.4 Judge card (optional: older files have neither)
     viewer_shop::ItemIcons icons; // 'ICON' + 'ICPL' (optional: older files have none)
     viewer_shop::PageArt page_art; // 'UIOB' + 'UIOP': the Unit Info page's sprites (optional)
+    viewer_shop::PageBackground page_bg; // 'UIBT' + 'UIBM' + 'UIBP': its background layer (optional, v0.4.3)
     std::vector<std::string> effects; // 'EQFX': the equipment effect lines (optional; effect n = effects[n-1])
     bool ok() const{return static_cast<int>(forbidden.size())==forbidden_count && static_cast<int>(privilege.size())==privilege_count;}
     bool parse(const uint8_t* p,size_t n){
-        forbidden.clear();privilege.clear();effects.clear();icons=viewer_shop::ItemIcons{};page_art=viewer_shop::PageArt{};
+        forbidden.clear();privilege.clear();effects.clear();icons=viewer_shop::ItemIcons{};page_art=viewer_shop::PageArt{};page_bg=viewer_shop::PageBackground{};
         font=Font{};judge=JudgeArt{};jobs_portraits={};
         const uint8_t* fi=nullptr;const uint8_t* fc=nullptr;const uint8_t* fw=nullptr;const uint8_t* jb=nullptr;const uint8_t* jp=nullptr;
         size_t fi_n=0,fc_n=0,fw_n=0,jb_n=0,jp_n=0;
         const uint8_t* icon_data=nullptr;const uint8_t* icon_pal=nullptr;size_t icon_n=0,pal_n=0;
         const uint8_t* art_data=nullptr;const uint8_t* art_pal=nullptr;size_t art_n=0,art_pal_n=0;
+        const uint8_t* bg_t=nullptr;const uint8_t* bg_m=nullptr;const uint8_t* bg_p=nullptr;size_t bg_tn=0,bg_mn=0,bg_pn=0;
         auto u16=[&](size_t o){return static_cast<unsigned>(p[o]|p[o+1]<<8);};
         auto u32=[&](size_t o){return static_cast<size_t>(u16(o)|static_cast<size_t>(u16(o+2))<<16);};
         if(!p || n<8 || std::memcmp(p,"IVWA",4)!=0 || u16(4)!=1)return false;
@@ -134,6 +136,9 @@ struct Assets {
             if(std::memcmp(p+o,"ICPL",4)==0){icon_pal=p+body;pal_n=len;}
             if(std::memcmp(p+o,"UIOB",4)==0){art_data=p+body;art_n=len;}
             if(std::memcmp(p+o,"UIOP",4)==0){art_pal=p+body;art_pal_n=len;}
+            if(std::memcmp(p+o,"UIBT",4)==0){bg_t=p+body;bg_tn=len;}
+            if(std::memcmp(p+o,"UIBM",4)==0){bg_m=p+body;bg_mn=len;}
+            if(std::memcmp(p+o,"UIBP",4)==0){bg_p=p+body;bg_pn=len;}
             if(std::memcmp(p+o,"FNTI",4)==0){fi=p+body;fi_n=len;}
             if(std::memcmp(p+o,"FNTC",4)==0){fc=p+body;fc_n=len;}
             if(std::memcmp(p+o,"FNTW",4)==0){fw=p+body;fw_n=len;}
@@ -154,6 +159,7 @@ struct Assets {
         }
         if(icon_data && icon_pal)icons.set(icon_data,icon_n,icon_pal,pal_n);
         if(art_data && art_pal)page_art.set(art_data,art_n,art_pal,art_pal_n);
+        if(bg_t && bg_m && bg_p)page_bg.set(bg_t,bg_tn,bg_m,bg_mn,bg_p,bg_pn);
         if(fi && fc && fw)font.set(fi,fi_n,fc,fc_n,fw,fw_n);
         if(jb && jp)judge.set(jb,jb_n,jp,jp_n);
         return ok();

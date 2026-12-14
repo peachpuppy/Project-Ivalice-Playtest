@@ -704,12 +704,47 @@ struct PageArt {
         return x&1?b>>4:b&15;
     }
 };
+// v0.4.3 (owner, Dec 12: decorations "Yes, add them"): the Unit Info page's background layer, from the player's own
+// cartridge dump (tools/make_widescreen_assets.py 'UIBT'/'UIBM'/'UIBP'; optional, older files have none): the rings, the
+// emblem disc behind the race head and the faint figure behind the stats. The map holds the game's 16-bit entries
+// (tile, horizontal/vertical flip, palette bank), 32x32, as the game loads them into the upper screen's background.
+constexpr int page_bg_tiles=1024,page_bg_side=32;
+struct PageBackground {
+    std::vector<uint8_t> tiles,map;
+    std::array<uint32_t,256> rgb{};
+    bool ok() const{return tiles.size()==static_cast<size_t>(page_bg_tiles*32) && map.size()==static_cast<size_t>(page_bg_side*page_bg_side*2);}
+    bool set(const uint8_t* t,size_t tn,const uint8_t* m,size_t mn,const uint8_t* pal,size_t pn){
+        tiles.clear();map.clear();
+        if(!t || !m || !pal || tn!=static_cast<size_t>(page_bg_tiles*32) || mn!=static_cast<size_t>(page_bg_side*page_bg_side*2) || pn!=512u)return false;
+        for(size_t k=0;k<rgb.size();++k){
+            const unsigned c=static_cast<unsigned>(pal[2*k]|pal[2*k+1]<<8);
+            auto ch=[&](int sh){const unsigned v=(c>>sh)&31u;return (v<<3)|(v>>2);};
+            rgb[k]=ch(0)<<16|ch(5)<<8|ch(10);
+        }
+        tiles.assign(t,t+tn);map.assign(m,m+mn);
+        return true;
+    }
+    // Palette bank * 16 + colour index at page pixel (x, y); colour index 0 (bank 0) = transparent.
+    int at(int x,int y) const{
+        if(!ok() || x<0 || y<0 || x>=page_bg_side*8 || y>=page_bg_side*8)return 0;
+        const size_t e2=static_cast<size_t>(((y/8)*page_bg_side+x/8)*2);
+        const unsigned e=static_cast<unsigned>(map[e2]|map[e2+1]<<8);
+        const int t=static_cast<int>(e&1023u);if(t>=page_bg_tiles)return 0;
+        int xx=x%8,yy=y%8;if(e&0x400u)xx=7-xx;if(e&0x800u)yy=7-yy;
+        const uint8_t b=tiles[static_cast<size_t>(t*32+yy*4+xx/2)];
+        const int i=xx&1?b>>4:b&15;
+        return i?static_cast<int>(e>>12)*16+i:0;
+    }
+};
 // The page's sprites used by the panel (tile, width, height, palette), as the game draws them.
 struct PageSprite {int tile,w,h,pal;};
 constexpr PageSprite sprite_tag_a{188,16,16,14},sprite_tag_r{192,16,16,14},sprite_tag_p{196,16,16,13},
                      sprite_equipment_1{35,32,8,2},sprite_equipment_2{39,32,8,2},
                      sprite_abilities_1{43,32,8,2},sprite_abilities_2{47,32,8,2},
-                     sprite_empty_slot{67,16,16,11},sprite_silhouette{200,32,32,3};
+                     sprite_empty_slot{67,16,16,11},sprite_silhouette{200,32,32,3},
+                     // v0.4.3 heading ornaments (upper screen sprite table, jobsaccept 21330): the diamond beside
+                     // EQUIPMENT at (126,-1) and the dot beside ABILITIES at (127,87), each over its panel's left edge.
+                     sprite_ornament_equipment{143,16,32,11},sprite_ornament_abilities{135,16,32,10};
 // The medallion's head by the unit's race (the job table's race byte, see viewer_fitting_room::job_race):
 // the game's sheet has eight heads in a row, 16 tiles apart, in its race order - 1 Hume, 2 Bangaa,
 // 3 Nu Mou, 4 Viera, 5 Moogle, 6 Seeq, 7 Gria, then one for every monster (races 10 and up).

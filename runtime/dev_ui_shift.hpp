@@ -197,6 +197,18 @@ inline void ease_moves(const Card* cards,int n,Result& r,const Moved* moved,int 
         r.dx[u]=prev[g]+std::clamp(r.dx[u]-prev[g],-step,step);
     }
 }
+// v0.4.3 (owner, Dec 12: "luso portrait and hp card needs to be moved left to edge"): the Change Jobs accept card
+// moves only the groups that touch the left edge (the unit's portrait and its HP card), by `amount` px (the card
+// places the frame itself; 12 px puts the portrait where the Jobs card draws it). Groups on the right stay at their DS
+// places: the JOBS list slides back in from the right while the Jobs card reads it there. After plan().
+inline void keep_left_only(Result& r,int n,int amount){
+    n=std::min(n,max_cards);
+    for(int k=0;k<n;++k){
+        const size_t u=static_cast<size_t>(k);
+        r.dx[u]=r.dx[u]<0?-amount:0;
+        r.follow[u]&=~2; // a bar's right end no longer follows a card moved right
+    }
+}
 // The textured cards this frame moved (DS places before the move, applied shift), for the next frame.
 inline int remember_moved(const Card* cards,int n,const Result& r,Moved* out){
     int m=0;
@@ -470,6 +482,52 @@ inline Card group_box(const Card* cards,int n,const Result& r,int root){
         const Card& c=cards[k];g={std::min(g.x0,c.x0),std::min(g.y0,c.y0),std::max(g.x1,c.x1),std::max(g.y1,c.y1)};
     }
     return g;
+}
+
+// v0.4.3 roster-only frames (owner, Dec 12: units hidden behind painted floor; off by default). The game draws its own
+// Unit Info windows (JOBS list, UNIT MENU, the HP card, Help/Item List bars, the Proceed? box) as UI pieces on top of the
+// roster, so a widescreen card that replaces them paints floor to hide them. Instead the frame can leave out exactly the
+// pieces a card replaces: a UI piece is hidden when its box lies inside one of the replaced rectangles (middle-256
+// coordinates, the DS screen's; a rectangle may run past the screen's edges) and it is not portrait art. The unit's
+// portrait is drawn in 256-colour tiles (texture format 4; main PC build 67 dump 21306: palette 0x265, 32x8..32x32
+// tiles), while windows, glyphs and the nameplate use formats 1-3. World geometry (units, plinths, floor) is never a UI
+// piece (depth >= 3M), so it never reaches this test.
+struct HideRect {int x0,y0,x1,y1;};
+constexpr uint32_t texture_format_256=4;
+inline bool portrait_art(uint32_t tex_param){return ((tex_param>>26)&7u)==texture_format_256;}
+inline bool hide_piece(const Card& c,uint32_t tex_param,const HideRect* rects,int n){
+    if(portrait_art(tex_param))return false;
+    for(int i=0;i<n;++i){
+        const HideRect& r=rects[i];
+        if(c.x0>=r.x0 && c.x1<=r.x1 && c.y0>=r.y0 && c.y1<=r.y1)return true;
+    }
+    return false;
+}
+// QA roster-only frames: every UI piece but portrait art, the DS screen and both 16:9 margins.
+constexpr HideRect every_ui_piece{-256,-256,511,447};
+// v0.4.3 B + rework: the roster-only PRESENTATION while a Unit Info card is up (dev_geometry render_presentation). The
+// card replaces every game window; it shows the game's own portrait and HP card at the left edge, so those stay: portrait
+// art, and every piece wholly inside the HP card's place (DS -2..125 x 144..190 on the Change Jobs screen, build 67 dump
+// 21306; a few pixels of margin). Everything else that is a UI piece is left out of the 16:9 picture only.
+constexpr HideRect presented_hud_keep{-8,140,131,195};
+// The selection crystal over the chosen unit: one 12x23 piece cut from a 16x32 texture (main PC build 67 dump, party
+// roster frame 3740: DS 161-173 x 16-39, format 3), the same shape as the battle tile pointer (Card::pointer).
+inline bool pointer_piece(const Card& c,uint32_t tex_param){
+    return c.x1-c.x0+1==12 && c.y1-c.y0+1==23 && ((tex_param>>20)&7u)==1u && ((tex_param>>23)&7u)==2u;
+}
+// The game's HUD the reworked cards show at the 16:9 left edge: the portrait (256-colour art in the bottom-left) and the
+// HP card (every piece wholly inside presented_hud_keep). Moved left by the side width in the presentation only.
+inline bool presented_hud(const Card& c,uint32_t tex_param){
+    const HideRect& k=presented_hud_keep;
+    // Move the full stack of portrait tiles. Tall ears extend above the HP
+    // card and can start well above row 88 (Karie on the party roster).
+    if(portrait_art(tex_param) && c.x0<k.x1)return true;
+    return c.x0>=k.x0 && c.x1<=k.x1 && c.y0>=k.y0 && c.y1<=k.y1;
+}
+inline bool presented_leave_out(const Card& c,uint32_t tex_param){
+    if(portrait_art(tex_param) || pointer_piece(c,tex_param))return false;
+    const HideRect& k=presented_hud_keep;
+    return !(c.x0>=k.x0 && c.x1<=k.x1 && c.y0>=k.y0 && c.y1<=k.y1);
 }
 
 } // namespace dev_ui

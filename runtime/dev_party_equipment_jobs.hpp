@@ -65,9 +65,24 @@ inline bool notes(const uint32_t* lower,std::array<Line,5>& lines,int& n){
     return true;
 }
 struct Row {Rect name{},equipped{},held{};};
+
+// The narrow card seams stay opaque. Only the button strip shows the
+// roster floor, with its original phase and shading but no sprite fragments.
+inline void footer(Canvas& c,const uint32_t* wide,int stride){
+    if(stride<=256 || !viewer_jobs::roster_floor(wide,stride))return;
+    const auto floor=viewer_jobs::floor_of(wide,stride);
+    for(int y=199;y<viewer_clan::height;++y){
+        const int row=y-viewer_jobs::roster_y;
+        const auto light=floor.row_light[row],dark=floor.row_dark[row];
+        if(light==0xff000000u || dark==0xff000000u)continue;
+        for(int x=0;x<viewer_clan::width;++x)
+            c[y*viewer_clan::width+x]=floor.at(x,row)?light:dark;
+    }
+}
 }
 
-inline bool draw_jobs(Canvas& c,Layout& hits,const State& s,const uint32_t* upper,const uint32_t* lower){
+inline bool draw_jobs(Canvas& c,Layout& hits,const State& s,const uint32_t* upper,const uint32_t* lower,
+                      const uint32_t* wide,int stride){
     using namespace eligibility;
     if(!upper || !lower || !s.interactive || s.page!=Page::inventory || s.first<0 ||
        s.length<=s.first || s.row<s.first || s.row>=s.length ||
@@ -95,6 +110,7 @@ inline bool draw_jobs(Canvas& c,Layout& hits,const State& s,const uint32_t* uppe
     if(!notes(lower,lines,n))return false;
 
     c.assign(viewer_clan::width*viewer_clan::height,0x1e3546);hits.pieces.clear();
+    footer(c,wide,stride);
     inventory_header(c,hits,lower,true);
     box(c,2,26,117,125,0x0b2437,0x6fa2ab,0x3660aa);
     box(c,121,26,261,125,0x0b2437,0x6fa2ab,0x17435b);

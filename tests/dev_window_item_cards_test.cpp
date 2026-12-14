@@ -310,33 +310,52 @@ static void test_item_dialogs(const Canvas& background){
     word(node+0x270,0x106);CHECK(item_dialog(ram.data()).page==Page::none);
     CHECK(item_dialog(nullptr).page==Page::none);
 }
-// Slots page: the game's lower-left block keeps the DS framing (authored floor
-// and markers only). Left of the native panel edge it is copied at its DS
-// column and 31 up; the panel edge, the title diamond's left tip and
-// everything right of it stay out.
-static void test_equipment_lower_block(){
+// Slots page (v0.4.3 B + rework): on the one roster placement the units stand at the lower left (measured on the
+// Equipment screen, slots 2500: canvas x 0-209 from y 118, row by row below), with the game's portrait (x < 76 from
+// y 116) and HP card (x < 132 from y 164). No panel or control of the slots page covers any of them.
+static void test_equipment_slot_places(){
     namespace gear=viewer_party_equipment;
-    constexpr int stride=342,left=(stride-256)/2;
-    std::vector<uint32_t> frame(stride*192);
-    for(int y=0;y<192;++y)for(int x=0;x<stride;++x)frame[y*stride+x]=(x%32)<16?0xa09060:0xb0a070;
-    auto at=[&](int dsx,int y)->uint32_t&{return frame[y*stride+left+dsx];};
-    at(125,100)=0x123456;at(126,100)=0x654321;at(10,191)=0x0badf0;at(3,40)=0x777777;at(2,120)=0x335577;
-    at(124,45)=0x2be3f7;at(121,45)=0x445566;at(124,60)=0x556677;
-    std::vector<uint32_t> c(viewer_clan::width*viewer_clan::height,0);
-    gear::lower_block(c,frame.data(),stride);
-    auto out=[&](int x,int y){return c[y*viewer_clan::width+x];};
-    CHECK(out(125,69)==0x123456);           // last DS column left of the panel
-    CHECK(out(126,69)==0);                  // panel edge column is not copied
-    CHECK(out(10,160)==0x0badf0);           // DS bottom row ends at the ABILITIES strip (y 161)
-    CHECK(out(2,89)==0x335577);             // the name card's "Lv." (DS x 2) stays on screen
-    CHECK(out(3,9)==0x777777);
-    CHECK(out(50,50)==0);                   // floor is left to the backdrop
-    CHECK(out(124,14)==0);                  // no half title diamond beside the card
-    CHECK(out(121,14)==0x445566);           // the field left of it still shows
-    CHECK(out(124,29)==0x556677);           // below the diamond rows the full width returns
+    struct Band {int top,bottom,left,right;};
+    constexpr Band formation[]={{118,119,110,118},{120,131,107,134},{132,143,100,164},{144,155,75,186},{156,167,68,203},
+                                {168,179,36,204},{180,191,0,209},{192,203,0,208},{204,215,0,177}};
+    auto clear=[&](viewer_layout::Rect r){
+        const int x0=r.x,x1=r.x+r.w,y0=r.y,y1=r.y+r.h+1;  // with the box shadow
+        for(const auto& f:formation)if(y0<=f.bottom && y1>=f.top && x0<=f.right && x1>=f.left)return false;
+        return !(x0<76 && y1>=116) && !(x0<132 && y1>=164) && x0>=0 && y0>=0 && x1<384 && y1<216;
+    };
+    for(const auto r:{gear::slot_list,gear::slot_abilities,gear::remove_pill,gear::help_pill,gear::close_help_pill,
+                      viewer_layout::Rect{250,3,131,148}})CHECK(clear(r));
+    // The Optimize row (the last) ends inside the list box; three ability rows fit their column.
+    CHECK(gear::slot_row_y+80+14<=gear::slot_list.y+gear::slot_list.h-2);
+    CHECK(gear::slot_abilities.y+12+3*31<=gear::slot_abilities.y+gear::slot_abilities.h-2);
+    // The list, the ABILITIES column and the status panel do not overlap.
+    CHECK(gear::slot_abilities.x+gear::slot_abilities.w<gear::slot_list.x && gear::slot_list.x+gear::slot_list.w<250);
+}
+static void test_eligible_footer(){
+    using viewer_party_equipment::eligibility::footer;
+    constexpr int stride=342;
+    constexpr uint32_t solid=0x1e3546,light=0x99aa77,dark=0x708855;
+    std::vector<uint32_t> wide(stride*192,dark);
+    std::vector<uint32_t> card(384*216,solid);
+    const auto blank=card;
+    footer(card,nullptr,stride);
+    footer(card,wide.data(),stride);
+    CHECK(card==blank);
+    const int widths[]={0,4,8,12,16,20,24,28,30,28,24,20,16,12,8,4};
+    for(int y=0;y<192;++y)for(int x=0;x<stride;++x)
+        if(x%32<widths[y%16])wide[y*stride+x]=light;
+    footer(card,wide.data(),256);
+    CHECK(card==blank);
+    wide[180*stride+145]=0xff00ff; // character in the original scene
+    footer(card,wide.data(),stride);
+    for(int y=0;y<216;++y)for(int x=0;x<384;++x){
+        const auto expected=y<199?solid:(x%32<widths[(y-24)%16]?light:dark);
+        CHECK(card[y*384+x]==expected);
+    }
 }
 int main(){
-    test_equipment_lower_block();
+    test_eligible_footer();
+    test_equipment_slot_places();
     test_equipment_question();
     test_equipment_help();
     test_party_equipment_owner();

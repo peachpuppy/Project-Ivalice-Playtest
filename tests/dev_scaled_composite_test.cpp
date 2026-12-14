@@ -34,7 +34,27 @@ static bool menu_match() {
     return pack.match(slot).frame<0;
 }
 
+static bool roster_center() {
+    std::array<uint32_t,256> native{};
+    native.fill(0x123456u);
+    std::array<uint32_t,342> wide{},out{};
+    wide.fill(0x1f000010u);
+    wide[120]=0; // uncovered 2D content
+    const auto shade=[](uint32_t c,unsigned col){return (c&0xffffffu)+col;};
+    for(bool roster : {true,false}) {
+        out.fill(0xabcdefu);
+        scaled_composite::write_center(out.data(),native.data(),wide.data(),43,roster,shade);
+        for(unsigned x=0;x<out.size();++x) {
+            const uint32_t expected=x<43 || x>=299 ? 0xabcdefu :
+                (roster && x!=120 ? 16u+x : 0x123456u);
+            if(out[x]!=expected)return false;
+        }
+    }
+    return true;
+}
+
 int main() {
+    if(!roster_center())return 5;
     if(!menu_match())return 4;
     for (unsigned scale : {1u, 2u, 3u, 4u}) {
         const unsigned w=32*scale,h=16*scale;

@@ -90,8 +90,8 @@ extern "C" void dev_geometry_reset(){
     static_cast<melonDS::SoftRenderer&>(gpu.GetCurrentRenderer()).SetThreaded(true,machine->GPU);
     gpu.NativeProjectionCache.enabled=false;
 }
-static void rows_report();static void early_report();
-extern "C" void dev_geometry_shutdown(){if(machine){rows_report();early_report();}machine.reset();irq_level=0;fifo_stalled=false;}
+static void rows_report();static void early_report();static void presented_report();
+extern "C" void dev_geometry_shutdown(){if(machine){rows_report();early_report();presented_report();}machine.reset();irq_level=0;fifo_stalled=false;}
 extern "C" int dev_geometry_address(unsigned cpu,uint32_t a){return !cpu && ((a>=0x04000060 && a<0x04000064)||(a>=0x04000320 && a<0x040006a4));}
 static void access(uint32_t a,unsigned n){if((n!=1 && n!=2 && n!=4) || (a&(n-1)) || !dev_geometry_address(0,a) || !dev_geometry_address(0,a+n-1))dev_fail("invalid geometry register access");}
 // Geometry busy-read census (IVALICE_DEV_NATIVE_GXWAIT, dev_gxwait.h): counts
@@ -1120,6 +1120,7 @@ static void limit_overworld_camera(OverworldScene& ow,int extra){
 }
 // ---- widescreen battle HUD shift (see dev_geometry.h) ----
 static unsigned ui_shift;
+static int ui_shift_left_only; // v0.4.3: > 0: only left-edge groups move, by this many px (dev_geometry_set_ui_shift_left_only)
 constexpr int32_t ui_layer_depth=3000000; // HUD cards ~0.4M-0.6M, target cursor ~1.5K; world >= 13.7M
 // v0.4.3: the cards the previous shifted frame moved (dev_ui::remember_moved); presentation only.
 static std::array<dev_ui::Moved,dev_ui::max_moved> ui_prev_moved;static int ui_prev_moved_n;
@@ -1164,6 +1165,7 @@ static void shift_ui(){
         n=m;}
     const bool framed=widen_menu_frame(extra); // area map: strips ending at an old edge meet the moved frame
     dev_ui::plan(card.data(),n,extra,plan,ui_prev_moved.data(),ui_prev_moved_n);
+    if(ui_shift_left_only>0)dev_ui::keep_left_only(plan,n,ui_shift_left_only);
     dev_ui::ease_moves(card.data(),n,plan,ui_prev_moved.data(),ui_prev_moved_n);      // v0.4.3: sliding boxes and banners glide
     ui_prev_moved_n=dev_ui::remember_moved(card.data(),n,plan,ui_prev_moved.data());
     for(int k=0;k<n;++k){
@@ -1228,6 +1230,103 @@ static void shift_ui(){
     if(!frame_found && ow.map)move_world_dial(extra); // v0.4.3: the world map's dial with the 16:9 edge, whole as on the DS
 }
 extern "C" void dev_geometry_set_ui_shift(unsigned extra){ui_shift=extra;}
+extern "C" void dev_geometry_set_ui_shift_left_only(int px){ui_shift_left_only=px>0?px:0;}
+// v0.4.3 roster-only frames (dev_ui::hide_piece; off by default).
+static std::array<dev_ui::HideRect,8> hidden_ui;static int hidden_ui_n;
+extern "C" void dev_geometry_set_hidden_ui(const int* rects,int count){
+    hidden_ui_n=0;
+    for(int i=0;rects && i<count && hidden_ui_n<static_cast<int>(hidden_ui.size());++i)
+        hidden_ui[static_cast<size_t>(hidden_ui_n++)]={rects[4*i],rects[4*i+1],rects[4*i+2],rects[4*i+3]};
+}
+// QA (IVALICE_DEV_HIDE_UI=from-to[,from-to], up to 4 ranges): every UI piece but portrait art on those frames.
+static bool hide_ui_qa_now(){
+    static std::array<std::pair<uint64_t,uint64_t>,4> ranges{};static int count=-1;
+    if(count<0){count=0;const char* text=std::getenv("IVALICE_DEV_HIDE_UI");
+        while(text && *text && count<4){
+            char* end;const uint64_t a=std::strtoull(text,&end,10);if(end==text || *end!='-')break;
+            text=end+1;const uint64_t b=std::strtoull(text,&end,10);if(end==text || b<a)break;
+            ranges[static_cast<size_t>(count++)]={a,b};text=*end==','?end+1:end;
+        }
+        if(count)std::fprintf(stderr,"DEV_HIDE_UI qa ranges=%d\n",count);
+    }
+    const uint64_t frame=dev_video_frames();
+    for(int i=0;i<count;++i)if(frame>=ranges[static_cast<size_t>(i)].first && frame<=ranges[static_cast<size_t>(i)].second)return true;
+    return false;
+}
+// v0.4.3 (owner, Dec 12: "Yes, B + rework"): roster-only PRESENTATION while a Unit Info card replaces the game's own
+// windows. The cards read those windows from the DS lower screen (the JOBS list, dialog text, descriptions), which is the
+// middle of the same 3D render as the 16:9 picture, so the windows cannot simply be left out. Instead, right before the
+// game's own render of a frame, the same polygon list is rendered once more with the replaced UI pieces left out; its rows
+// are kept for the 16:9 picture of that frame (dev_geometry_wide_line), and the game's render (full) runs as before for
+// the guest. Kept in the presentation: world geometry (units, plinths, floor), portrait art (256-colour tiles) and the
+// game's HP card (DS bottom-left, dev_ui::presented_hud_keep). Cost: one extra 3D render per frame on those screens.
+static int presented_ui_mode; // 0 off, 1 a Unit Info card is up, 2 the plain Unit Info roster (dev_geometry_set_presented_ui)
+static std::vector<uint32_t> presented_rows;static bool presented_valid;static uint64_t presented_frames,presented_pieces;
+// The presentation the current 16:9 rows were rendered for (0 the game's own). A request reaches the rows two pictures
+// later, so the window compares this with what it wants to show (dev_unit_info_view.hpp).
+static int presented_rows_mode;
+extern "C" void dev_geometry_set_presented_ui(int mode){presented_ui_mode=mode==1 || mode==2?mode:0;}
+extern "C" int dev_geometry_presented_mode(void){return presented_rows_mode;}
+static void render_presentation(melonDS::GPU3D& gpu){
+    presented_valid=false;presented_rows_mode=0;
+    if(!presented_ui_mode || device().GetRenderWidth()<=256u || gpu.AbortFrame)return;
+    presented_rows_mode=presented_ui_mode; // from here on the rows are this presentation's (the game's render when nothing changes)
+    const int mid=static_cast<int>(device().GetRenderWidth()-256u)/2;
+    static std::vector<melonDS::Polygon*> left_out,hud;left_out.clear();hud.clear();
+    for(unsigned i=0;i<gpu.RenderNumPolygons;++i){
+        melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+        if(p->Degenerate || !p->NumVertices)continue;
+        int32_t z=INT32_MAX;for(unsigned v=0;v<p->NumVertices;++v)z=std::min(z,p->FinalZ[v]);
+        if(z>=ui_layer_depth)continue; // world geometry: units, plinths, floor
+        dev_ui::Card c{INT32_MAX,INT32_MAX,INT32_MIN,INT32_MIN};
+        for(unsigned v=0;v<p->NumVertices;++v){
+            const int x=p->Vertices[v]->FinalPosition[0]-mid,y=p->Vertices[v]->FinalPosition[1];
+            c.x0=std::min(c.x0,x);c.x1=std::max(c.x1,x-1);c.y0=std::min(c.y0,y);c.y1=std::max(c.y1,y-1);
+        }
+        // v0.4.3 (owner, Dec 12: frame at the canvas's left edge): the game's portrait and HP card move to the 16:9 left
+        // edge in the presented picture only (the guest's render, which the cards read, keeps them at their DS places).
+        if(dev_ui::presented_hud(c,p->TexParam)){hud.push_back(p);continue;}
+        if(presented_ui_mode==1 && dev_ui::presented_leave_out(c,p->TexParam)){p->Degenerate=true;left_out.push_back(p);}
+    }
+    if(left_out.empty() && hud.empty())return; // nothing to change: the game's render is the picture
+    if(!hud.empty())move_poly_list(hud.data(),static_cast<unsigned>(hud.size()),-mid,0);
+    gpu.RenderFrameIdentical=false;   // never reuse a buffer: the next render must be the full one
+    render_3d_frame(gpu);gpu.VCount144(machine->GPU);
+    const unsigned w=device().GetRenderWidth();
+    presented_rows.resize(static_cast<size_t>(w)*192u);
+    for(int y=0;y<192;++y)std::copy_n(device().GetLine(y),w,presented_rows.data()+static_cast<size_t>(y)*w);
+    for(melonDS::Polygon* p:left_out)p->Degenerate=false;
+    if(!hud.empty())move_poly_list(hud.data(),static_cast<unsigned>(hud.size()),mid,0);
+    gpu.RenderFrameIdentical=false;
+    presented_valid=true;++presented_frames;presented_pieces+=left_out.size();
+}
+static void presented_report(){if(presented_frames)std::fprintf(stderr,"DEV_PRESENTED_UI frames=%llu pieces=%llu\n",static_cast<unsigned long long>(presented_frames),static_cast<unsigned long long>(presented_pieces));}
+static uint64_t hidden_ui_pieces;
+static bool hide_portrait_qa(){static int on=-1;if(on<0){const char* v=std::getenv("IVALICE_DEV_HIDE_UI_PORTRAIT");on=v && v[0]=='1' && !v[1];}return on==1;}
+static void hide_ui(){
+    const bool qa=hide_ui_qa_now();
+    if(!qa && !hidden_ui_n)return;
+    const dev_ui::HideRect* rects=qa?&dev_ui::every_ui_piece:hidden_ui.data();const int n=qa?1:hidden_ui_n;
+    auto& gpu=device();
+    const int mid=static_cast<int>(gpu.GetRenderWidth()-256u)/2;
+    unsigned hidden=0;
+    for(unsigned i=0;i<gpu.RenderNumPolygons;++i){
+        melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+        if(p->Degenerate || !p->NumVertices)continue;
+        int32_t z=INT32_MAX;for(unsigned v=0;v<p->NumVertices;++v)z=std::min(z,p->FinalZ[v]);
+        if(z>=ui_layer_depth)continue; // world geometry: units, plinths, floor
+        dev_ui::Card c{INT32_MAX,INT32_MAX,INT32_MIN,INT32_MIN};
+        for(unsigned v=0;v<p->NumVertices;++v){
+            const int x=p->Vertices[v]->FinalPosition[0]-mid,y=p->Vertices[v]->FinalPosition[1];
+            c.x0=std::min(c.x0,x);c.x1=std::max(c.x1,x-1);c.y0=std::min(c.y0,y);c.y1=std::max(c.y1,y-1);
+        }
+        // QA only (IVALICE_DEV_HIDE_UI_PORTRAIT=1 with IVALICE_DEV_HIDE_UI): the portrait too, to count units and plinths alone.
+        const uint32_t tex=qa && hide_portrait_qa()?0u:p->TexParam;
+        if(dev_ui::hide_piece(c,tex,rects,n)){p->Degenerate=true;++hidden_ui_pieces;++hidden;}
+    }
+    if(qa)std::fprintf(stderr,"DEV_HIDE_UI frame=%llu hidden=%u total=%llu\n",static_cast<unsigned long long>(dev_video_frames()),hidden,
+                       static_cast<unsigned long long>(hidden_ui_pieces));
+}
 extern "C" unsigned dev_geometry_ui_groups(const DevUiGroup** groups){if(groups)*groups=ui_moved.data();return ui_moved_count;}
 // 966 + widescreen: the 966 3D timing switches (late wait, early start) around ws6's
 // presentation-only polygon edits, which run right after the VBlank swap and before the
@@ -1253,9 +1352,11 @@ extern "C" void dev_geometry_raster(unsigned y){
             uint32_t tex=0,pal=0;
             if(menu_frame(tex,pal)){menu_seen=true;widen_menu_fill(extra);}
         }
+        hide_ui(); // v0.4.3: before the shift, so the rectangles are the DS screen's own (hidden pieces never move)
         shift_ui();
         if(spell_wings.enabled())spell_wings.install(gpu, dev_video_wide_effect_visible() != 0);
-        if(early_3d_start()){render_3d_frame(gpu);early_started=true;++early_frames;}
+        if(early_3d_start()){render_presentation(gpu);render_3d_frame(gpu);early_started=true;++early_frames;}
+        else{presented_valid=false;presented_rows_mode=0;}
     } else if(y == 215){
         if(early_started){early_started=false;
             const uint64_t now=nds_vram_texture_generation();
@@ -1265,6 +1366,7 @@ extern "C" void dev_geometry_raster(unsigned y){
             gpu.VCount144(machine->GPU); // let the early frame finish; its result is replaced
             ++early_rerendered;
         }
+        render_presentation(gpu);
         render_3d_frame(gpu);
     }
 }
@@ -1309,10 +1411,30 @@ extern "C" void dev_geometry_snapshot(DevSnap* snap){
     DEV_SNAP(snap,machine->ARM9Timestamp);
     unsigned width=gpu.GetRenderWidth();DEV_SNAP(snap,width);
     if(width!=gpu.GetRenderWidth())dev_snap_fail(snap,"snapshot: 3D render width differs (use the same IVALICE_DEV_WIDE setting)");
+    // DoSavestate wakes the renderer even on a write. The snapshot already
+    // includes the finished rows. Let the worker acknowledge without redrawing
+    // them, and fence it before touching the live list or the saved buffers.
+    bool& identical=soft.*dev_rows_member(DevSnapIdentical{});
+    const bool was_identical=identical;
+    identical=true;
     const void* loaded=nullptr;
     if(dev_snap_saving(snap)){
         melonDS::Savestate state;if(state.Error)dev_snap_fail(snap,"snapshot: 3D state buffer");
-        gpu.DoSavestate(&state); // resets the worker's semaphores; RenderDone is given back below
+        // The serializer indexes every slot relative to PolygonRAM. Temporary
+        // menu/area copies and spell strips live outside it, even in stale slots.
+        const auto live_list=gpu.RenderPolygonRAM;
+        const auto live_count=gpu.RenderNumPolygons;
+        const auto live_identical=gpu.RenderFrameIdentical;
+        spell_wings.snapshot_originals(gpu);
+        if(area_fill_count)gpu.RenderNumPolygons=area_fill_base;
+        if(gpu.RenderNumPolygons>gpu.RenderPolygonRAM.size())dev_snap_fail(snap,"snapshot: invalid polygon count");
+        std::fill(gpu.RenderPolygonRAM.begin()+gpu.RenderNumPolygons,gpu.RenderPolygonRAM.end(),nullptr);
+        gpu.DoSavestate(&state);
+        if(!state.Error)(void)snapshot_quiesce(soft);
+        gpu.RenderPolygonRAM=live_list;
+        gpu.RenderNumPolygons=live_count;
+        gpu.RenderFrameIdentical=live_identical;
+        identical=was_identical;
         state.Finish();if(state.Error || !state.Length())dev_snap_fail(snap,"snapshot: 3D serialize failed");
         dev_snap_vblob(snap,"gpu3d.melonds",state.Buffer(),state.Length(),&loaded);
     }else{
@@ -1321,6 +1443,10 @@ extern "C" void dev_geometry_snapshot(DevSnap* snap){
         melonDS::Savestate state(bytes.data(),static_cast<melonDS::u32>(bytes.size()),false);
         if(state.Error)dev_snap_fail(snap,"snapshot: 3D stream invalid");
         gpu.DoSavestate(&state);if(state.Error)dev_snap_fail(snap,"snapshot: 3D section corrupt");
+        (void)snapshot_quiesce(soft);
+        // The previous scene must not put its temporary list back at VBlank.
+        spell_wings.reset();
+        area_fill_count=area_fill_base=0;
     }
     DEV_SNAP(snap,gpu.CycleCount);DEV_SNAP(snap,gpu.VertexPipeline);DEV_SNAP(snap,gpu.NormalPipeline);
     DEV_SNAP(snap,gpu.PolygonPipeline);DEV_SNAP(snap,gpu.VertexSlotCounter);DEV_SNAP(snap,gpu.VertexSlotsFree);
@@ -1348,7 +1474,12 @@ extern "C" const uint32_t* dev_geometry_line(int y){if(y<0 || y>=192)dev_fail("i
 extern "C" const uint32_t* dev_geometry_attributes(int y){const uint32_t* a=device().GetAttrLine(y);return a?a+centre_offset():nullptr;}
 extern "C" void dev_geometry_set_width(unsigned width){device().SetRenderWidth(width);}
 extern "C" unsigned dev_geometry_width(){return machine?device().GetRenderWidth():256u;}
-extern "C" const uint32_t* dev_geometry_wide_line(int y){if(y<0 || y>=192)dev_fail("invalid geometry scanline");return device().GetLine(y);}
+extern "C" const uint32_t* dev_geometry_wide_line(int y){
+    if(y<0 || y>=192)dev_fail("invalid geometry scanline");
+    if(presented_valid && presented_rows.size()==static_cast<size_t>(device().GetRenderWidth())*192u) // roster-only presentation
+        return presented_rows.data()+static_cast<size_t>(y)*device().GetRenderWidth();
+    return device().GetLine(y);
+}
 extern "C" void dev_geometry_xpos(uint16_t value){device().SetRenderXPos(value);}
 extern "C" uint16_t dev_geometry_get_xpos(){return device().GetRenderXPos();}
 extern "C" unsigned dev_geometry_polygons(){return spell_wings.guest_count(device().RenderNumPolygons);}

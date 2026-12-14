@@ -378,10 +378,77 @@ int main(){
         CHECK(shift==0);
         dev_ui::Result z;frame(rest,z);CHECK(z.bar[0] && z.dx[0]==0); // at rest: the ws6 bar again
     }
+    // v0.4.3 Change Jobs accept card: left-only keeps every right-edge group at its DS place (Back, a bar's right end)
+    // and moves the left-edge groups exactly as the full shift does (portrait + HP card, height card).
+    {
+        run({height_card,back_button,nameplate},all,r);
+        dev_ui::Result full=r;
+        dev_ui::keep_left_only(r,static_cast<int>(all.size()),43);
+        for(size_t k=0;k<all.size();++k){
+            CHECK(r.dx[k]==(full.dx[k]<0?full.dx[k]:0));
+            CHECK((r.follow[k]&2)==0);
+        }
+        size_t k=0;
+        for(size_t i=0;i<height_card.size();++i,++k)CHECK(r.dx[k]==-43);
+        for(size_t i=0;i<back_button.size();++i,++k)CHECK(r.dx[k]==0 && full.dx[k]==43);
+        for(size_t i=0;i<nameplate.size();++i,++k)CHECK(r.dx[k]==-43);
+        // A bar whose right end followed Back no longer reaches out.
+        dev_ui::Result follow{};follow.follow[0]=3;follow.dx[1]=43;follow.dx[2]=-43;
+        dev_ui::keep_left_only(follow,3,43);
+        CHECK(follow.follow[0]==1 && follow.dx[1]==0 && follow.dx[2]==-43);
+        // A smaller amount (the accept card: 12 px) moves every left group by exactly that much.
+        run({height_card,back_button,nameplate},all,r);
+        dev_ui::keep_left_only(r,static_cast<int>(all.size()),12);
+        for(size_t k=0;k<all.size();++k)CHECK(r.dx[k]==(full.dx[k]<0?-12:0));
+    }
+    std::puts("dev_ui_shift: left-only shift (Change Jobs accept card) PASS");
     std::puts("dev_ui_shift: Klesta law banner glides in, no 43 px jump PASS");
     std::puts("dev_ui_shift: sliding dialogue box never taken for a banner (no overshoot) PASS");
     std::puts("dev_ui_shift: area map badge and location panel PASS");
     std::puts("dev_ui_shift: area map frame pieces PASS");
+    {
+        // v0.4.3 roster-only frames (dev_ui::hide_piece): real pieces of the Change Jobs screen, main PC build 67
+        // polygon dump at frame 21306 (boxes in middle-256 px; TexParam as dumped).
+        const Card portrait_tile{0,156,31,187},nameplate_back{-2,144,100,189},hp_glyph{42,166,59,174};
+        const Card menu_entry{283,86,298,101},menu_bullet{261,90,268,97};
+        const uint32_t portrait_tex=0x32a08000u,nameplate_tex=0x26308480u,glyph_tex=0x2eb08828u,entry_tex=0x2b9093f8u,bullet_tex=0x2c80b64cu;
+        CHECK(dev_ui::portrait_art(portrait_tex) && !dev_ui::portrait_art(nameplate_tex) && !dev_ui::portrait_art(glyph_tex) &&
+              !dev_ui::portrait_art(entry_tex) && !dev_ui::portrait_art(bullet_tex));
+        // QA: every UI piece but the portrait.
+        const dev_ui::HideRect all[]={dev_ui::every_ui_piece};
+        CHECK(!dev_ui::hide_piece(portrait_tile,portrait_tex,all,1));
+        CHECK(dev_ui::hide_piece(nameplate_back,nameplate_tex,all,1) && dev_ui::hide_piece(hp_glyph,glyph_tex,all,1));
+        CHECK(dev_ui::hide_piece(menu_entry,entry_tex,all,1) && dev_ui::hide_piece(menu_bullet,bullet_tex,all,1));
+        // A card's own rectangles: only pieces wholly inside are left out (the UNIT MENU list here), never a piece that
+        // merely overlaps (the nameplate reaching x 100), and never the portrait even inside a rectangle.
+        const dev_ui::HideRect menu[]={{255,80,300,170}},bottom_left[]={{-8,140,130,191}};
+        CHECK(dev_ui::hide_piece(menu_entry,entry_tex,menu,1) && dev_ui::hide_piece(menu_bullet,bullet_tex,menu,1));
+        CHECK(!dev_ui::hide_piece(nameplate_back,nameplate_tex,menu,1) && !dev_ui::hide_piece(portrait_tile,portrait_tex,menu,1));
+        CHECK(dev_ui::hide_piece(nameplate_back,nameplate_tex,bottom_left,1) && !dev_ui::hide_piece(portrait_tile,portrait_tex,bottom_left,1));
+        const dev_ui::HideRect narrow[]={{0,144,90,191}};
+        CHECK(!dev_ui::hide_piece(nameplate_back,nameplate_tex,narrow,1)); // runs past the rectangle: stays
+        CHECK(!dev_ui::hide_piece(menu_entry,entry_tex,nullptr,0));         // off: nothing hidden
+        // The presentation while a Unit Info card is up keeps the game's HP card and the portrait, drops the windows.
+        CHECK(!dev_ui::presented_leave_out(portrait_tile,portrait_tex) && !dev_ui::presented_leave_out(nameplate_back,nameplate_tex) &&
+              !dev_ui::presented_leave_out(hp_glyph,glyph_tex));
+        CHECK(dev_ui::presented_leave_out(menu_entry,entry_tex) && dev_ui::presented_leave_out(menu_bullet,bullet_tex));
+        const Card jobs_window_tile{3,96,34,113},dialog_piece{119,49,131,51};
+        const Card crystal{161,16,172,38};const uint32_t crystal_tex=0x2d10b774u; // build 67 dump, party roster 3740
+        CHECK(dev_ui::pointer_piece(crystal,crystal_tex) && !dev_ui::presented_leave_out(crystal,crystal_tex));
+        CHECK(!dev_ui::pointer_piece(Card{161,16,172,38},entry_tex));
+        // The HUD that moves to the left edge in the presentation: the portrait tiles and the HP card, nothing else.
+        CHECK(dev_ui::presented_hud(portrait_tile,portrait_tex) && dev_ui::presented_hud(nameplate_back,nameplate_tex) &&
+              dev_ui::presented_hud(hp_glyph,glyph_tex));
+        // All the tiles above the face must follow it to the left edge, including
+        // the adjacent column. Keep artwork on the far side of the screen put.
+        for(int y=28;y<=156;y+=32)for(int x : {0,32})
+            CHECK(dev_ui::presented_hud(Card{x,y,x+31,y+31},portrait_tex));
+        CHECK(!dev_ui::presented_hud(Card{160,60,191,91},portrait_tex));
+        CHECK(!dev_ui::presented_hud(menu_entry,entry_tex) && !dev_ui::presented_hud(jobs_window_tile,glyph_tex) &&
+              !dev_ui::presented_hud(crystal,crystal_tex));
+        CHECK(dev_ui::presented_leave_out(jobs_window_tile,glyph_tex) && dev_ui::presented_leave_out(dialog_piece,entry_tex));
+        std::puts("dev_ui_shift: roster-only frames hide UI pieces, never the portrait PASS");
+    }
     std::puts("dev_ui_shift: bar ends reach the widened edge PASS");
     std::puts("dev_ui_shift: tile pointer stays over its tile PASS");
     std::puts("dev_ui_shift: bars stay, height/queue left, Back right PASS");

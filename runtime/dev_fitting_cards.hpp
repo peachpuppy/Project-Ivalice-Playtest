@@ -352,7 +352,9 @@ inline void slot_page(Canvas& c,Layout& h,const DrawData& d,const Tracker& t,
     }
 }
 inline void page_sprite(Canvas& c,const viewer_shop::PageArt& art,const viewer_shop::PageSprite& s,int x,int y){
+    if(c.size()<static_cast<size_t>(width)*height)return;
     for(int j=0;j<s.h;j++)for(int i=0;i<s.w;i++){
+        if(x+i<0 || x+i>=width || y+j<0 || y+j>=height)continue;
         const int index=art.at(s.tile,s.w,i,j);
         if(index)c[(y+j)*width+x+i]=art.rgb[s.pal*16+index];
     }

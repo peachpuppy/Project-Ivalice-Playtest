@@ -31,6 +31,11 @@ Where the data is (verified on the US cartridge, sha256 below):
   count then one width byte per character; the image is a u16 count, one u32 offset per character, then for each
   character a 4-byte header (byte 1: top row in the 16-row cell in the high nibble) and one u32 per pixel row,
   2 bits per pixel from the low bits (1 outline, 2 shadow, 3 ink).
+* The same nc.pak holds the Unit Info page's background layer (v0.4.3, owner: "add the decorations"): the big
+  rings, the emblem disc behind the race head and the faint figure behind the stats. The game copies its 16 palettes
+  from offset 283788, its tiles from 284336 (tile 0; the page's map uses tiles 0..1000) and its 32x32 map from 319216
+  into the upper screen's background memory unchanged (checked byte for byte against that memory, Luso, jobsaccept
+  frames 21330 and 21425; the map uses palette banks 3, 9, 10 and 12, the figure is bank 12).
 * The same nc.pak holds the Judge (the knight beside the law on the upper screen): 20 sprite tiles (32x40) at
   offset 47892 and their 16-colour palette at 37676 (checked against the upper screen's sprite memory).
 * Message group 18 (200 entries), entries 117..199: the game's equipment effect lines, e.g. "Absorb: (fire) Fire",
@@ -45,6 +50,8 @@ File format ("IVWA" version 1, little-endian):
   'LAWF' / 'LAWP': u16 count, then count x (u16 length, bytes).
   'ICON': the two icon sheets as stored (65536 bytes). 'ICPL': the palettes as stored (96 bytes).
   'UIOB': the Unit Info page's 512 sprite tiles (16384 bytes). 'UIOP': its 16 sprite palettes (512 bytes).
+  'UIBT' / 'UIBM' / 'UIBP' (optional, v0.4.3): the page's background tiles (1024 x 32 bytes), its 32x32 map (2048
+  bytes, the game's 16-bit map entries) and its 16 palettes (512 bytes). Older files have none (no decorations).
   'EQFX': the 83 equipment effect lines, the same layout as 'LAWF'.
   'FNTI' / 'FNTC' / 'FNTW': the font image, character table and width table as stored.
   'JDGB' / 'JDGP': the Judge's 20 sprite tiles (640 bytes) and palette (32 bytes).
@@ -78,6 +85,8 @@ PAGE_ART_SIZE, PAGE_TILES_AT, PAGE_PALETTES_AT = 639616, 0x50DA0, 0x4EF2C
 PAGE_TILE_BYTES, PAGE_PALETTE_BYTES = 512 * 32, 16 * 32
 FONT_FILES = ('menu/font/UseMoji_image.bin', 'menu/font/UseMoji_table.bin', 'menu/font/FontWidthTable.bin')
 JUDGE_TILES_AT, JUDGE_TILE_BYTES, JUDGE_PALETTE_AT = 47892, 20 * 32, 37676
+PAGE_BG_PALETTES_AT, PAGE_BG_TILES_AT, PAGE_BG_MAP_AT = 283788, 284336, 319216
+PAGE_BG_TILE_BYTES, PAGE_BG_MAP_BYTES, PAGE_BG_PALETTE_BYTES = 1024 * 32, 32 * 32 * 2, 16 * 32
 # The game's character list starts with space, A-Z, a-z (codes 1..53).
 HEAD = ' ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 
@@ -224,6 +233,24 @@ def unit_info_page_art(entry):
     return page_tiles, page_palettes
 
 
+def unit_info_background(entry):
+    art = entry(PAGE_ART)
+    if len(art) != PAGE_ART_SIZE:
+        raise ValueError('Unit Info background has an unexpected size')
+    tiles = art[PAGE_BG_TILES_AT:PAGE_BG_TILES_AT + PAGE_BG_TILE_BYTES]
+    tile_map = art[PAGE_BG_MAP_AT:PAGE_BG_MAP_AT + PAGE_BG_MAP_BYTES]
+    palettes = art[PAGE_BG_PALETTES_AT:PAGE_BG_PALETTES_AT + PAGE_BG_PALETTE_BYTES]
+    # Checks: the visible 24 map rows use tiles 0..1000 and palette banks 3, 9, 10 and 12 only; the figure's
+    # colour (bank 12, colour 12) is the page's dark blue 0x3D20; the emblem disc's fill (bank 10, colour 7) 0x55A0.
+    entries = struct.unpack_from('<%dH' % (32 * 24), tile_map, 0)
+    if any((e & 1023) > 1000 or (e >> 12) not in (3, 9, 10, 12) for e in entries):
+        raise ValueError('Unit Info background map does not have the expected layout')
+    colour = lambda bank, index: struct.unpack_from('<H', palettes, bank * 32 + index * 2)[0] & 0x7FFF
+    if colour(12, 12) != 0x3D20 or colour(10, 7) != 0x55A0 or not any(tiles[48 * 32:49 * 32]):
+        raise ValueError('Unit Info background does not hold the expected pictures')
+    return tiles, tile_map, palettes
+
+
 def font(entry):
     image, table, widths = (entry(name) for name in FONT_FILES)
     count = struct.unpack_from('<H', image, 0)[0]
@@ -282,11 +309,14 @@ def build(rom_path):
     page_art = optional('Unit Info page art', lambda: unit_info_page_art(entry))
     font_files = optional('the game font', lambda: font(entry))
     judge = optional('Judge art', lambda: judge_art(entry))
+    background = optional('Unit Info background', lambda: unit_info_background(entry))
     portraits = optional('Job portraits', lambda: job_portraits(entry))
     sections = []
     binary = [(b'ICON', sheets[0] + sheets[1]), (b'ICPL', palettes)]
     if page_art:
         binary += [(b'UIOB', page_art[0]), (b'UIOP', page_art[1])]
+    if background:
+        binary += [(b'UIBT', background[0]), (b'UIBM', background[1]), (b'UIBP', background[2])]
     if font_files:
         binary += [(b'FNTI', font_files[0]), (b'FNTC', font_files[1]), (b'FNTW', font_files[2])]
     if judge:

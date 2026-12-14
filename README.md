@@ -13,11 +13,11 @@ progress: for a polished playthrough from start to finish, play the original two
 It's playable from New Game well into the story, and I'm looking for playtesters to find what
 breaks.
 
-**New in v0.4.4** — The Auction House has its own widescreen card, with every area, champion and token
-on screen. The older widescreen side panel no longer flashes on menus, Shop icons and the TOTAL box are drawn
-whole, and the map dials sit whole at the screen edge.
-[v0.4.4 release notes](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.4) ·
-[v0.4.3](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.3)
+**New in v0.4.5** — Unit Info, Equipment, Change Jobs and Set Abilities now share the same widescreen roster. Long item names wrap, and the selection crystal stays visible in larger parties. Quick loads remember the screen width, and a fix keeps temporary menu graphics out of new quick saves.
+
+Keep an ordinary in-game save before updating. This update cannot repair a quick save that was already damaged.
+
+[v0.4.5 release notes](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.5) | [Previous release](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.4)
 
 ## Download and play (Windows 10/11, 64-bit)
 
@@ -38,7 +38,7 @@ checksum and rejects other dumps. We don’t supply ROMs or game files.
    [latest release](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/latest)
    (about 150 MB) and unzip it.
 2. Double-click `Setup.cmd`, pick your own game file and wait for the progress bar (about
-   5-15 minutes, once). It needs about 6 GB of free space while building and about 1 GB
+   5-15 minutes on many PCs, around 20 minutes on our test laptop). It needs about 6 GB of free space while building and about 1 GB
    afterwards. Nothing is downloaded. Setup uses all CPU cores at low priority, so your PC stays usable
    but fans may get loud.
 3. Double-click **`Project Ivalice (Standard).exe`** (the original two screens; recommended) or

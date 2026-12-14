@@ -7,6 +7,9 @@ DevTouch dev_window_touch(const DevWindow*){return {};}
 int dev_window_present(DevWindow*,const uint32_t*,const uint32_t*,uint64_t){return 0;}
 int dev_window_present_wide(DevWindow*,const uint32_t*,const uint32_t*,const uint32_t*,unsigned,const int*,unsigned,uint64_t){return 0;}
 int dev_window_wide_hud(const DevWindow*){return 0;}
+int dev_window_left_edge_hud(const DevWindow*){return 0;}
+int dev_window_presented_ui(const DevWindow*){return 0;}
+void dev_window_presented_frame(DevWindow*,int){}
 void dev_window_guest_ram(DevWindow*,const uint8_t*){}
 void dev_window_scaled_source(DevWindow*,DevWindowScaledSource,unsigned){}
 unsigned dev_window_take_state_request(DevWindow*){return 0;}

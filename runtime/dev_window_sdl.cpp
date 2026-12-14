@@ -44,6 +44,7 @@
 #include "dev_jobs_cards.hpp"
 #include "dev_selected_unit_view.hpp"
 #include "dev_party_equipment_view.hpp"
+#include "dev_unit_info_view.hpp"
 #include "dev_pub_cards.hpp"
 #include "dev_bazaar_cards.hpp"
 #include "dev_dispatch_view.hpp"
@@ -323,6 +324,11 @@ struct DevWindow {
     viewer_item_cards::State item_cards;
     viewer_fitting_cards::State fitting_cards;
     viewer_jobs_cards::State jobs_cards;
+    viewer_jobs_cards::PlainRoster plain_roster; // v0.4.3 B + rework: the roster with no Unit Info card, at the cards' place
+    // v0.4.3 B + rework: the presentation this frame's 16:9 rows were rendered for, and the matching Unit Info picture
+    // (dev_unit_info_view.hpp; as Windows).
+    int frame_presented=0;
+    viewer_unit_info::Presenter unit_view;
     viewer_selected_unit::View selected_unit;
     viewer_party_equipment::View party_equipment;
     int logged_equipment=-1;
@@ -404,6 +410,7 @@ MenuView ready_menu_view(const DevWindow* window){
     if(window->selected_unit.visible && cards_on(window))return {&window->selected_unit.canvas,&window->selected_unit.hits};
     if(trials_view(window))return {&window->trials_card.canvas,&window->trials_card.hits};
     if(house_view(window))return {&window->house_card.canvas,&window->house_card.hits};
+    if(window->plain_roster.visible && cards_on(window))return {&window->plain_roster.canvas,&window->plain_roster.hits};
     return {};
 }
 bool merchant_layout(const DevWindow* window){
@@ -432,6 +439,11 @@ viewer_card_owner::Show merchant_show(const DevWindow* window){
 }
 MenuView menu_view(const DevWindow* window){
     const MenuView live=ready_menu_view(window);
+    if(window->unit_view.use){
+        static const viewer_clan::Layout no_targets{};
+        return {&window->unit_view.out,window->unit_view.live_card && live.hits?live.hits:&no_targets};
+    }
+    if(window->unit_view.game)return {}; // a Unit Info card whose rows still show the game's windows: the game's picture
     if(live.canvas)return live;
     if(!window->held_card.empty() && merchant_show(window)==viewer_card_owner::Show::held){
         static const viewer_clan::Layout no_targets{};
@@ -441,6 +453,31 @@ MenuView menu_view(const DevWindow* window){
 }
 bool classic_view(const DevWindow* window){
     return window->wide_mode && hud_mode(window) && (window->layout.info || window->party_equipment.native_pair || window->dispatch.native_pair);
+}
+// Which Unit Info picture the window wants this frame, and the presenter's choice for this frame's rows (as Windows).
+void update_unit_view(DevWindow* window,const uint32_t* wide,uint64_t frame){
+    int want=0;const std::vector<uint32_t>* card=nullptr;uint64_t id=0;bool between=false;
+    if(cards_on(window) && !classic_view(window) && !trials_view(window)){
+        const MenuView ready=ready_menu_view(window);
+        const auto* c=ready.canvas;
+        const bool holding=window->ability_cards.holding_parent || window->party_equipment.holding_parent ||
+                           window->selected_unit.holding_parent;
+        if(c==&window->jobs_cards.canvas){want=1;card=c;id=2;}
+        else if(c==&window->ability_cards.picture()){want=1;card=c;id=3;}
+        else if(c==&window->party_equipment.canvas){want=1;card=c;id=16+static_cast<uint64_t>(window->party_equipment.seen);}
+        else if(c==&window->selected_unit.canvas){want=1;card=c;id=window->selected_unit.why>=7?11:10;}
+        else if(!c && holding)want=1;
+        else if(c==&window->plain_roster.canvas)want=2;
+        else if(c){window->unit_view.reset();return;} // another card (Item List, shop...) owns the picture: nothing held over it
+        between=!card && !window->party_equipment.native_pair && !window->item_cards.hold_previous_parent &&
+                window->unit_view.can_bridge() && viewer_selected_unit::command_or_idle(viewer_shop::Ram{window->guest_ram});
+    }
+    const bool was=window->unit_view.use,game=window->unit_view.game;
+    window->unit_view.update(want,card,id,window->frame_presented,wide,static_cast<int>(window->wide_w),between);
+    if(window->unit_view.use!=was || window->unit_view.game!=game)
+        std::fprintf(stderr,"DEV_WINDOW_UNIT_VIEW use=%d game=%d want=%d rows=%d id=%llu lag=%d frame=%llu\n",window->unit_view.use?1:0,
+                     window->unit_view.game?1:0,want,window->frame_presented,static_cast<unsigned long long>(id),window->unit_view.lag,
+                     static_cast<unsigned long long>(frame));
 }
 void classic_rects(int w,int h,viewer_layout::Rect& top,viewer_layout::Rect& bottom){
     const viewer_layout::Rect r=viewer_layout::fit_aspect(0,0,w,h,512,192);
@@ -505,6 +542,7 @@ viewer_layout::Point single_touch(const DevWindow* window,int w,int h,int x,int 
 uint32_t menu_button_at(const DevWindow* window,int w,int h,int x,int y){
     if(w<=0 || h<=0 || x<0 || x>=w || y<0 || y>=h || system_panel(window))return 0;
     const auto* canvas=menu_view(window).canvas;
+    if(canvas && canvas==&window->unit_view.out)canvas=window->unit_view.live_card?ready_menu_view(window).canvas:nullptr;
     if(!canvas)return 0;
     const int cx=int(int64_t(x)*viewer_clan::width/w),cy=int(int64_t(y)*viewer_clan::height/h);
     if(canvas==&window->bidding_card.canvas && window->bidding_page==viewer_auction_bidding::Presentation::live &&
@@ -1000,7 +1038,7 @@ void update_merchant_cards(DevWindow* window,const uint32_t* upper,const uint32_
         // Back to the Unit Menu: the Equipment card stays only until the Unit Menu card can draw.
         window->shop_cards.reset();window->item_cards.reset();
         window->selected_unit.update(upper,lower,wide,stride,window->fitting,window->law_assets,
-                                     window->icon_memory,window->jobs_cards.backdrop,window->guest_ram);
+                                     window->icon_memory,window->guest_ram);
         if(window->selected_unit.visible)window->party_equipment.reset();
         else window->selected_unit.reset();
         return;
@@ -1018,7 +1056,7 @@ void update_merchant_cards(DevWindow* window,const uint32_t* upper,const uint32_
         window->selected_unit.reset();
     else
         window->selected_unit.update(upper,lower,wide,stride,window->fitting,window->law_assets,
-                                     window->icon_memory,window->jobs_cards.backdrop,window->guest_ram);
+                                     window->icon_memory,window->guest_ram);
 }
 bool other_card(const DevWindow* window){
     return window->dispatch.visible || window->dispatch.native_pair || window->hud.clan_open || window->shop_cards.visible ||
@@ -1252,6 +1290,14 @@ void observe_frame(DevWindow* window,const uint32_t* upper,const uint32_t* lower
         }
         window->fitting.update(window->pixels.data(),window->pixels.data()+256u*192u,window->guest_ram);
         update_merchant_cards(window,upper,lower,wide?lower_wide:nullptr,frame);
+        {   // v0.4.3 B + rework: no Unit Info card up -> the roster at the cards' place (viewer_jobs_cards::PlainRoster)
+            const bool unit_card=window->jobs_cards.visible || window->ability_cards.visible || window->ability_cards.holding_parent ||
+                                 window->party_equipment.visible || window->party_equipment.holding_parent ||
+                                 window->selected_unit.visible || window->selected_unit.holding_parent;
+            window->plain_roster.update(window->fitting.active && window->fitting.unit_menu,unit_card,wide?lower_wide:nullptr,
+                                        static_cast<int>(window->wide_w));
+            update_unit_view(window,wide?lower_wide:nullptr,frame);
+        }
         if(window->fitting.active && window->fitting.unit.ok && window->law_assets.icons.ok() &&
            window->icon_memory.learn_menu(window->pixels.data(),window->law_assets.icons,window->fitting.unit.equipment.data(),viewer_fitting_room::equipment_slots)>0)
             std::fprintf(stderr,"DEV_WINDOW_ICON unit_info frame=%llu\n",static_cast<unsigned long long>(frame));
@@ -1526,6 +1572,18 @@ int dev_window_present_wide(DevWindow* window,const uint32_t* upper,const uint32
 int dev_window_wide_hud(const DevWindow* window) {
     return window && hud_mode(window) && !classic_view(window) && !trials_view(window) && !house_view(window) &&
            viewer_hud::moves_edge_cards(window->hud,window->layout.info,static_cast<int>(window->wide_w),merchant_layout(window));
+}
+// v0.4.3 (owner, Dec 12): the Change Jobs accept card's portrait and HP card at the 16:9 left edge (as Windows).
+// v0.4.3 B + rework: the 16:9 picture without the game's windows while a Unit Info card replaces them (as Windows).
+int dev_window_presented_ui(const DevWindow* window) {
+    return window && cards_on(window) && !classic_view(window) && !trials_view(window) && window->wide_w>256u &&
+           (window->jobs_cards.visible || window->ability_cards.visible || window->party_equipment.visible ||
+           window->selected_unit.visible || window->ability_cards.holding_parent || window->party_equipment.holding_parent ||
+           window->selected_unit.holding_parent || window->selected_unit.preparing || window->unit_view.bridge)?1:window->plain_roster.visible?2:0;
+}
+void dev_window_presented_frame(DevWindow* window,int mode) {if(window)window->frame_presented=mode;}
+int dev_window_left_edge_hud(const DevWindow*) {
+    return 0; // v0.4.3: the portrait and HP card move in the presented picture only (dev_window_presented_ui)
 }
 void dev_window_guest_ram(DevWindow* window,const uint8_t* main_ram) {if(window)window->guest_ram=main_ram;}
 void dev_window_scaled_source(DevWindow* window,DevWindowScaledSource source,unsigned scale) {

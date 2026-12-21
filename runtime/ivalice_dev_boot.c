@@ -2456,7 +2456,8 @@ void dev_boot_run(const DevBootProfile* p,DevBootReport* report){
                 require(upper && lower,"completed display buffers unavailable");
                 unsigned lower_width=256;const uint32_t* lower_wide=dev_video_presented_wide(1,&lower_width);
                 const DevUiGroup* ui_groups=NULL;const unsigned ui_count=dev_geometry_ui_groups(&ui_groups);
-                dev_window_presented_frame(host_window,lower_wide && lower_width>256u?dev_video_presented_ui_mode():0);
+                dev_window_presented_frame(host_window,lower_wide && lower_width>256u?dev_video_presented_ui_mode():0,
+                                          lower_wide && lower_width>256u?dev_video_shifted_dial():0);
                 if(!dev_window_present_wide(host_window,upper,lower,lower_wide?lower_wide:lower,lower_wide?lower_width:256u,
                                             ui_groups?&ui_groups[0].x0:NULL,ui_count,frame)){window_closed=1;break;}
                 /* Widescreen battle HUD: move the HUD pieces only while the viewer shows the wide battle. */

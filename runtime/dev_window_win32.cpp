@@ -21,6 +21,8 @@
 #include "dev_system_config.hpp"
 #include "dev_system_slots.hpp"
 #include "dev_system_transition.hpp"
+#include "dev_quick_save.hpp"
+#include "dev_wide_sheets.hpp"
 #include "dev_window_capture_win32.hpp"
 #include "dev_window_shop.hpp"
 #include "dev_shop_cards.hpp"
@@ -129,6 +131,9 @@ struct DevWindow {
     SystemPage system_page=SystemPage::none;
     viewer_system_transition::State system_transition;
     viewer_system_slots::State system_slots;
+    viewer_quick_save::State quick_save;
+    viewer_wide_sheets::LedgerExit ledger_exit;
+    viewer_wide_sheets::NamePrompt name_prompt;
     viewer_clan::Layout system_hits;
     std::vector<uint32_t> system_canvas,system_paper;
     bool law_open=false;     // objective/law panel (J / L3 / helm click)
@@ -177,6 +182,8 @@ struct DevWindow {
     // v0.4.3 B + rework: the presentation this frame's 16:9 rows were rendered for (dev_window_presented_frame), and the
     // Unit Info picture chosen to match it, with the panel dissolve between layouts (dev_unit_info_view.hpp).
     int frame_presented=0;
+    viewer_layout::MapDialSwitch map_dial;
+    int incoming_dial=0;
     viewer_unit_info::Presenter unit_view;
     viewer_selected_unit::View selected_unit;
     viewer_party_equipment::View party_equipment;
@@ -1159,10 +1166,10 @@ static void compose_single(DevWindow* window,Canvas& dc,RECT area){
     HGDIOBJ previous_font=text_font?SelectObject(dc,text_font):nullptr;
     // Widescreen battle: the side strips are battlefield, not margin.
     const int margin=hud.wide.w>0?hud.wide.x:plan.main.x;
-    // Widescreen battles: no legend in the black margins (pass 5; the law panel
-    // carries the key hints, the queue is on the battlefield).
-    const bool wide_battle=window->wide_mode && hud_mode(window) && window->hud.page==viewer_hud::Page::battle;
-    if(show_hints && margin>=text_size*6 && !wide_battle){
+    // A temporary 4:3 frame in Widescreen is still part of the same presentation.
+    // Don't flash the old top-screen help in the margins during a fade or warning.
+    // The startup hint and the classic-view control are independent of this text.
+    if(show_hints && !window->wide_mode && margin>=text_size*6){
         const wchar_t* text=viewer_hud::context_hint(window->hud);
         RECT help{text_size/2,plan.main.y,margin-text_size/2,area.bottom-text_size/2};
         RECT measure=help;DrawTextW(dc,text,-1,&measure,DT_WORDBREAK|DT_CALCRECT);
@@ -1311,7 +1318,7 @@ static void cancel_pointer(DevWindow* window){
 }
 static void toggle_info(DevWindow* window){
     if(bidding_view(window))cancel_pointer(window);
-    window->layout.info=!window->layout.info;
+    window->map_dial.toggle(window->layout.info);
     InvalidateRect(window->handle,nullptr,FALSE);
 }
 // Borderless full screen on the window's monitor, and back (single mode, F11).
@@ -2015,6 +2022,7 @@ unsigned dev_window_take_state_request(DevWindow* window){
 }
 void dev_window_snapshot_loaded(DevWindow* window){
     window->pacing.snapshot_loaded();
+    window->map_dial={};window->incoming_dial=0;
     if(window->bidding_page==viewer_auction_bidding::Presentation::modal)cancel_pointer(window);
     window->clan_transition.reset();
     window->fitting_cards.reset();
@@ -2035,7 +2043,7 @@ void dev_window_snapshot_loaded(DevWindow* window){
     window->bidding_has_picture=false;
     window->last_single_box={};
     window->system_transition={};
-    window->system_slots={};
+    window->system_slots={};window->quick_save={};window->ledger_exit.reset();window->name_prompt.reset();
     window->system_page=DevWindow::SystemPage::none;
 }
 void dev_window_notice(DevWindow* window,const char* text){
@@ -2056,7 +2064,8 @@ int dev_window_present(DevWindow* window,const uint32_t* upper,const uint32_t* l
 // (the B pill and the notice's PAGE strip stay at their DS places inside the frame), and while the Auction House card
 // shows it in its arena.
 int dev_window_wide_hud(const DevWindow* window){
-    return window && hud_mode(window) && !classic_view(window) && !trials_view(window) && !house_view(window) &&
+    if(window && window->map_dial.returning && window->wide_mode && window->wide_w>256u)return 1;
+    return window && !window->map_dial.pending && hud_mode(window) && !classic_view(window) && !trials_view(window) && !house_view(window) &&
            viewer_hud::moves_edge_cards(window->hud,window->layout.info,static_cast<int>(window->wide_w),merchant_layout(window));
 }
 // v0.4.3 (owner, Dec 12): the Change Jobs accept card shows the unit's portrait and HP card at the 16:9 left edge, where
@@ -2071,7 +2080,9 @@ int dev_window_presented_ui(const DevWindow* window){
            window->selected_unit.visible || window->ability_cards.holding_parent || window->party_equipment.holding_parent ||
            window->selected_unit.holding_parent || window->selected_unit.preparing || window->unit_view.bridge)?1:window->plain_roster.visible?2:0;
 }
-void dev_window_presented_frame(DevWindow* window,int mode){if(window)window->frame_presented=mode;}
+void dev_window_presented_frame(DevWindow* window,int mode,int shifted_dial){
+    if(window){window->frame_presented=mode;window->incoming_dial=shifted_dial;}
+}
 // Which Unit Info picture the window wants this frame, and the presenter's choice for this frame's rows.
 static void update_unit_view(DevWindow* window,const uint32_t* wide,uint64_t frame){
     int want=0;const std::vector<uint32_t>* card=nullptr;uint64_t id=0;bool between=false;
@@ -2349,7 +2360,7 @@ static void update_menu_cards(DevWindow* window,bool wide,uint64_t frame){
                          window->party_equipment.visible || window->party_equipment.holding_parent;
     if(frame<window->frames || window->fitting_cards.visible || unit_card || bidding){
         window->clan_transition.reset();
-        window->system_slots={};
+        window->system_slots={};window->quick_save={};window->ledger_exit.reset();window->name_prompt.reset();
         window->system_transition={};
         window->system_page=DevWindow::SystemPage::none;
     }
@@ -2374,6 +2385,21 @@ static void update_menu_cards(DevWindow* window,bool wide,uint64_t frame){
     using Page=DevWindow::SystemPage;
     window->system_page=Page::none;
     if(window->wide_mode && hud_mode(window) && window->law_assets.font.ok()){
+        if(viewer_quick_save::compose(window->quick_save,{window->guest_ram},frame,
+                                      {&window->law_assets},window->system_canvas,window->system_hits)){
+            window->ledger_exit.reset();window->name_prompt.reset();
+            window->system_page=Page::quick_save;
+            window->system_transition={};
+            window->system_slots={};
+            return;
+        }
+        if(viewer_wide_sheets::compose(window->ledger_exit,window->name_prompt,{window->guest_ram},
+                                        frame,upper,lower,{&window->law_assets},window->system_canvas,window->system_hits)){
+            window->system_page=Page::wide_sheet;
+            window->system_transition={};
+            window->system_slots={};
+            return;
+        }
         viewer_system_slots::update(window->system_slots,lower,wide?window->wide.data():nullptr,window->wide_w);
         const auto* paper=window->system_paper.empty()?nullptr:window->system_paper.data();
         const viewer_clan::DrawData data{&window->law_assets};
@@ -2436,10 +2462,9 @@ void dev_window_scaled_source(DevWindow* window,DevWindowScaledSource source,uns
     if(!path.empty())std::fprintf(stderr,"DEV_MENU_SPRITE_PACK scale=%u loaded=%u\n",scale,
                                   window->menu_pack.load(path.string().c_str(),scale)?1u:0u);
 }
-int dev_window_present_wide(DevWindow* window,const uint32_t* upper,const uint32_t* lower,
+static void observe_frame(DevWindow* window,const uint32_t* upper,const uint32_t* lower,
                             const uint32_t* lower_wide,unsigned lower_width,
                             const int* ui_groups,unsigned ui_count,uint64_t frame){
-    if(!window || !upper || !lower)return 0;uint64_t measured=dev_perf_clock();pump(window);check_quit_hold(window);if(window->closing){dev_perf_add(DEV_PERF_WINDOW,measured);return 0;}
     std::memcpy(window->pixels.data(),upper,256u*192u*sizeof(uint32_t));
     std::memcpy(window->pixels.data()+256u*192u,lower,256u*192u*sizeof(uint32_t));
     if(window->wide_mode && window->title_crest.loaded()){ // title crest on/off, one line per change (diagnostic)
@@ -2578,6 +2603,15 @@ int dev_window_present_wide(DevWindow* window,const uint32_t* upper,const uint32
                          window->law.forbidden,window->law.privilege,static_cast<unsigned long long>(frame));
         }
     }else window->law.ok=false;
+}
+int dev_window_present_wide(DevWindow* window,const uint32_t* upper,const uint32_t* lower,
+                            const uint32_t* lower_wide,unsigned lower_width,
+                            const int* ui_groups,unsigned ui_count,uint64_t frame){
+    if(!window || !upper || !lower)return 0;
+    uint64_t measured=dev_perf_clock();pump(window);check_quit_hold(window);
+    if(window->closing){dev_perf_add(DEV_PERF_WINDOW,measured);return 0;}
+    if(window->map_dial.present(window->incoming_dial,window->layout.info))
+        observe_frame(window,upper,lower,lower_wide,lower_width,ui_groups,ui_count,frame);
     // A loaded save state (F8) moves the frame number back. Short-tap latches set at
     // later frames would keep those DS buttons pressed until the count caught up again
     // (tens of seconds of A/B/X/directions held). Drop them.

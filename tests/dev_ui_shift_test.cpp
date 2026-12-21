@@ -281,6 +281,35 @@ int main(){
         // Every DS origin 0..240 comes back from the box the 16:9 renderer draws (edges > 128 one px left).
         for(int ds=0;ds<=240;++ds){const int lx=ds>128?ds-1:ds,rx=ds+16>128?ds+15:ds+16;CHECK(dev_ui::ds_cell_left(lx,rx-1)==ds);}
     }
+    // Map load and ferry: only a full pair from the same scene qualifies.
+    {
+        constexpr dev_ui::Card full{-43,0,298,191};
+        dev_ui::WorldMapLayers load,travel,reject;
+        CHECK(!load.observe(full,8384000,830,8093,8188,43));
+        CHECK(load.observe({-43,0,295,191},8367616,830,1087,6528,43));
+        CHECK(load.paired()); // 339 px, 5441 subtexels: 17 beyond the nominal span
+        load.observe(full,8300000,0,0,100,43);
+        CHECK(load.paired()); // unrelated geometry must not reset the dial
+        CHECK(!travel.observe({-21,0,298,191},8357376,830,0,5121,43));
+        CHECK(travel.observe(full,8373760,830,8068,8163,43));
+        CHECK(!reject.observe(full,8367616,830,0,5473,43));
+        CHECK(!reject.observe(full,8373760,830,8068,8163,43)); // different scene depth
+        CHECK(!reject.observe(full,8384000,831,8068,8163,43)); // different palette
+        CHECK(!reject.observe({-42,0,298,191},8384000,830,8068,8163,43));
+        CHECK(!reject.observe(full,8384000,830,5000,8163,43)); // artwork, not backing
+        CHECK(!reject.observe(full,8384000,830,8068,8163,0)); // standard layout
+    }
+    // First unframed map picture and first 1:1 picture: widen only the flat backing.
+    {
+        constexpr uint32_t texture=0x2ee00000;
+        CHECK(dev_ui::world_map_fill({-31,0,298,191},8384000,texture,8064,8152,43));
+        CHECK(dev_ui::world_map_fill({-29,0,298,191},8384000,texture,8064,8154,43));
+        CHECK(!dev_ui::world_map_fill({11,0,298,161},8367616,texture,0,4469,43)); // map art
+        CHECK(!dev_ui::world_map_fill({-31,0,298,191},8384000,texture,0,8152,43));
+        CHECK(!dev_ui::world_map_fill({-31,0,298,191},8384000,0x2e400000,8064,8152,43));
+        CHECK(!dev_ui::world_map_fill({-31,0,298,191},8310272,texture,8064,8152,43));
+        CHECK(!dev_ui::world_map_fill({-43,0,298,191},8384000,texture,8064,8152,43)); // already full
+    }
     // v0.4 region overworld camera limit (966-61 dumps): art edge at middle -3 (frame 5700), 0 (6560),
     // -61 (6600, the camera scrolled east): the scene moves 40, 43, 0 px left; continuous in between.
     {

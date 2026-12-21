@@ -31,6 +31,41 @@ namespace viewer_layout {
 
 constexpr int screen_w=256,screen_h=192;
 
+// Request the new geometry immediately. Keep drawing and pointer mapping on
+// the old layout until the incoming world-map picture matches the request.
+struct MapDialSwitch {
+    enum Position { absent=0, shifted=1, native=2 };
+    int position=absent;
+    bool pending=false,returning=false;
+    int draining=0;
+    void toggle(bool& info){
+        if(pending || returning){
+            pending=returning=false;
+            // The current presentation and up to two pictures in the
+            // renderer may still carry the cancelled geometry.
+            draining=3;
+            return;
+        }
+        draining=0;
+        if(!info && position==shifted){pending=true;return;}
+        if(info && position==native){returning=true;return;}
+        info=!info;
+    }
+    // False keeps the last complete picture and its input mapping. Frame
+    // accounting, audio, event polling and pacing still advance normally.
+    bool present(int incoming,bool& info){
+        if(incoming==absent)draining=0;
+        if(draining){
+            --draining;
+            if(incoming!=position)return false;
+        }
+        position=incoming;
+        if(pending && position!=shifted){info=true;pending=false;}
+        if(returning && position!=native){info=false;returning=false;}
+        return true;
+    }
+};
+
 enum class Mode : uint8_t {stacked,single};
 
 struct Rect {

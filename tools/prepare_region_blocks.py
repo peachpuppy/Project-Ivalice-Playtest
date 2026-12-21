@@ -137,6 +137,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import os
 import re
 import shutil
 import sys
@@ -187,6 +188,7 @@ COLD_CONTINUE_NEW = ' if (!ivalice_tight_continue(_tick) && !ivalice_cold_contin
 FLAG_CALLS = {'arm_set_nz': 'ivalice_dev_set_nz', 'arm_set_nzc_logic': 'ivalice_dev_set_nzc_logic',
               'arm_set_nzcv_add': 'ivalice_dev_set_nzcv_add', 'arm_set_nzcv_sub': 'ivalice_dev_set_nzcv_sub',
               'arm_set_nzcv_adc': 'ivalice_dev_set_nzcv_adc', 'arm_set_nzcv_sbc': 'ivalice_dev_set_nzcv_sbc'}
+FLAG_PREFIX = os.path.commonprefix(list(FLAG_CALLS))
 FLAG_CALL = re.compile(r'\b(%s)\(' % '|'.join(FLAG_CALLS))
 LEAN_HEADER = Path(__file__).resolve().parents[1] / 'runtime' / 'dev_region_lean.h'
 # Calls whose effects the lean boundary's promise covers (dev_region_blocks.inc,
@@ -209,17 +211,17 @@ CPSR_T_Q = re.compile(r'g_cpu\.cpsr (?:\|= CPSR_[TQ]_BIT|&= ~CPSR_T_BIT);')
 def lean_safe(body):
     """True when the inline boundary may follow these statements (see LEAN_CALLS)."""
     for line in body:
-        code = COMMENT.sub('', line)
-        if any(name not in LEAN_CALLS for name in CALL.findall(code)):
+        code = COMMENT.sub('', line) if '/*' in line else line
+        if '(' in code and any(name not in LEAN_CALLS for name in CALL.findall(code)):
             return False
-        if len(CPSR_WRITE.findall(code)) != len(CPSR_T_Q.findall(code)):
+        if 'g_cpu.cpsr' in code and len(CPSR_WRITE.findall(code)) != len(CPSR_T_Q.findall(code)):
             return False
     return True
 
 
 def tight2_rewrite(line, counts):
     """The copied statement with every TIGHT2_CALLS call replaced (comments untouched)."""
-    if line.lstrip().startswith('/*'):
+    if '(' not in line or line.lstrip().startswith('/*'):
         return line
 
     def sub(m):
@@ -248,7 +250,7 @@ def tight4_rewrite(body, counts):
 
 def flags_rewrite(line, counts):
     """--flags: every flag updater call of a copied statement made inline (comments untouched)."""
-    if line.lstrip().startswith('/*'):
+    if FLAG_PREFIX not in line or line.lstrip().startswith('/*'):
         return line
 
     def sub(m):
@@ -326,29 +328,35 @@ def read_counts(paths, cpu=0):
     return counts
 
 
-def read_dispatch(path):
-    """Rows of one ARM9 dispatch table: list of (key, function name)."""
+def read_dispatch(path, counted=None):
+    """Return (key, name) pairs, optionally limited to observed (pc, mode)."""
     lines = path.read_text().splitlines()
-    data, validations, rows = {}, {}, []
+    spans, validations, rows = {}, {}, []
     i = 0
     while i < len(lines):
-        m = BYTES_START.match(lines[i])
-        if m:
+        line = lines[i]
+        if line.startswith('static const uint8_t ') and (m := BYTES_START.match(line)):
             j = lines.index('};', i)
-            data[m.group(1)] = bytes(int(x[:-1], 16) for x in re.findall(r'0x[0-9A-F]{2}u', ' '.join(lines[i + 1:j])))
+            spans[m.group(1)] = (i + 1, j)
             i = j + 1
             continue
-        m = VALIDATION.match(lines[i])
-        if m:
-            validations[m.group(1)] = (int(m.group(2), 16), int(m.group(3)), m.group(4), int(m.group(6)))
-        m = ROW.match(lines[i])
-        if m:
-            rows.append((int(m.group(1), 16), int(m.group(2)), m.group(3), m.group(4)))
+        if line.startswith('static const NdsStaticValidation ') and (m := VALIDATION.match(line)):
+            validations[m.group(1)] = (m[2], m[3], m[4], m[6])
+        elif '{0x' in line and (m := ROW.match(line)):
+            pc, mode = int(m[1], 16), int(m[2])
+            if counted is None or (pc, mode) in counted:
+                rows.append((pc, mode, m[3], m[4]))
         i += 1
-    out = []
+    # Decode only byte arrays referenced by candidate rows. Several rows
+    # can share one validation. The caller still checks the full key.
+    out, hashes = [], {}
     for pc, thumb, fn, vname in rows:
         vaddr, vsize, bname, deps = validations[vname]
-        out.append(((pc, thumb, vaddr, vsize, deps, fnv(data[bname])), fn))
+        if bname not in hashes:
+            lo, hi = spans[bname]
+            octets = re.findall(r'0x([0-9A-F]{2})u', ' '.join(lines[lo:hi]))
+            hashes[bname] = fnv(bytes.fromhex(''.join(octets)))
+        out.append(((pc, thumb, int(vaddr, 16), int(vsize), int(deps), hashes[bname]), fn))
     return out
 
 
@@ -538,22 +546,62 @@ def acceptable(lines, pc):
 
 
 def wanted_bodies(path, names):
-    """Stream one bank C file; return fn -> full body lines for the wanted names."""
-    found, name, body = {}, None, None
-    with open(path, 'r', newline='') as source:
-        for raw in source:
-            line = raw.rstrip('\r\n')
-            if name is None:
-                m = FUNC_START.match(line)
-                if m and m.group(1) in names:
-                    name, body = m.group(1), []
-            elif line == '}':
-                found[name] = body
-                name = None
-                if len(found) == len(names):
+    """Skip unused functions without iterating over every line of large banks."""
+    found = {}
+    if not names:
+        return found
+    # The generator puts each definition and its closing brace at column
+    # zero. Keep partial lines across reads, and normalize CRLF as before.
+    pending = ''
+    fragments = []
+    name = None
+    with open(path, 'r') as source:
+        while True:
+            chunk = source.read(1024 * 1024)
+            data = pending + chunk
+            if not chunk:
+                if not pending:
                     break
-            else:
-                body.append(line)
+                data += '\n'
+            start = 0
+            while True:
+                if name is not None:
+                    end = data.find('\n}\n', start)
+                    if end < 0:
+                        # Only the last two characters can start a closing
+                        # delimiter split across reads. Scan each chunk once.
+                        keep = max(start, len(data) - 2)
+                        fragments.append(data[start:keep])
+                        start = keep
+                        break
+                    body = data[start:end]
+                    if fragments:
+                        fragments.append(body)
+                        body = ''.join(fragments)
+                        fragments.clear()
+                    found[name] = body.split('\n')[1:]
+                    if len(found) == len(names):
+                        return found
+                    name = None
+                    start = end + 3
+                if not data.startswith('void ', start):
+                    pos = data.find('\nvoid ', start)
+                    if pos < 0:
+                        start = data.rfind('\n') + 1
+                        break
+                    start = pos + 1
+                end = data.find('\n', start)
+                if end < 0:
+                    break
+                match = FUNC_START.match(data[start:end])
+                if match and match.group(1) in names:
+                    name = match.group(1)
+                    start = end
+                else:
+                    start = end + 1
+            if not chunk:
+                break
+            pending = data[start:]
     return found
 
 
@@ -732,9 +780,11 @@ def build_cpu(src, cpu, profile, a):
     if not total:
         return 'no row counts'
     candidates = {}
+    counted = {(key[0], key[1]) for key in counts}
     for stem in bank_stems(src, cpu, profile):
-        for key, fn in read_dispatch(src / (stem + '_dispatch.c')):
-            candidates.setdefault(key, []).append((fn, stem))
+        for key, fn in read_dispatch(src / (stem + '_dispatch.c'), counted):
+            if key in counts:
+                candidates.setdefault(key, []).append((fn, stem))
     executed, unmatched, ambiguous, key_of = [], 0, 0, {}
     for key, count in counts.items():
         fns = candidates.get(key, [])

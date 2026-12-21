@@ -87,7 +87,68 @@ static void check_initial(){
     initial_size(1000,1040,w,h);CHECK(w==960 && h==600);
 }
 
+static void check_map_dial(){
+    MapDialSwitch dial;
+    bool classic=false;
+    // The second press can arrive after a geometry request has been sent.
+    // A cancelled request must not displace the last matching picture.
+    for(bool start:{false,true}){
+        MapDialSwitch switching;
+        bool info=start;
+        const auto current=start?MapDialSwitch::native:MapDialSwitch::shifted;
+        const auto late=start?MapDialSwitch::shifted:MapDialSwitch::native;
+        switching.present(current,info);
+        switching.toggle(info);
+        switching.present(current,info);
+        switching.toggle(info);
+        CHECK(switching.present(current,info));
+        CHECK(!switching.present(late,info));
+        CHECK(!switching.present(late,info));
+        CHECK(switching.position==current && info==start);
+        CHECK(switching.present(current,info));
+        CHECK(switching.position==current && info==start);
+        switching.toggle(info);switching.toggle(info);
+        CHECK(switching.present(MapDialSwitch::absent,info));
+        CHECK(!switching.draining && info==start);
+        switching.present(current,info);
+        switching.toggle(info);switching.toggle(info);switching.toggle(info);
+        CHECK(switching.present(late,info) && info!=start);
+        switching.toggle(info);switching.toggle(info);
+        switching={}; // F8 clears the previous display's cancellation
+        CHECK(switching.present(current,info) && switching.position==current);
+    }
+    dial.present(true,classic);
+    dial.toggle(classic);
+    CHECK(dial.pending && !classic);
+    dial.present(true,classic); // an already submitted world-map frame
+    CHECK(dial.pending && !classic);
+    dial.present(false,classic);
+    CHECK(!dial.pending && classic);
+    dial.toggle(classic);CHECK(!classic);
+    dial.present(true,classic);
+    dial.toggle(classic);dial.toggle(classic);
+    dial.present(false,classic);
+    CHECK(!dial.pending && !classic);
+    dial.toggle(classic);CHECK(classic); // unshifted screens switch immediately
+    dial.present(MapDialSwitch::native,classic);
+    dial.toggle(classic);
+    CHECK(dial.returning && classic);
+    dial.present(MapDialSwitch::native,classic);
+    CHECK(dial.returning && classic);
+    dial.present(MapDialSwitch::shifted,classic);
+    CHECK(!dial.returning && !classic);
+    dial.toggle(classic);
+    dial.present(MapDialSwitch::native,classic);
+    CHECK(classic && !dial.pending);
+    dial.toggle(classic);dial.toggle(classic);
+    CHECK(classic && !dial.returning);
+    dial.toggle(classic);
+    dial.present(MapDialSwitch::absent,classic); // left the map
+    CHECK(!classic && !dial.returning);
+}
+
 int main(){
+    check_map_dial();
     check_parse();check_sizes();check_reference_numbers();check_touch();check_initial();
     std::puts("dev_window_layout: all checks passed");
     return 0;

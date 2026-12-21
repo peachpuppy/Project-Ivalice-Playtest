@@ -65,6 +65,8 @@ void dev_geometry_set_hidden_ui(const int* rects,int count);
 void dev_geometry_set_presented_ui(int mode);
 /* The presentation the current 16:9 rows were rendered for (0 none, 1 card, 2 plain roster). */
 int dev_geometry_presented_mode(void);
+/* Dial metadata for this picture: 0 absent, 1 shifted wide, 2 native map. */
+int dev_geometry_shifted_dial(void);
 unsigned dev_geometry_ui_groups(const DevUiGroup** groups);
 /* Widescreen battle backdrop (IVALICE_DEV_WIDE_BACKDROP=1 with IVALICE_DEV_WIDE;
  * presentation only). Far screen-space background quads that end exactly at

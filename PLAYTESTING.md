@@ -9,11 +9,16 @@ a ROM.** You build the game yourself from a copy of a cartridge you own.
 
 ## Easiest: the Windows playtest package
 
-If you received the **Project Ivalice Playtest** ZIP, you do not need anything on this page:
-unzip it, run `Setup.cmd`, select your own game file, and play with
-`Project Ivalice (Widescreen).exe`, which Setup creates.
-It bundles a compiler, Python and the translator, downloads nothing, and builds the game
-on your PC from your own file (about 5-15 minutes on most PCs, longer on older ones). Its `README.txt` has the details.
+Extract **Project-Ivalice-Playtest.zip** into a new folder. Run `Setup.cmd`, select your own
+supported game dump, then launch `Project Ivalice (Standard).exe` or try the experimental
+`Project Ivalice (Widescreen).exe`. Setup bundles the compiler, Python and translator.
+A fresh v0.4.6 install took 22 minutes 36 seconds on our test laptop. Your time will vary.
+The ZIP's `README.txt` has the controls and save instructions.
+
+Before updating, save normally in the game and close it. Keep your previous installation
+until you've checked that your save loads. Quick states don't carry over between versions.
+Only open one copy at a time. Different layouts and installations share the same regular save,
+so a second session could overwrite your progress.
 
 The rest of this page builds from the repository instead (for developers).
 
@@ -125,9 +130,9 @@ and says so.
 
 ## SteamOS / Linux
 
-The game runs on Linux (it has been played on a SteamOS handheld), but `build_from_rom.py` has not
-been tested on Linux yet, so there is no supported Linux setup in this release. Windows first; Linux
-instructions will follow.
+The v0.4.6 game source passed six reference cases on native Linux in a developer environment.
+The Windows ZIP does not include a Linux installer. Physical controls, touch and audible
+sound on a SteamOS handheld still need testing on this version.
 
 ## Reporting problems
 

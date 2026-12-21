@@ -33,6 +33,8 @@ int dev_video_wide_effect_visible(void);
 const uint32_t* dev_video_presented_wide(unsigned screen,unsigned* width);
 /* v0.4.3: the presentation the last completed frame's 16:9 rows were rendered for (dev_geometry_presented_mode). */
 int dev_video_presented_ui_mode(void);
+/* Completed picture: 0 no map dial, 1 shifted wide, 2 native position. */
+int dev_video_shifted_dial(void);
 /* Presentation-only internal render scale (IVALICE_DEV_RENDER_SCALE=2..4, default 1 = off): the
  * presented lower screen at that many times the DS resolution. Pixels that show the 3D layer
  * unchanged come from the sharper 3D render; all others (2D layers, blends) are enlarged with

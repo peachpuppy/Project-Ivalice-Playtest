@@ -503,14 +503,16 @@ static std::array<melonDS::Polygon,8*dev_ui::panel_copies_max+1> area_fill_poly;
 static unsigned area_fill_base,area_fill_count; // v0.4: panel copies appended to this frame's list (removed at the next VBlank)
 static unsigned overworld_frames; // v0.4: frames whose overworld map was moved to fill the 16:9 view
 static unsigned world_dial_frames; // v0.4.3: frames whose world-map dial moved with the 16:9 edge (move_world_dial)
+static int world_dial_state;
+extern "C" int dev_geometry_shifted_dial(void){return world_dial_state;}
 static unsigned area_panel_frames; // v0.4: frames whose area-map location panel was re-laid (restyle_area_map)
 static unsigned config_frames;     // v0.4.0: frames whose Config help box was re-laid (restyle_config)
 static unsigned save_text_frames;  // v0.4.0: frames whose Save/Load page text was set at DS spacing (save_page_text)
 static unsigned save_header_frames; // v0.4.0: frames whose Save/Load header bar spans the 16:9 width (restyle_save_header)
-static void widen_menu_fill(int extra){
+static void widen_menu_fill(int extra,melonDS::Polygon* only=nullptr){
     auto& gpu=device();const int width=static_cast<int>(gpu.GetRenderWidth());bool any=false;
-    for(unsigned i=0;i<gpu.RenderNumPolygons;++i){
-        melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
+    for(unsigned i=0;i<(only?1u:gpu.RenderNumPolygons);++i){
+        melonDS::Polygon* p=only?only:gpu.RenderPolygonRAM[i];
         if(p->Degenerate || p->NumVertices!=4 || p->PerspectiveProjection || !((p->TexParam>>26)&7u))continue;
         int32_t z=INT32_MAX;for(unsigned v=0;v<4;++v)z=std::min(z,p->FinalZ[v]);
         if(z<8000000 || z>=13700000)continue; // behind the map frame (~8.3M), nearer than battle terrain
@@ -540,14 +542,23 @@ extern "C" unsigned dev_geometry_stage_cards(){
 extern "C" unsigned dev_geometry_wide_scene(){
     constexpr int32_t world_depth=13700000; // battle terrain >= ~13.7M; screen cards and the area map are nearer
     auto& gpu=device();unsigned n=0;
+    const int extra=static_cast<int>(gpu.GetRenderWidth()-256u)/2;
+    dev_ui::WorldMapLayers map;
     for(unsigned i=0;i<gpu.RenderNumPolygons;++i){
         const melonDS::Polygon* p=gpu.RenderPolygonRAM[i];
         if(p->Degenerate || !p->NumVertices)continue;
         int32_t z=INT32_MAX;for(unsigned v=0;v<p->NumVertices;++v)z=std::min(z,p->FinalZ[v]);
         n+=z>=world_depth && z<backdrop_depth;
+        if(!n && extra>0 && p->TexParam==0x2ee00000u && p->NumVertices==4 && !p->PerspectiveProjection){
+            int u0=INT32_MAX,u1=INT32_MIN;
+            for(unsigned v=0;v<4;++v){
+                const int u=p->Vertices[v]->TexCoords[0];
+                u0=std::min(u0,u);u1=std::max(u1,u);
+            }
+            if(map.observe(middle_box(p,extra),z,p->TexPalette,u0,u1,extra))return 1;
+        }
     }
     uint32_t tex=0,pal=0;
-    const int extra=static_cast<int>(gpu.GetRenderWidth()-256u)/2;
     if(n)return n;
     return (menu_seen || menu_frame(tex,pal) || (extra>0 && menu_backdrop(extra)))?1u:0u;
 }
@@ -1005,7 +1016,9 @@ static void restyle_save_header(int extra){ // counter save_header_frames is dec
 // ---- v0.4 region overworld: 16:9 camera limit (dev_ui::overworld_shift) ----
 struct OverworldScene {
     int shift=0,ui_bottom=192;
+    dev_ui::WorldMapLayers layers;
     melonDS::Polygon* map=nullptr;
+    melonDS::Polygon* fill=nullptr;
     std::array<melonDS::Polygon*,256> polys{};unsigned n=0; // scene polygons (non-card and card)
 };
 static bool flat_fill(const melonDS::Polygon* p){ // one colour spread wide (a few texels over > 200 px)
@@ -1016,7 +1029,7 @@ static bool flat_fill(const melonDS::Polygon* p){ // one colour spread wide (a f
 }
 // The overworld's map: a 16-colour quad from a 512-texel-wide texture at 1 texel per pixel,
 // at least 250x100, just in front of the backdrop (966-61 dumps: z 8.37M, texture 2ee00000).
-static bool overworld_map(const melonDS::Polygon* p,int extra,int& art_left){
+static bool overworld_map(melonDS::Polygon* p,int extra,int& art_left,melonDS::Polygon*& fill,dev_ui::WorldMapLayers& layers){
     if(p->Degenerate || p->NumVertices!=4 || ((p->TexParam>>26)&7u)!=3u || ((p->TexParam>>20)&7u)!=6u)return false;
     int32_t z=INT32_MAX;for(unsigned v=0;v<4;++v)z=std::min(z,p->FinalZ[v]);
     if(z<8300000 || z>=8400000)return false;
@@ -1026,6 +1039,11 @@ static bool overworld_map(const melonDS::Polygon* p,int extra,int& art_left){
     for(unsigned v=0;v<4;++v){const melonDS::Vertex* q=p->Vertices[v];
         umin=std::min<int>(umin,q->TexCoords[0]);umax=std::max<int>(umax,q->TexCoords[0]);
         if(q->FinalPosition[0]<xmin){xmin=q->FinalPosition[0];u_at_xmin=q->TexCoords[0];}xmax=std::max(xmax,q->FinalPosition[0]);}
+    if(!p->PerspectiveProjection && dev_ui::world_map_fill(c,z,p->TexParam,umin,umax,extra))fill=p;
+    // The dial also belongs at the edge when clipping rounds a texture span
+    // just outside the camera's 1:1 tolerance. Leave the camera test intact.
+    if(!p->PerspectiveProjection && p->TexParam==0x2ee00000u)
+        layers.observe(c,z,p->TexPalette,umin,umax,extra);
     if(std::abs((umax-umin)-(xmax-xmin)*16)>16)return false;           // 1 texel per pixel
     art_left=xmin-extra-u_at_xmin/16;                                   // texture column 0, middle-256 x
     return true;
@@ -1033,7 +1051,12 @@ static bool overworld_map(const melonDS::Polygon* p,int extra,int& art_left){
 static void find_overworld(struct OverworldScene& ow,int extra){
     ow=OverworldScene{};
     auto& gpu=device();int art_left=0;
-    for(unsigned i=0;i<gpu.RenderNumPolygons && !ow.map;++i)if(overworld_map(gpu.RenderPolygonRAM[i],extra,art_left))ow.map=gpu.RenderPolygonRAM[i];
+    for(unsigned i=0;i<gpu.RenderNumPolygons && !(ow.map && ow.fill);++i){
+        int left=0;
+        if(overworld_map(gpu.RenderPolygonRAM[i],extra,left,ow.fill,ow.layers) && !ow.map){
+            ow.map=gpu.RenderPolygonRAM[i];art_left=left;
+        }
+    }
     if(!ow.map)return;
     ow.shift=dev_ui::overworld_shift(art_left,extra);
     if(!ow.shift)return;
@@ -1057,7 +1080,7 @@ static bool overworld_member(const OverworldScene& ow,const melonDS::Polygon* p)
 }
 // v0.4.3 world map: its dial (ring and dark face, dev_ui::world_dial_piece) moves with the 16:9 edge as one piece, so the
 // window edge cuts it where the DS screen edge does (dev_ui::world_dial_dx). Presentation only; it has no taps.
-static void move_world_dial(int extra){
+static void move_world_dial(int extra,bool apply=true){
     auto& gpu=device();
     static std::array<melonDS::Polygon*,128> dial;unsigned n=0; // ring, face and up to two layers of a long name
     for(unsigned i=0;i<gpu.RenderNumPolygons && n<dial.size();++i){
@@ -1068,8 +1091,10 @@ static void move_world_dial(int extra){
         if(dev_ui::world_dial_piece(middle_box(p,extra),z,letter))dial[n++]=p;
     }
     if(!n)return;
+    if(!apply){world_dial_state=2;return;}
     move_poly_list(dial.data(),n,dev_ui::world_dial_dx(extra),0); // pieces drawn as strips share vertices: each moves once
     if(poly_dump_now)std::fprintf(stderr,"DEV_WORLD_DIAL pieces=%u dx=%d\n",n,dev_ui::world_dial_dx(extra));
+    world_dial_state=1;
     ++world_dial_frames;
 }
 static std::array<DevUiGroup,32> ui_moved{};static unsigned ui_moved_count;
@@ -1125,9 +1150,25 @@ constexpr int32_t ui_layer_depth=3000000; // HUD cards ~0.4M-0.6M, target cursor
 // v0.4.3: the cards the previous shifted frame moved (dev_ui::remember_moved); presentation only.
 static std::array<dev_ui::Moved,dev_ui::max_moved> ui_prev_moved;static int ui_prev_moved_n;
 static void shift_ui(){
+    world_dial_state=0;
     ui_moved_count=0;
     if(poly_dump_now)std::fprintf(stderr,"DEV_UI_SHIFT active=%u width=%u\n",ui_shift,device().GetRenderWidth());
-    if(!ui_shift){ui_prev_moved_n=0;return;}
+    if(!ui_shift){
+        ui_prev_moved_n=0;
+        // Classic view: tag the native dial without transforming any vertices.
+        // This also handles entering or leaving the map while classic is open.
+        auto& native=device();
+        if(!menu_seen && native.GetRenderWidth()>256u){
+            const int side=static_cast<int>(native.GetRenderWidth()-256u)/2;
+            int left=0;melonDS::Polygon* fill=nullptr;dev_ui::WorldMapLayers layers;
+            for(unsigned i=0;i<native.RenderNumPolygons;++i){
+                if(overworld_map(native.RenderPolygonRAM[i],side,left,fill,layers) || fill || layers.paired()){
+                    move_world_dial(side,false);break;
+                }
+            }
+        }
+        return;
+    }
     auto& gpu=device();
     const int extra=static_cast<int>(ui_shift),mid=static_cast<int>(gpu.GetRenderWidth()-256u)/2;
     if(mid!=extra){ui_prev_moved_n=0;return;}
@@ -1226,8 +1267,9 @@ static void shift_ui(){
     if(framed)restyle_area_map(extra,ftex,fpal); // v0.4: region badge with the corner; location panel re-laid
     if(framed)restyle_config(extra);               // v0.4.0: System menu > Config help box across the 16:9 frame
     if(menu_backdrop_count)restyle_save_header(extra); // v0.4.0: Save/Load header bar across the 16:9 width (owner choice A)
+    if(ow.fill)widen_menu_fill(extra,ow.fill); // the frame is gone, but the backing can still stop short
     limit_overworld_camera(ow,extra);              // v0.4: the overworld's map fills the 16:9 view at its west end
-    if(!frame_found && ow.map)move_world_dial(extra); // v0.4.3: the world map's dial with the 16:9 edge, whole as on the DS
+    if(!frame_found && (ow.map || ow.fill || ow.layers.paired()))move_world_dial(extra);
 }
 extern "C" void dev_geometry_set_ui_shift(unsigned extra){ui_shift=extra;}
 extern "C" void dev_geometry_set_ui_shift_left_only(int px){ui_shift_left_only=px>0?px:0;}

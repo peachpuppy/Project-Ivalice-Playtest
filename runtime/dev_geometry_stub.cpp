@@ -5,6 +5,7 @@ void dev_geometry_set_ui_shift_left_only(int){}
 void dev_geometry_set_hidden_ui(const int*,int){}
 void dev_geometry_set_presented_ui(int){}
 int dev_geometry_presented_mode(void){return 0;}
+int dev_geometry_shifted_dial(void){return 0;}
 unsigned dev_geometry_ui_groups(const DevUiGroup** groups){if(groups)*groups=nullptr;return 0;}
 #include "dev_video.h"
 #include "dev_snapshot.h"

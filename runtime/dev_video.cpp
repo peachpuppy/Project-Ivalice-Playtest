@@ -84,6 +84,7 @@ static void verify_effect_light();
 static std::vector<uint32_t> wide3d_attr[2];
 static uint64_t wide3d_backdrop[2][2];static uint32_t wide3d_clear_id[2];static unsigned wide3d_world[2],wide3d_cards[2];
 static int wide3d_presented[2]; // v0.4.3: the presentation the frame's 16:9 rows were rendered for (dev_geometry_presented_mode)
+static int wide3d_dial[2]; // follows the same completed picture, not the next geometry request
 static uint64_t completed_frames_for_wide();
 const uint32_t* nds_gpu3d_line(int y){
     if(dev_geometry_enabled()){
@@ -92,7 +93,8 @@ const uint32_t* nds_gpu3d_line(int y){
             if(frame.size()==static_cast<size_t>(wide3d_width)*192u)
                 std::memcpy(frame.data()+static_cast<size_t>(y)*wide3d_width,dev_geometry_wide_line(y),wide3d_width*sizeof(uint32_t));
             if(!y){wide3d_world[completed_frames_for_wide()&1u]=dev_geometry_wide_scene();wide3d_cards[completed_frames_for_wide()&1u]=dev_geometry_stage_cards();
-                   wide3d_presented[completed_frames_for_wide()&1u]=dev_geometry_presented_mode();}
+                   wide3d_presented[completed_frames_for_wide()&1u]=dev_geometry_presented_mode();
+                   wide3d_dial[completed_frames_for_wide()&1u]=dev_geometry_shifted_dial();}
             const unsigned slot=static_cast<unsigned>(completed_frames_for_wide()&1u);
             std::vector<uint32_t>& attr=wide3d_attr[slot];
             if(attr.size()==static_cast<size_t>(wide3d_width)*192u){
@@ -450,6 +452,7 @@ static void verify_effect_light(){
         static_cast<unsigned long long>(completed_frames),rows,different);
 }
 int dev_video_presented_ui_mode(void){return completed_frames?wide3d_presented[(completed_frames-1u)&1u]:0;}
+int dev_video_shifted_dial(void){return completed_frames?wide3d_dial[(completed_frames-1u)&1u]:0;}
 const uint32_t* dev_video_presented_wide(unsigned screen,unsigned* width){
     if(width)*width=256u;
     if(screen>=2 || !completed_frames)return nullptr;

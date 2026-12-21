@@ -1,31 +1,26 @@
 # Project Ivalice: FFTA2 as a native PC game
 
-This is a hobby project to bring *Final Fantasy Tactics A2* to PC properly. Not an emulator: the
-game's own code gets translated and compiled into a real Windows program, on your own PC, from
-your own cartridge copy.
+Project Ivalice turns your own copy of *Final Fantasy Tactics A2* into a native Windows game.
+Setup translates and compiles the game on your PC.
 
-I’m an FFTA2 fan, not a developer. I’m making this port with AI coding tools (Claude Code and OpenAI Codex).
+I’m an FFTA2 fan learning as I go. Claude Code and OpenAI Codex write and debug much of the
+code. I direct the work and playtest builds.
 
-The big extra is an optional **widescreen mode**: one 16:9 screen with the battle, town and menu
-layouts redrawn to fit, instead of two little DS screens side by side. Widescreen is a work in
-progress: for a polished playthrough from start to finish, play the original two-screen layout.
+**Standard** keeps the two original screens side by side. I recommend it for a full playthrough.
+**Widescreen** combines battles, towns and menus into one 16:9 view. It's still experimental.
 
-It's playable from New Game well into the story, and I'm looking for playtesters to find what
-breaks.
+**New in v0.4.6** — Widescreen keeps the world map edges covered during transitions, shows the
+full name confirmation and all ten auction results, and opens the Quick Save warning on Cancel.
 
-**New in v0.4.5** — Unit Info, Equipment, Change Jobs and Set Abilities now share the same widescreen roster. Long item names wrap, and the selection crystal stays visible in larger parties. Quick loads remember the screen width, and a fix keeps temporary menu graphics out of new quick saves.
-
-Keep an ordinary in-game save before updating. This update cannot repair a quick save that was already damaged.
-
-[v0.4.5 release notes](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.5) | [Previous release](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.4)
+[v0.4.6 release notes](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.6) | [Previous release](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.5)
 
 ## Download and play (Windows 10/11, 64-bit)
 
-> [!WARNING]
-> **Widescreen mode is an early work in progress.** Many screens are still being converted, some
-> menus use placeholder layouts, and some effects or panels may look wrong. If you want a polished
-> game from start to finish, **play Standard (the original two screens)**. Try Widescreen if you're
-> curious how it looks, and please report what you find.
+> [!IMPORTANT]
+> **Updating?** Save in the game, close it and extract the new ZIP into a fresh folder.
+> Keep the old installation until you've checked your save. F5 quick states don't carry
+> over between versions. Open only one copy of the game at a time, even across versions
+> or layouts. Closing a second session can overwrite newer progress.
 
 
 **Required game version:** You need your own legally obtained North American (USA) DS
@@ -37,31 +32,27 @@ checksum and rejects other dumps. We don’t supply ROMs or game files.
 1. Download **Project-Ivalice-Playtest.zip** from the
    [latest release](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/latest)
    (about 150 MB) and unzip it.
-2. Double-click `Setup.cmd`, pick your own game file and wait for the progress bar (about
-   5-15 minutes on many PCs, around 20 minutes on our test laptop). It needs about 6 GB of free space while building and about 1 GB
-   afterwards. Nothing is downloaded. Setup uses all CPU cores at low priority, so your PC stays usable
-   but fans may get loud.
+2. Double-click `Setup.cmd` and pick your game file. One fresh install of v0.4.6 took
+   **22 minutes 36 seconds** on our test laptop. Your time will vary. Allow about 6 GB of
+   free space during setup and 1 GB afterwards. Setup runs locally and downloads nothing.
 3. Double-click **`Project Ivalice (Standard).exe`** (the original two screens; recommended) or
    `Project Ivalice (Widescreen).exe` (16:9, early work in progress; see the warning above). Setup
    creates both on your PC.
 
 In the game window: hold **Esc** for about 1.5 seconds to quit, **F11** for full screen,
 **F5 / F8** to save / load a quick state (also in the State menu), and **Settings > Controls** to
-change keyboard or gamepad buttons. Your saves are kept in `%LOCALAPPDATA%\ProjectIvalice`, with
-automatic backups; sessions have no time limit. Quick states are a convenience: always save in the
-game too, because states don't carry over to a new version. More details are in the ZIP's `README.txt`. Building from
-source instead: [PLAYTESTING.md](PLAYTESTING.md).
+change keyboard or gamepad buttons. Your regular save is `%LOCALAPPDATA%\ProjectIvalice\saves\current.bin`.
+The launcher keeps up to 20 previous saves in the adjacent `backups` folder. Sessions have no time limit.
+See the ZIP's `README.txt` for controls and [PLAYTESTING.md](PLAYTESTING.md) for source builds.
 
-**Antivirus warnings:** Setup creates new, unsigned programs on your PC. Some antivirus tools
-flag brand-new unsigned programs by mistake, often under a generic name like "Malware.AI".
-If yours does, please open an issue with the antivirus name and the file name. Only restore
-the file if you downloaded the ZIP from this page's Releases. The source of everything Setup
-builds is in this repository.
+**Antivirus warnings** — Setup creates unsigned programs on your PC. If you see a warning,
+pause installation and report the antivirus product, detection name and filename in an issue.
+You can compare the ZIP's SHA-256 checksum with the one in the release notes.
 
 ## Known issues
 
-- **Widescreen is a work in progress.** Some screens and effects still show their 4:3 origins;
-  please report them (see below).
+- In Widescreen, some Dispatch prompts still use both screens. The default title,
+  credits and some story scenes can have side borders. Some effects still appear in 4:3.
 - Brief slowdowns are possible during busy enemy turns on slower PCs.
 - Emulator saves were tested with melonDS 1.1 and DeSmuME 0.9.13 only; flashcarts are untested.
 - Windows only for now (see Status).
@@ -87,12 +78,13 @@ form and a screenshot: it helps us find every screen that still needs converting
 Project Ivalice is a static recompilation of *Final Fantasy Tactics A2: Grimoire of the Rift*
 (DS). The game's own ARM9 and ARM7 machine code is translated to C ahead of time and
 compiled into a native x86-64 program. There is no emulator CPU in the play loop. DS hardware
-(2D/3D graphics, sound, timers, cartridge) is modelled by a small runtime, and every speed-up is
-checked against a reference interpreter: same instruction counts, same screens, same save bytes.
-For example, the battle test runs 1,769,923,743 game instructions and must match to the last one.
-That proves the game logic is unchanged; it can't catch an awkward menu, a hitch or a sound
-problem, which is what playtesters and real-window checks are for. Widescreen changes one thing the
-game calculates (how much of the battlefield it draws), so it is checked against its own reference.
+(2D/3D graphics, sound, timers and cartridge) is modelled by a runtime.
+
+For v0.4.6, six reference cases passed on both Windows and native Linux. They covered a battle
+start and a town/shop sequence with three worker settings. Each platform matched all 96 screen
+checks, the expected instruction counts and save fingerprints. These checks cover specific
+sequences. They can't establish how every menu looks or how the game feels to play.
+Widescreen draws extra terrain, so recorded inputs can play out differently from Standard.
 
 **No game data is included and no ROMs will ever be provided.** You build it from your own cartridge.
 **Want to play? See [PLAYTESTING.md](PLAYTESTING.md).**
@@ -101,9 +93,9 @@ game calculates (how much of the battlefield it draws), so it is checked against
 
 | | |
 |---|---|
-| Story | Played from New Game well into the campaign in one continuous developer run (23 quests, job changes, ability mastery). The ending and credits were checked only with imported late-game saves. |
-| Windows x86-64 | Main platform; fully playable. |
-| Linux / SteamOS | Builds natively by hand on one handheld PC and matches Windows exactly in our tests; no Linux package or player setup yet. |
+| Story | An earlier developer run went from New Game through the credits and reloaded a Game Complete save after restarting. Some battles used test assists. A full unassisted run on v0.4.6 is unverified. |
+| Windows x86-64 | The downloadable playtest targets Windows 10 and 11. |
+| Linux / SteamOS | Native Linux passed the reference tests. The ZIP and Setup are Windows-only. Handheld controls, touch and audio still need testing on this version. |
 | Widescreen 16:9 | Opt-in, work in progress: one screen with redrawn layouts for battles, towns, shops and most menus. Some screens still rough. |
 | Speed | Full speed on a typical laptop (about 60 fps in our busiest battle test); brief slowdowns possible in busy enemy turns on slower PCs. |
 

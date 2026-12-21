@@ -32,7 +32,7 @@ int dev_window_left_edge_hud(const DevWindow*);
 int dev_window_presented_ui(const DevWindow*);
 /* v0.4.3: the presentation this frame's 16:9 rows were rendered for (dev_video_presented_ui_mode); called before
    dev_window_present_wide. */
-void dev_window_presented_frame(DevWindow*,int mode);
+void dev_window_presented_frame(DevWindow*,int mode,int shifted_dial);
 /* Read-only view of ARM9 main RAM (0x02000000, 4 MiB) for presentation
  * panels that show game values (shop Buy details). The viewer never writes it. */
 void dev_window_guest_ram(DevWindow*,const uint8_t* main_ram);

@@ -270,6 +270,31 @@ inline bool menu_fill(const Card& c,int texels,int extra){
     const int w=c.x1-c.x0+1;
     return c.y0<=0 && c.y1>=191 && c.x0<=0 && c.x1>=255 && (c.x0>-extra || c.x1<255+extra) && texels*16<=w;
 }
+// The area frame disappears one picture before the overworld reaches 1:1.
+// Even then the flat backing spans the old screen and uses a sliver near the
+// right edge of the 512-wide map texture. Coordinates u are in sixteenths.
+inline bool world_map_fill(const Card& c,int32_t z,uint32_t tex,int u0,int u1,int extra){
+    return z==8384000 && ((tex>>26)&7u)==3u && ((tex>>20)&7u)==6u &&
+           u0==504*16 && u1>u0 && u1<=512*16 && menu_fill(c,(u1-u0+15)/16,extra);
+}
+// During load and skyferry travel there is no area frame. The full-width
+// backing samples the last eight columns of the same texture as the map.
+// Unlike world_map_fill this only identifies a scene. It moves no vertices.
+struct WorldMapLayers {
+    int32_t backing=0,art=0;
+    uint32_t backing_palette=0,art_palette=0;
+    bool paired() const {return art && backing-art==16384 && backing_palette==art_palette;}
+    bool observe(const Card& c,int32_t z,uint32_t palette,int u0,int u1,int extra){
+        if(extra<=0 || c.y0>0 || c.y1<191 || c.x0>0 || c.x1<255)return false;
+        if((z==8384000 || z==8373760) && c.x0<=-extra && c.x1>=255+extra &&
+           u0>=504*16 && u1>u0 && u1<=512*16){
+            backing=z;backing_palette=palette;
+        }else if((z==8367616 || z==8357376) && u1-u0>=250*16){
+            art=z;art_palette=palette;
+        }
+        return paired();
+    }
+};
 // New x for a frame vertex at old x (vertex units: exclusive right edge).
 inline int frame_vertex_x(FramePiece k,int x,int left_end,int right_end,int extra){
     switch(k){

@@ -586,6 +586,58 @@ class RegionBlocks(unittest.TestCase):
         tool.main(['--package', str(self.src), '--out', str(self.out), '--counts', str(self.counts), '--coverage', '1.0', *extra])
         return json.loads((self.out / 'region-bank.json').read_text())
 
+    def test_dispatch_filter_preserves_variants_and_shared_bytes(self):
+        table = self.src / 'test_dispatch.c'
+        table.write_text("""static const uint8_t g_validation_one_bytes[] = {
+    0x00u,0xFFu,
+    0xA2u,0x13u,
+};
+static const NdsStaticValidation g_validation_one = {0x02000000u, 4u, g_validation_one_bytes, 0, 0u};
+static const NdsStaticValidation g_validation_two = {0x02000010u, 4u, g_validation_one_bytes, 0, 1u};
+    {0x02000000u, 0u, first, &g_validation_one},
+    {0x02000000u, 1u, thumb, &g_validation_one},
+    {0x02000000u, 0u, other, &g_validation_two},
+    {0x02000004u, 0u, unused, &g_validation_one},
+""")
+        digest = tool.fnv(bytes([0, 255, 162, 19]))
+        rows = [((BASE, 0, BASE, 4, 0, digest), 'first'),
+                ((BASE, 1, BASE, 4, 0, digest), 'thumb'),
+                ((BASE, 0, BASE + 16, 4, 1, digest), 'other'),
+                ((BASE + 4, 0, BASE, 4, 0, digest), 'unused')]
+        self.assertEqual(tool.read_dispatch(table), rows)
+        self.assertEqual(tool.read_dispatch(table, {(BASE, 0)}), [rows[0], rows[2]])
+        self.assertEqual(tool.read_dispatch(table, set()), [])
+
+    def test_wanted_bodies_multiple_chunks(self):
+        bank = self.src / 'long.c'
+        # A selected body crosses several reads, ends at the boundary,
+        # and is immediately followed by a second selected function.
+        header = 'void first(void) {\n'
+        line = ' ' * (3 * 1024 * 1024 - len(header) - 2)
+        bank.write_bytes((header + line + '\n}\nvoid second(void) {\n    done();\n}').encode())
+        self.assertEqual(tool.wanted_bodies(bank, {'first', 'second'}),
+                         {'first': [line], 'second': ['    done();']})
+        bank.write_bytes((header + line).encode())
+        self.assertEqual(tool.wanted_bodies(bank, {'first'}), {})
+
+    def test_wanted_bodies_boundaries(self):
+        bank = self.src / 'boundary.c'
+        header = 'void chosen(void) {'
+        expected = {'chosen': ['    if (x) {', '    }', '', '    return;'], 'last': []}
+        body = '\n'.join([header, *expected['chosen'], '}', 'void last(void) {', '}'])
+        # Split the declaration prefix, name, body, and closing delimiter
+        # across the 1 MiB read boundary. The last brace has no newline.
+        for cut in (1, 5, 11, len(header), body.index('\n}\n') + 1, body.index('\n}\n') + 2):
+            preamble = 'void ignored(void) {\n}\n'
+            text = preamble + ' ' * (1024 * 1024 - cut - len(preamble) - 1) + '\n' + body
+            bank.write_bytes(text.encode())
+            self.assertEqual(tool.wanted_bodies(bank, set(expected) | {'absent'}), expected)
+        for newline in ('\n', '\r\n', '\r'):
+            bank.write_bytes(body.replace('\n', newline).encode())
+            self.assertEqual(tool.wanted_bodies(bank, set(expected)), expected)
+        bank.write_text(header + '\n    incomplete;')
+        self.assertEqual(tool.wanted_bodies(bank, {'chosen'}), {})
+
     def test_package_rows_and_code(self):
         receipt = self.derive()
         self.assertEqual(receipt['regions'], 2)           # authored loop + copy-bank pair

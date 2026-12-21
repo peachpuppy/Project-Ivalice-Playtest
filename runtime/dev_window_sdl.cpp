@@ -35,6 +35,8 @@
 #include "dev_system_config.hpp"
 #include "dev_system_slots.hpp"
 #include "dev_system_transition.hpp"
+#include "dev_quick_save.hpp"
+#include "dev_wide_sheets.hpp"
 #include "dev_window_capture.hpp"
 #include "dev_window_shop.hpp"
 #include "dev_shop_cards.hpp"
@@ -312,6 +314,9 @@ struct DevWindow {
     SystemPage system_page=SystemPage::none;
     viewer_system_transition::State system_transition;
     viewer_system_slots::State system_slots;
+    viewer_quick_save::State quick_save;
+    viewer_wide_sheets::LedgerExit ledger_exit;
+    viewer_wide_sheets::NamePrompt name_prompt;
     viewer_clan::Layout system_hits;
     std::vector<uint32_t> system_canvas,system_paper;
     bool shop_panel=false,shop_logged=false;
@@ -328,6 +333,8 @@ struct DevWindow {
     // v0.4.3 B + rework: the presentation this frame's 16:9 rows were rendered for, and the matching Unit Info picture
     // (dev_unit_info_view.hpp; as Windows).
     int frame_presented=0;
+    viewer_layout::MapDialSwitch map_dial;
+    int incoming_dial=0;
     viewer_unit_info::Presenter unit_view;
     viewer_selected_unit::View selected_unit;
     viewer_party_equipment::View party_equipment;
@@ -585,7 +592,7 @@ bool audio_audible(const DevWindow* window) {
 void cancel_pointer(DevWindow* window){window->touch.cancel();}
 void toggle_info(DevWindow* window){
     if(bidding_view(window))cancel_pointer(window);
-    window->layout.info=!window->layout.info;
+    window->map_dial.toggle(window->layout.info);
 }
 void toggle_law(DevWindow* window){window->law_open=!window->law_open;window->hud.law_auto=0;}
 // Keyboard and gamepads merge into one held mask. A newly pressed button is
@@ -1187,7 +1194,7 @@ void update_menu_cards(DevWindow* window,bool wide,uint64_t frame){
                          window->party_equipment.visible || window->party_equipment.holding_parent;
     if(frame<window->frames || window->fitting_cards.visible || unit_card || bidding){
         window->clan_transition.reset();
-        window->system_slots={};
+        window->system_slots={};window->quick_save={};window->ledger_exit.reset();window->name_prompt.reset();
         window->system_transition={};
         window->system_page=DevWindow::SystemPage::none;
     }
@@ -1208,6 +1215,21 @@ void update_menu_cards(DevWindow* window,bool wide,uint64_t frame){
     using Page=DevWindow::SystemPage;
     window->system_page=Page::none;
     if(window->wide_mode && hud_mode(window) && window->law_assets.font.ok()){
+        if(viewer_quick_save::compose(window->quick_save,{window->guest_ram},frame,
+                                      {&window->law_assets},window->system_canvas,window->system_hits)){
+            window->ledger_exit.reset();window->name_prompt.reset();
+            window->system_page=Page::quick_save;
+            window->system_transition={};
+            window->system_slots={};
+            return;
+        }
+        if(viewer_wide_sheets::compose(window->ledger_exit,window->name_prompt,{window->guest_ram},
+                                        frame,upper,lower,{&window->law_assets},window->system_canvas,window->system_hits)){
+            window->system_page=Page::wide_sheet;
+            window->system_transition={};
+            window->system_slots={};
+            return;
+        }
         viewer_system_slots::update(window->system_slots,lower,wide?window->wide.data():nullptr,window->wide_w);
         const auto* paper=window->system_paper.empty()?nullptr:window->system_paper.data();
         const viewer_clan::DrawData data{&window->law_assets};
@@ -1503,9 +1525,11 @@ int dev_window_present_wide(DevWindow* window,const uint32_t* upper,const uint32
     if(!window || !upper || !lower)return 0;
     uint64_t measured=dev_perf_clock();pump(window);check_quit_hold(window);
     if(window->closing) {dev_perf_add(DEV_PERF_WINDOW,measured);return 0;}
-    std::memcpy(window->pixels.data(),upper,256*192*sizeof(uint32_t));
-    std::memcpy(window->pixels.data()+256*192,lower,256*192*sizeof(uint32_t));
-    if(single_screen(window))observe_frame(window,upper,lower,lower_wide,lower_width,ui_groups,ui_count,frame);
+    if(window->map_dial.present(window->incoming_dial,window->layout.info)){
+        std::memcpy(window->pixels.data(),upper,256*192*sizeof(uint32_t));
+        std::memcpy(window->pixels.data()+256*192,lower,256*192*sizeof(uint32_t));
+        if(single_screen(window))observe_frame(window,upper,lower,lower_wide,lower_width,ui_groups,ui_count,frame);
+    }
     // A loaded save state (F8) moves the frame number back: drop short-tap latches set at
     // later frames, or those DS buttons stay pressed until the count catches up.
     if(frame<window->frames){window->latch_until.fill(0);window->touch.rewind();}
@@ -1570,7 +1594,8 @@ int dev_window_present_wide(DevWindow* window,const uint32_t* upper,const uint32
 // 1 while the viewer shows a widescreen battle (the runtime then moves the battle HUD pieces to the
 // widened edges); never in the classic view or while the Clan Trials card shows the game's 4:3 screen.
 int dev_window_wide_hud(const DevWindow* window) {
-    return window && hud_mode(window) && !classic_view(window) && !trials_view(window) && !house_view(window) &&
+    if(window && window->map_dial.returning && window->wide_mode && window->wide_w>256u)return 1;
+    return window && !window->map_dial.pending && hud_mode(window) && !classic_view(window) && !trials_view(window) && !house_view(window) &&
            viewer_hud::moves_edge_cards(window->hud,window->layout.info,static_cast<int>(window->wide_w),merchant_layout(window));
 }
 // v0.4.3 (owner, Dec 12): the Change Jobs accept card's portrait and HP card at the 16:9 left edge (as Windows).
@@ -1581,7 +1606,9 @@ int dev_window_presented_ui(const DevWindow* window) {
            window->selected_unit.visible || window->ability_cards.holding_parent || window->party_equipment.holding_parent ||
            window->selected_unit.holding_parent || window->selected_unit.preparing || window->unit_view.bridge)?1:window->plain_roster.visible?2:0;
 }
-void dev_window_presented_frame(DevWindow* window,int mode) {if(window)window->frame_presented=mode;}
+void dev_window_presented_frame(DevWindow* window,int mode,int shifted_dial){
+    if(window){window->frame_presented=mode;window->incoming_dial=shifted_dial;}
+}
 int dev_window_left_edge_hud(const DevWindow*) {
     return 0; // v0.4.3: the portrait and HP card move in the presented picture only (dev_window_presented_ui)
 }
@@ -1609,6 +1636,7 @@ unsigned dev_window_take_state_request(DevWindow* window) {
 void dev_window_snapshot_loaded(DevWindow* window){
     if(!window)return;
     window->pacing.snapshot_loaded();
+    window->map_dial={};window->incoming_dial=0;
     if(window->bidding_page==viewer_auction_bidding::Presentation::modal)cancel_pointer(window);
     window->clan_transition.reset();
     window->fitting_cards.reset();
@@ -1628,7 +1656,7 @@ void dev_window_snapshot_loaded(DevWindow* window){
     window->bidding_page=viewer_auction_bidding::Presentation::native;
     window->bidding_has_picture=false;
     window->system_transition={};
-    window->system_slots={};
+    window->system_slots={};window->quick_save={};window->ledger_exit.reset();window->name_prompt.reset();
     window->system_page=DevWindow::SystemPage::none;
     window->presented_single=false;
 }

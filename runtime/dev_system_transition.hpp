@@ -9,7 +9,7 @@ namespace viewer_system_transition {
 using Canvas=viewer_system_slots::Canvas;
 using viewer_clan::DrawData;
 using viewer_clan::Layout;
-enum class Page {none,menu,config,slots,cover,overlay};
+enum class Page {none,menu,config,slots,cover,overlay,quick_save,wide_sheet};
 constexpr int corner_left=238; // Includes the outline of the expanding Main button rectangle.
 struct State {
     Page last=Page::none;

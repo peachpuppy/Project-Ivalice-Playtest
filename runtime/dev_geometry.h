@@ -5,6 +5,7 @@
 extern "C" {
 #endif
 int dev_geometry_enabled(void);
+const uint8_t* dev_terrain_memory(uint32_t address,unsigned bytes);
 int dev_geometry_wide_effect_active(void);
 void dev_geometry_reset(void);
 void dev_geometry_shutdown(void);
@@ -25,6 +26,18 @@ const uint32_t* dev_geometry_attributes(int);
 void dev_geometry_set_width(unsigned width);
 unsigned dev_geometry_width(void);
 const uint32_t* dev_geometry_wide_line(int);
+/* A summon over both DS screens (dev_two_screen_scene.hpp) is drawn in the width of the whole scene, which is wider
+ * than the 16:9 picture of one screen. dev_geometry_width() and the lines above keep giving the normal 16:9 picture:
+ * the middle of the wider one.
+ * dev_geometry_set_scene(1), called before the VBlank swap: the next picture belongs to such a scene.
+ * dev_geometry_set_scene_view(): the window shows its 16:9 view (1) or another one (0).
+ * dev_geometry_shows_scenes(): 1 while somebody looks at scenes in 16:9: that view, or IVALICE_DEV_WIDE_SCENES=1 in a
+ * run without a window.
+ * dev_geometry_scene_line(): the whole row of the picture just finished, or NULL if it had the normal width. */
+void dev_geometry_set_scene(int on);
+void dev_geometry_set_scene_view(int on);
+int dev_geometry_shows_scenes(void);
+const uint32_t* dev_geometry_scene_line(int);
 /* Presentation-only internal render scale (runtime/dev_render_scale.hpp): the polygon list of
  * the picture just composed, drawn again at `scale` (1..4) times the DS resolution by the same
  * software rasterizer, in tiles. Call between the last scanline and the VBlank swap. Returns
@@ -51,8 +64,9 @@ unsigned dev_geometry_polygons(void);
  * coordinates, inclusive box, dx) so the viewer can map clicks back. */
 typedef struct DevUiGroup {int x0,y0,x1,y1,dx;} DevUiGroup;
 void dev_geometry_set_ui_shift(unsigned extra);
-/* v0.4.3: with a shift set and px > 0, move only the groups touching the left edge, by px (Change Jobs accept card). */
-void dev_geometry_set_ui_shift_left_only(int px);
+/* Read-only main RAM (4 MiB at 0x02000000), or NULL: the window list tells which edge an opening
+ * window belongs to before it reaches it (dev_ui_windows.hpp). */
+void dev_geometry_set_guest_ram(const uint8_t* main_ram);
 /* v0.4.3 (off by default, no caller yet): leave the game's UI pieces inside these rectangles (x0,y0,x1,y1 quads, DS
  * middle-256 coordinates, inclusive) out of the frame, except portrait art (dev_ui::hide_piece). count 0 turns it off.
  * Note for a production caller: the cards also read the game's windows from the lower screen (JOBS list, dialog
@@ -61,12 +75,28 @@ void dev_geometry_set_ui_shift_left_only(int px);
 void dev_geometry_set_hidden_ui(const int* rects,int count);
 /* v0.4.3 B + rework: 1 while a Unit Info card is up: the 16:9 picture (only) is rendered without the game's windows the
  * card replaces, and with the game's portrait and HP card at the 16:9 left edge; 2 for the plain Unit Info roster: only
- * that left-edge move. The guest's own render is unchanged. 0 off. */
+ * that left-edge move. The guest's own render is unchanged. 0 off.
+ * With 1 the request may carry room for a taller panel or a step to the right (scene_room::pack, dev_scene_room.hpp). */
 void dev_geometry_set_presented_ui(int mode);
-/* The presentation the current 16:9 rows were rendered for (0 none, 1 card, 2 plain roster). */
+/* 1: the window shows the 16:9 picture, so the game's full-screen pictures (dev_full_picture.hpp) are drawn
+ * for it a second time, wide. 0 (the default, and every headless run): nothing is drawn or measured. */
+void dev_geometry_set_full_pictures(int on);
+/* The page under the game's open Help box: from the next picture on, the lower screen is drawn once more without the
+ * Help window at this place (dev_page_under_help.hpp). 0 columns: nothing. dev_geometry_page_under_help_line() returns
+ * the DS's 256 pixels of a row in the 3D colour format, or NULL when this picture has none. */
+void dev_geometry_set_page_under_help(int x,int y,int columns,int rows);
+const uint32_t* dev_geometry_page_under_help_line(int y);
+enum { dev_full_picture_mode=4 };
+/* Presentation 5: the live scene with no window, word or card of the game's at all. A card of ours slides over it. */
+enum { dev_bare_scene_mode=5 };
+/* The presentation the current 16:9 rows were rendered for (0 none, 1 card, 2 plain roster, 3 Dispatch board,
+ * dev_full_picture_mode, dev_bare_scene_mode), and the room it was drawn with (scene_room::pack). */
 int dev_geometry_presented_mode(void);
 /* Dial metadata for this picture: 0 absent, 1 shifted wide, 2 native map. */
 int dev_geometry_shifted_dial(void);
+/* The area map's location panel in this picture, as the 16:9 view lays it out: the DS row of its top edge, or -1
+ * without one (other pages, no 16:9 HUD). Read only; the clan page on the map stands on it. */
+int dev_geometry_area_panel_top(void);
 unsigned dev_geometry_ui_groups(const DevUiGroup** groups);
 /* Widescreen battle backdrop (IVALICE_DEV_WIDE_BACKDROP=1 with IVALICE_DEV_WIDE;
  * presentation only). Far screen-space background quads that end exactly at

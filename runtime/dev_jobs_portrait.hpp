@@ -96,30 +96,6 @@ public:
         return selected;
     }
 
-    // The same match while the game fades the screen in or out: every colour is
-    // scaled by level/256, so compare with the scaled sample, a few steps apart.
-    const Portrait* match_faded(const uint32_t* lower, int level, unsigned stride=256) const {
-        if (!lower || stride<256 || level<64 || level>256) return nullptr;
-        const Portrait* selected = nullptr;
-        for (const auto& face : portraits) {
-            bool matches = true;
-            for (const auto& s : face.samples) {
-                const uint32_t got = lower[(s.screen/256)*stride+s.screen%256];
-                for (int shift=0; shift<24 && matches; shift+=8) {
-                    const int want = int((s.colour>>shift)&255u)*level/256;
-                    const int have = int((got>>shift)&255u);
-                    matches = have>=want-10 && have<=want+10;
-                }
-                if (!matches) break;
-            }
-            if (matches) {
-                if (selected) return nullptr;
-                selected = &face;
-            }
-        }
-        return selected;
-    }
-
     template<class Canvas>
     static void draw(const Portrait& face, const Canvas& canvas, int left, int bottom) {
         const int top = bottom - static_cast<int>(face.height);

@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include "dev_page_parts.hpp" // also Ram, the view of game memory
 #include "dev_window_layout.hpp"
 
 namespace viewer_shop {
@@ -41,17 +42,6 @@ namespace viewer_shop {
 using viewer_layout::Rect;
 using viewer_layout::screen_w;
 using viewer_layout::screen_h;
-
-// ---- read-only guest RAM view ---------------------------------------------
-constexpr uint32_t ram_base=0x02000000u,ram_size=0x400000u;
-struct Ram {
-    const uint8_t* p=nullptr;
-    bool ok(uint32_t a,uint32_t n) const{return p && a>=ram_base && a-ram_base<=ram_size && n<=ram_size-(a-ram_base);}
-    uint8_t u8(uint32_t a) const{return ok(a,1)?p[a-ram_base]:0;}
-    uint16_t u16(uint32_t a) const{return ok(a,2)?static_cast<uint16_t>(p[a-ram_base]|p[a-ram_base+1]<<8):0;}
-    uint32_t u32(uint32_t a) const{return ok(a,4)?static_cast<uint32_t>(u16(a)|static_cast<uint32_t>(u16(a+2))<<16):0;}
-    const uint8_t* at(uint32_t a) const{return p+(a-ram_base);}
-};
 
 constexpr uint32_t selected_item_addr=0x02132638u;
 // The merchant constructs this list before its slide begins and releases it
@@ -62,16 +52,6 @@ constexpr uint32_t list_widget_class=0x02107e68u;
 // The merchant keeps this control alive while switching between stock and
 // Item Info, but releases it when leaving Buy or Sell for the counter.
 constexpr uint32_t stock_info_control=0x02108378u;
-inline bool has_widget(const Ram& r,uint32_t type){
-    constexpr uint32_t widgets=0x02130fc8u,count_addr=0x021310a8u;
-    const uint32_t count=r.u32(count_addr);
-    if(count>28)return false;
-    for(uint32_t i=0;i<count;++i){
-        const uint32_t ptr=r.u32(widgets+4*i);
-        if(!(ptr&3u) && r.ok(ptr,4) && r.u32(ptr)==type)return true;
-    }
-    return false;
-}
 enum class Mode { unknown,buy,sell };
 struct Visit {uint32_t list=0; Mode mode=Mode::unknown;};
 inline Visit merchant_visit(const Ram& r,uint32_t previous_list,bool use_widget_list=false){
@@ -83,11 +63,25 @@ inline Visit merchant_visit(const Ram& r,uint32_t previous_list,bool use_widget_
         if(!use_widget_list)return {};
         // An extra shop control (seen at the shield counter) shifts the list
         // widget down one slot. Look only among the game's active widgets.
-        if(!has_widget(r,list_widget_class))return {};
+        if(!viewer_parts::has_part(r,list_widget_class))return {};
     }
     const uint32_t mode=r.u32(list+4);
     if(mode>1)return {};
     return {list,mode?Mode::sell:Mode::buy};
+}
+// The player has left Buy or Sell for the counter: the game closes the list, and soon has it no more. It keeps the visit
+// itself (list_ptr_addr) for about 40 pictures longer, until the merchant's menu comes back.
+inline bool is_list_closed(const Ram& ram) {
+    const viewer_parts::OpenParts open = viewer_parts::open_parts(ram);
+    if (!open.readable) {
+        return false;
+    }
+    for (const viewer_parts::OpenPart& part : open) {
+        if (part.kind == list_widget_class && !viewer_parts::part(ram, part.object).closing) {
+            return false;
+        }
+    }
+    return true;
 }
 constexpr uint32_t item_table_addr=0x022F8C40u;
 // v0.4 fix: an item's three "job" bytes (0x1B..0x1D) are rows of sysdata member
@@ -154,46 +148,49 @@ inline uint32_t find_group(const Ram& r,int count){
     return 0;
 }
 
-// Character `b` of the game's list (UTF-8; byte 1 = first character), as
-// ASCII, or '?' for characters the panel font does not have (accents).
-inline char charset_char(const Ram& r,uint32_t charset,uint8_t b){
-    if(b>=1 && b<=charset_head_len)return charset_head[b-1];
-    if(!charset || b==0)return '?';
-    uint32_t a=charset;int index=1;
-    for(int guard=0;guard<1024 && r.ok(a,1);++guard){
-        const uint8_t u=r.u8(a);
-        if(u==0)break;
-        const int size=u<0x80?1:(u>>5)==6?2:(u>>4)==14?3:(u>>3)==30?4:1;
-        if(index==b)return u>=0x20 && u<0x7f?static_cast<char>(u):'?';
-        a+=static_cast<uint32_t>(size);++index;
-    }
+// Panel text is one byte per character: ASCII, and every other character of the game's own list (168 with ASCII, the same
+// list for all its languages). Letters and marks of Latin-1 keep their place (0xA1-0xFF); OE, oe, the low quotation mark,
+// the dashes and the trade mark have theirs from Windows-1252, the rest takes free bytes. dev_window_law.hpp's codepoint()
+// is the way back to the game's font. '?' = not in the game's list.
+constexpr char symbol_up='\x01',symbol_down='\x02',symbol_le='\x03',symbol_ge='\x04';
+struct PanelByte {uint32_t cp;uint8_t byte;};
+constexpr PanelByte panel_bytes[]={
+    {0x2191,0x01},{0x2193,0x02},{0x2264,0x03},{0x2265,0x04},{0xFF05,'%'},{0xFF1C,'<'},{0xFF1E,'>'},
+    {0x0152,0x8C},{0x0153,0x9C},{0x201E,0x84},{0x2013,0x96},{0x2014,0x97},{0x2122,0x99},{0x2190,0x80},{0x2192,0x81},
+    {0x266A,0x82},{0x2260,0x83},{0x3010,0x85},{0x3011,0x86},{0x32A7,0x87},{0x32A8,0x88},{0x32A5,0x89},{0x32A4,0x8A},{0x0348,0x8B},
+};
+inline char panel_byte(uint32_t cp){
+    if((cp>=0x20 && cp<0x7F) || (cp>=0xA1 && cp<=0xFF))return static_cast<char>(static_cast<uint8_t>(cp));
+    for(const PanelByte& p:panel_bytes)if(p.cp==cp)return static_cast<char>(p.byte);
     return '?';
 }
-// The card font (viewer_law) draws the game's arrows as '' (up) and
-// '' (down); keep them in ability names such as "Attack↑" instead of
-// '?'. Older fonts without these glyphs still fall back to '?'.
-constexpr char symbol_up='',symbol_down='';
-inline char ability_char(const Ram& r,uint32_t charset,uint8_t b){
-    if((b>=1 && b<=charset_head_len) || !charset || b==0)return charset_char(r,charset,b);
+// The letter without its accent, for the small panel font, which has none.
+inline char plain_letter(char c){
+    static constexpr char base[]="AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPsaaaaaaaceeeeiiiidnooooo/ouuuuypy"; // 0xC0-0xFF
+    const unsigned u=static_cast<uint8_t>(c);
+    return u>=0xC0?base[u-0xC0]:u==0x8C?'O':u==0x9C?'o':u==0xA1?'!':u==0xBA?'o':u==0x96 || u==0x97?'-':c;
+}
+// Code point of character `b` of the game's list (UTF-8; byte 1 = first character).
+inline uint32_t charset_cp(const Ram& r,uint32_t charset,uint8_t b){
+    if(b>=1 && b<=charset_head_len)return static_cast<uint8_t>(charset_head[b-1]);
+    if(!charset || !b)return '?';
     uint32_t a=charset;int index=1;
     for(int guard=0;guard<1024 && r.ok(a,1);++guard){
         const uint8_t u=r.u8(a);
-        if(u==0)break;
+        if(!u)break;
         const int size=u<0x80?1:(u>>5)==6?2:(u>>4)==14?3:(u>>3)==30?4:1;
         if(index==b){
-            if(size==3 && r.ok(a,3) && u==0xE2 && r.u8(a+1)==0x86){
-                if(r.u8(a+2)==0x91)return symbol_up;
-                if(r.u8(a+2)==0x93)return symbol_down;
-            }
-            return charset_char(r,charset,b);
+            if(size==1)return u;
+            if(!r.ok(a,static_cast<uint32_t>(size)))return '?';
+            uint32_t cp=u&(0x7Fu>>size);
+            for(int k=1;k<size;++k)cp=cp<<6|(r.u8(a+static_cast<uint32_t>(k))&0x3Fu);
+            return cp;
         }
         a+=static_cast<uint32_t>(size);++index;
     }
     return '?';
 }
-// Normal panels use printable ASCII. Callers whose font supports game symbols
-// can supply their own character mapping; both use the same table and control codes.
-template<char (*character)(const Ram&,uint32_t,uint8_t)=charset_char>
+inline char charset_char(const Ram& r,uint32_t charset,uint8_t b){return panel_byte(charset_cp(r,charset,b));}
 inline void decode(const Ram& r,uint32_t charset,uint32_t group,int index,char* out,int cap){
     out[0]=0;
     if(cap<2 || !group || index<0 || index>=static_cast<int>(r.u16(group)))return;
@@ -204,7 +201,7 @@ inline void decode(const Ram& r,uint32_t charset,uint32_t group,int index,char* 
         const uint8_t b=r.u8(group+off+i);
         if(b==0)break;
         if(b>=0xC0){++i;if(b==0xC0)out[n++]=' ';continue;} // C0 = new line
-        out[n++]=character(r,charset,b);
+        out[n++]=charset_char(r,charset,b);
     }
     out[n]=0;
 }
@@ -281,17 +278,27 @@ inline bool item_info(const uint32_t* lower){
 // three hovered items; differ on the roster, the fitting room and the shop lists). Every tab
 // (Edged Weapons ... Items; 966-80): the black outlines of the two tab arrows, not the tab title
 // (the Items tab's short title moved the old (44,12) probe off its letter).
+// Lower-screen columns are DS columns of the corrected 16:9 picture (runtime/dev_wide_clip.hpp,
+// tools/prepare_dev_soft3d_source.py): the right tab arrow, drawn right of the screen centre, arrives one
+// column further right than in the old picture (outline 246 -> 247, tab 250 -> 251). Probes inside
+// panels that span the whole screen (list header, rims, description box) did not need to move.
+// The list panel ends on row 110 in English and on row 112 in Spanish, with the description box as much lower:
+// how many rows lower, or -1 when the panel's end is not there.
+inline int item_list_drop(const uint32_t* lower,uint32_t face=0x203886){
+    for(int d=0;d<=4;++d)if(close_to(px(lower,64,110+d),face))return d;
+    return -1;
+}
 inline bool item_list(const uint32_t* lower){
     return lower && close_to(px(lower,70,39),0x3865ba) && close_to(px(lower,200,39),0x3865ba) &&
-           close_to(px(lower,64,110),0x203886) && close_to(px(lower,250,12),0xe7a634) &&
-           close_to(px(lower,8,12),0x000000) && close_to(px(lower,246,12),0x000000);
+           item_list_drop(lower)>=0 && close_to(px(lower,251,12),0xe7a634) &&
+           close_to(px(lower,8,12),0x000000) && close_to(px(lower,247,12),0x000000);
 }
 // The same Item List dimmed under the game's own box: the first-visit hint ("Press (Y) to sort
 // items by type.") and the sort question ("Sorting will change the order ... Proceed?"). Dimmed
 // list body and corner tab, the box's teal, the dimmed description box (966-80, every frame of
 // both boxes; none of 3432 other captured lower screens).
 inline bool item_list_dimmed(const uint32_t* lower){
-    return lower && close_to(px(lower,64,110),0x0c183c) && close_to(px(lower,250,12),0x694d18) &&
+    return lower && item_list_drop(lower,0x0c183c)>=0 && close_to(px(lower,251,12),0x694d18) &&
            close_to(px(lower,200,36),0x247d86) && close_to(px(lower,196,150),0x142830) && close_to(px(lower,250,150),0x142830);
 }
 // Upper screen: the blue item page (ITEM label and stat list).
@@ -313,11 +320,38 @@ inline int item_top_light(const uint32_t* s){
     return level;
 }
 
+// That page as it looks at full light, so that the signs and the AP of its abilities can be read while it fades. The
+// colours they are told by come back exactly.
+inline std::vector<uint32_t> item_top_at_full_light(const uint32_t* upper, int light) {
+    constexpr int full_light = 256;
+    constexpr int rounding = 20; // a dark page has few steps between two colours
+    constexpr std::array<uint32_t, 6> known_colours{0xfbfbeb, 0x10baaa, 0x0082a2, 0x00598a, 0x00ebdb, 0x3028aa};
+    std::vector<uint32_t> page(upper, upper + 256 * 192);
+    if (light <= 0 || light >= full_light) {
+        return page;
+    }
+    for (uint32_t& pixel : page) {
+        uint32_t bright = 0;
+        for (const int shift : {0, 8, 16}) {
+            const int channel = static_cast<int>((pixel >> shift) & 255);
+            bright |= static_cast<uint32_t>(std::min(255, (channel * full_light + light / 2) / light)) << shift;
+        }
+        const auto known = std::find_if(known_colours.begin(), known_colours.end(),
+                                        [&](uint32_t colour) { return close_to(bright, colour, rounding); });
+        pixel = known == known_colours.end() ? bright : *known;
+    }
+    return page;
+}
+
 // Upper screen: the Item List's L page, "HIGHLIGHTED JOBS CAN EQUIP THIS ITEM." (966-80; none of
 // 3494 other captured upper screens).
+// The three cells (first, last of the top row; Thief) are red when that job can equip the item, and a red cell's right
+// end is dark (recorded Dec 22: 0-59 of 64 columns are red in its top row). The footer is read below its words, which
+// stand at 128,180 in Spanish.
 inline bool item_jobs(const uint32_t* upper){
-    return upper && close_to(px(upper,60,4),0x185161) && close_to(px(upper,250,4),0x185161) && close_to(px(upper,4,100),0x185161) &&
-           close_to(px(upper,20,184),0x001841) && close_to(px(upper,240,184),0x001841) && close_to(px(upper,128,180),0x001841);
+    const auto cell=[&](int x,int y){return close_to(px(upper,x,y),0x185161) || close_to(px(upper,x,y),0xd35138);};
+    return upper && cell(56,4) && cell(250,4) && cell(4,100) &&
+           close_to(px(upper,20,184),0x001841) && close_to(px(upper,240,184),0x001841) && close_to(px(upper,128,189),0x001841);
 }
 
 // ---- tracker ------------------------------------------------------------------
@@ -335,11 +369,15 @@ struct Tracker {
     unsigned unseen=0;      // frames since the list or Item Info was last seen
     bool unit_list=false;   // v0.4: the Unit Info menu's Item List (blue panel, no A/B bar)
     bool jobs_page=false;   // v0.4: that list with the game's L job page on the upper screen (shown in the panel's place)
+    bool list_next=false;   // the list of the Unit Menu's Item List is up in memory, which the screens show one picture later
+    bool player_left=false; // the visit is over, only the game has not cleared it yet (is_list_closed)
     static constexpr unsigned hold_frames=12,scan_frames=120,bridge_frames=60;
     bool reserve_layout() const{return visit.list!=0 || (active && item.ok);}
     void clear_detail(){
         shown_id=-1;item=Item{};detail_ready=false;++version;
     }
+    // The visit is over at once, without the pictures an open page is kept through (a soft reset).
+    void leave(){clear_detail();visit={};active=player_left=stock_info_open=unit_list=jobs_page=list_next=false;hold=unseen=0;}
     void find_text(const Ram& r){
         if(!charset_ok(r,charset))charset=0;
         if(!group_ok(r,item_names,item_name_count))item_names=0;
@@ -353,13 +391,21 @@ struct Tracker {
         if(!ability_names)ability_names=find_group(r,ability_name_count);
         if(!job_names)job_names=find_group(r,job_name_count);
     }
-    void update(const uint32_t* upper,const uint32_t* lower,const uint8_t* ram,bool allow_fading_merchant=false){
+    // item_list_up: viewer_unit_pages::items(ram).list. The panel is see-through, and behind some units its colours are not
+    // the ones looked for here: a second visit then had no values (Dec 22).
+    void update(const uint32_t* upper,const uint32_t* lower,const uint8_t* ram,bool allow_fading_merchant=false,bool item_list_up=false){
         const Ram r{ram};
+        const bool listed_by_memory=list_next;
+        const bool listed=item_list(lower) || item_list_dimmed(lower) || listed_by_memory;
+        list_next=item_list_up;
         const bool list=buy_list(lower);
         const bool top=item_top(upper);
-        const bool start=(list || item_list(lower) || item_list_dimmed(lower)) && top;
+        // The game turns the upper screen dark and shows the item's page there only when the list is in its place. Memory
+        // has the item from the first picture on, so its values need not wait and appear all at once in a card at rest.
+        const bool start=((list || listed) && top) || listed_by_memory;
         const Visit current=merchant_visit(r,visit.list,allow_fading_merchant);
-        stock_info_open=allow_fading_merchant && current.list && has_widget(r,stock_info_control);
+        player_left=current.list && is_list_closed(r);
+        stock_info_open=allow_fading_merchant && current.list && viewer_parts::has_part(r,stock_info_control);
         if(current.list!=visit.list || current.mode!=visit.mode){
             clear_detail();hold=unseen=0;active=false;
             visit=current;
@@ -377,8 +423,7 @@ struct Tracker {
             // game's ITEM page above; kept through its sort box, its R "Item Info" card (the same
             // card as the shop's Item Info page, so that page no longer ends it) and the game's
             // L job page (which the window then shows in the panel's place).
-            const bool listed=item_list(lower) || item_list_dimmed(lower);
-            const bool unit=listed && top;
+            const bool unit=(listed && top) || listed_by_memory;
             const bool jobs=unit_list && item_jobs(upper);
             // The game's own list (or card) below is enough to keep it: the upper screen spends a few
             // frames between the ITEM page and the job page (966-83 laptop window: the 12-frame hold
@@ -400,14 +445,15 @@ struct Tracker {
         const uint32_t id=r.u32(selected_item_addr);
         // v0.4 (owner: every Item List screen): the Items tab (Potion 412 ...) lists things that are
         // not equipment; like the game's own ITEM page, the panel then shows their name and icon only.
-        const bool plain=unit_list && id>static_cast<uint32_t>(equipment_last) && id<static_cast<uint32_t>(item_name_count);
+        // The shop's Items tab and Sell Loot have them too (Dec 23: Item Info was without a name there).
+        const bool plain=(unit_list || visit.list) && id>static_cast<uint32_t>(equipment_last) && id<static_cast<uint32_t>(item_name_count);
         const int want=id>=1 && (id<=static_cast<uint32_t>(equipment_last) || plain)?static_cast<int>(id):0;
         if(want==shown_id && (!item.ok || item.name[0]))return;
         Item it=plain?plain_item(want):read_item(r,want);
         if(it.ok){
             decode(r,charset,item_names,it.id,it.name,name_cap);
             for(int k=0;k<it.ability_count;++k){
-                decode<ability_char>(r,charset,ability_names,it.ability[k],it.ability_name[k].data(),name_cap);
+                decode(r,charset,ability_names,it.ability[k],it.ability_name[k].data(),name_cap);
                 decode(r,charset,job_names,it.job[k],it.job_name[k].data(),name_cap);
             }
         }
@@ -541,9 +587,12 @@ constexpr Glyph glyphs[]={
     {'!',{"#","#","#","#","#",".","#"}},
     {'?',{".###.","#...#","...#.","..#..","..#..",".....","..#.."}},
     {'&',{".##..","#..#.","#.#..",".#...","#.#.#","#..#.",".##.#"}},
+    {'=',{"....","....","####","....","####","....","...."}},
+    {symbol_up,{"..#..",".###.","#.#.#","..#..","..#..","..#..","..#.."}}, // five R and P abilities end with it (Attack, Defense ...)
 };
 constexpr int glyph_rows=9,line_h=10;
 inline const Glyph* glyph(char c){
+    c=plain_letter(c);
     for(const Glyph& g:glyphs)if(g.c==c)return &g;
     for(const Glyph& g:glyphs)if(g.c=='?')return &g;
     return nullptr;
@@ -685,7 +734,7 @@ struct PageArt {
     std::array<uint32_t,page_art_palettes*16> rgb{};     // 0x00RRGGBB
     bool ok() const{return tiles.size()==static_cast<size_t>(page_art_tiles*page_art_tile_bytes);}
     bool set(const uint8_t* t,size_t tn,const uint8_t* pal,size_t pn){
-        tiles.clear();
+        tiles.clear();english.clear();
         if(!t || !pal || tn!=static_cast<size_t>(page_art_tiles*page_art_tile_bytes) || pn!=page_art_palettes*32u)return false;
         for(size_t k=0;k<rgb.size();++k){
             const unsigned c=static_cast<unsigned>(pal[2*k]|pal[2*k+1]<<8);
@@ -694,6 +743,25 @@ struct PageArt {
         }
         tiles.assign(t,t+tn);
         return true;
+    }
+    // The pictures on the page that are words, in another language: 'UIW2' / 'UIW3', the two headings (tiles 35..50) and
+    // the passive ability's badge (196..199). They take the English ones' places, so every page draws them as before.
+    static constexpr int word_tiles=20;
+    static constexpr int word_tile(int k){return k<16?35+k:180+k;}
+    std::vector<uint8_t> english;                        // the English ones, while another language's are in their place
+    void show_words(const std::vector<uint8_t>& other){  // empty (or not whole): English
+        if(!ok())return;
+        const auto put=[&](const std::vector<uint8_t>& from){
+            for(int k=0;k<word_tiles;++k)
+                std::copy_n(from.begin()+k*page_art_tile_bytes,page_art_tile_bytes,tiles.begin()+word_tile(k)*page_art_tile_bytes);
+        };
+        if(!english.empty()){put(english);english.clear();}
+        if(other.size()!=static_cast<size_t>(word_tiles*page_art_tile_bytes))return;
+        for(int k=0;k<word_tiles;++k){
+            const auto at=tiles.begin()+word_tile(k)*page_art_tile_bytes;
+            english.insert(english.end(),at,at+page_art_tile_bytes);
+        }
+        put(other);
     }
     // Colour index (0 = transparent) of a w-wide sprite starting at `tile` (tiles in rows, as the game maps them).
     int at(int tile,int w,int x,int y) const{

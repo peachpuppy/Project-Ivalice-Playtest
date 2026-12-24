@@ -82,6 +82,8 @@ Exact GPL license retained at docs/licenses/GPL-3.0-ndsrecomp.txt. Upstream sour
 
 2026-11-27 (owner approval, docs/DECISIONS.md): tools/prepare_dev_soft3d_source.py stages reviewed opt-in edits to the pinned runner/vendor/melonds/GPU3D_Soft.cpp into the build tree only (dev-soft3d-source/), checked by pinned-source and result SHA-256; CMake compiles that staged copy instead of the pinned file. The pinned checkout is unchanged and no melonDS file is copied into this repository; only the GPL-3.0-or-later edit fragments live in the prepare script (SPDX header, melonDS attribution: copyright 2016-2024 melonDS team; ndsrecomp modifications copyright 2026 Matthew Stanley). The staged file keeps melonDS's own copyright and licence header.
 
+2026-12-21: the same tool stages runner/vendor/melonds/GPU3D.cpp the same way (five edits, for exact widescreen columns). Its clipping and projection helper, runtime/dev_wide_clip.hpp, restates melonDS code for a wider view and is GPL-3.0-or-later with the same attribution (copyright 2016-2024 melonDS team; ndsrecomp modifications copyright 2026 Matthew Stanley).
+
 
 ## 2026-11-11 standalone cartridge backup component - MIT
 
@@ -129,3 +131,5 @@ project Python extending the emitter-format recognition above. Their tests use
 fictional authored overlays; no game or upstream implementation is imported.
 The pinned external translator and existing software-3D licensing scope remain
 unchanged.
+
+2026-12-23: the same tool also stages runner/vendor/melonds/GPU3D_Soft.h (dev-soft3d-header/) with one edit (the widest picture the renderer can draw, 448 to 684 columns), and GPU3D.cpp got three edits for the same number. Same licence and attribution as above; the pinned checkout stays unchanged.

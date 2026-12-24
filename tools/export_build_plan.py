@@ -1,7 +1,7 @@
 """Developer tool: turn a working clang/MinGW CMake+Ninja build of the game into a portable build plan.
 
 usage: export_build_plan.py --build B --repo R --package P --upstream U --toolchain T --out PLAN.json [--cpu0-parts N]
-       export_build_plan.py --from-plan OLD.json [--cpu0-parts N] [--no-auto-import] --out PLAN.json   (rewrite an existing plan)
+       export_build_plan.py --from-plan OLD.json [--cpu0-parts N] [--no-auto-import] [--add-bank BANK ...] --out PLAN.json   (rewrite an existing plan)
 
 The plan is what tools/build_game_portable.py replays on a player's PC without CMake, Ninja or
 Visual Studio. It holds only file names, compiler flags and placeholders ({repo}, {package},
@@ -120,6 +120,37 @@ def add_no_auto_import(plan):
     return plan
 
 
+BANK_NAME = re.compile(r'copy_cpu([01])_\d+')
+
+
+def add_bank(plan, bank):
+    """Compile and link one more copied-code bank: the steps of the last copy bank of the same CPU, renamed.
+
+    The new objects are linked straight after that bank's, the place profile.cmake gives them."""
+    match = BANK_NAME.fullmatch(bank)
+    if not match:
+        raise SystemExit('not a copy bank name: ' + bank)
+    suffixes = ('.c', '_dispatch.c', '_identity.c')
+    srcs = [job['src'] for job in plan['compile']]
+    if any('{package}/' + bank + s in srcs for s in suffixes):
+        raise SystemExit('the plan already compiles ' + bank)
+    last = [m[1] for m in (re.fullmatch(r'\{package\}/(copy_cpu%s_\d+)_identity\.c' % match[1], s) for s in srcs) if m][-1]
+    at = [srcs.index('{package}/' + last + s) for s in suffixes]
+    rsp = plan['link']['rsp']
+    outs = [plan['compile'][i]['out'] for i in at]
+    if at != list(range(at[0], at[0] + 3)) or outs[0] not in rsp or rsp[rsp.index(outs[0]):][:3] != outs:
+        raise SystemExit('unexpected steps for ' + last)
+
+    def rename(text):
+        return re.sub(r'/%s(?=(?:_dispatch|_identity)?\.c)' % last, '/' + bank, text)
+    new = [{'src': rename(job['src']), 'out': rename(job['out']), 'argv': [rename(x) for x in job['argv']]}
+           for job in plan['compile'][at[0]:at[0] + 3]]
+    plan['compile'][at[2] + 1:at[2] + 1] = new
+    end = rsp.index(outs[2]) + 1
+    rsp[end:end] = [job['out'] for job in new]
+    return plan
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     for k in ('build', 'repo', 'package', 'upstream', 'toolchain'):
@@ -132,6 +163,8 @@ def main():
                     help='rewrite this existing plan (--cpu0-parts, --no-auto-import) instead of reading a ninja build')
     ap.add_argument('--no-auto-import', action='store_true',
                     help='with --from-plan: add ' + NO_AUTO_IMPORT + ' to every clang compile step (see add_no_auto_import)')
+    ap.add_argument('--add-bank', action='append', default=[], metavar='BANK',
+                    help='with --from-plan: also compile and link this copied-code bank (see add_bank); repeatable')
     a = ap.parse_args()
     if a.from_plan:
         plan = json.loads(a.from_plan.read_text(encoding='utf-8'))
@@ -141,6 +174,8 @@ def main():
             split_cpu0_jobs(plan, a.cpu0_parts)
         if a.no_auto_import:
             add_no_auto_import(plan)
+        for bank in a.add_bank:
+            add_bank(plan, bank)
         write_plan(plan, a.out)
         return
     missing = [k for k in ('build', 'repo', 'package', 'upstream', 'toolchain') if getattr(a, k) is None]

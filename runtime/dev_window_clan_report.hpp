@@ -14,18 +14,6 @@ inline bool report_page(const uint32_t* lower){
     return rules>=12;
 }
 
-inline int report_button_shift(const uint32_t* lower){
-    // The B key has a black circular outline against opaque gold. Its left
-    // edge registers the entire right-hand group even on an empty map cell.
-    const auto light=[](uint32_t p){return int((p>>16)&255)+int((p>>8)&255)+int(p&255);};
-    int native=0,wide=0;
-    for(const int y:{180,184,186}){
-        const uint32_t* row=lower+y*256;
-        native+=light(row[229])-light(row[230]);
-        wide+=light(row[228])-light(row[229]);
-    }
-    return wide>native?-1:0;
-}
 inline bool report_letter(uint32_t color){
     color&=0xffffffu;
     return color==0x3c1c1c || color==0xdfd7cf;
@@ -45,7 +33,7 @@ inline int report_line(const uint32_t* src,Rect r,std::vector<uint32_t>& canvas,
     std::array<std::pair<int,int>,16> lines{};
     int count=0;
     while(first<r.w){
-        int end=std::min(r.w,first+available);
+        int end=std::min(r.w,first+centre_room(r.x+first,available));
         if(end<r.w && ink[end]){
             // The title font sometimes joins adjacent glyph outlines. A
             // multi-column space is still a reliable break between words.
@@ -120,14 +108,11 @@ inline void report_board(const uint32_t* lower,std::vector<uint32_t>& canvas,Lay
 
 inline void draw_report(const uint32_t*,const uint32_t* lower,std::vector<uint32_t>& canvas,
                         Layout& hits,const DrawData& data){
-    label(canvas,data,23,23,"Quest Report",0x532b23,0x8b4630,0xffdda2);
+    label(canvas,data,23,23,data.word(viewer_words::quest_report),0x532b23,0x8b4630,0xffdda2);
     card(canvas,9,44,260,141);
     report_board(lower,canvas,hits);
     card(canvas,271,45,101,138);
 
-    // The wide renderer can shift right-hand sprites one source pixel left.
-    // The opaque B outline registers the rank, second item and return pill.
-    const int shift=report_button_shift(lower);
     constexpr int left=276,available=91;
     const int title_end=report_line(lower,{7,141,195,12},canvas,left,51,available);
     if(!title_end){
@@ -136,17 +121,17 @@ inline void draw_report(const uint32_t*,const uint32_t* lower,std::vector<uint32
     }
     // The smaller RANK type is drawn with a separate three-ink palette.
     for(int y=139;y<153;++y)for(int x=201;x<249;++x){
-        const uint32_t pix=lower[y*256+x+shift],rgb=pix&0xffffffu;
+        const uint32_t pix=lower[y*256+x],rgb=pix&0xffffffu;
         if(rgb==0x4d1c1c || rgb==0xc78665 || rgb==0x963c2c || rgb==0xffffe7)
             canvas[(title_end+y-139)*width+left+x-201]=pix;
     }
     const int rule=title_end+16;
     band(canvas,left,rule,available,1,0xbd9b65);
-    label(canvas,data,left,rule+1,"Rewards",0xe1c985,0xc3ad76,0x315a50);
+    label(canvas,data,left,rule+1,data.word(viewer_words::rewards),0xe1c985,0xc3ad76,0x315a50);
     int top=rule+17,spill=0;
     for(int row=0;row<2;++row)for(int col=0;col<2;++col){
-        const int sx=col?146+shift:28,sy=157+16*row;
-        const int right=col?250+shift:128;
+        const int sx=col?146:28,sy=157+16*row;
+        const int right=col?250:128;
         const Rect name{sx,sy-1,right-sx,14};
         int item_x=left,item_y=top;
         const int next=report_line(lower,name,canvas,left+17,top,available-17,179);

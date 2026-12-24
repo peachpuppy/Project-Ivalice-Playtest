@@ -1,4 +1,5 @@
 #include "dev_auction_bidding_state.hpp"
+#include "open_parts_fixture.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <vector>
@@ -17,11 +18,19 @@ int main(){
     bid::State state;
     auto update=[&](){return state.update(upper.data(),lower.data());};
     CHECK(update()==Page::native);
-    // The preview uses the inventory on the upper screen; a skipped round
-    // puts it below an unrelated graph. Neither should activate the bid card.
+    // The preview uses the inventory on the upper screen. A skipped round puts it
+    // below the other clans: both screens are shown, without the bid controls.
     paint(upper,bid::ledger_samples,16);CHECK(update()==Page::native);
     std::fill(upper.begin(),upper.end(),0x114488);paint(lower,bid::ledger_samples,16);
-    CHECK(update()==Page::native);
+    CHECK(update()==Page::watch && !state.input_ready && state.light==16);
+    for(int k=1;k<16;++k){ // the game fades both screens together
+        paint(lower,bid::ledger_samples,k);
+        CHECK(update()==Page::watch && state.light==k);
+    }
+    // A question or a hint on the board has no place in the card: both DS screens.
+    paint(lower,bid::ledger_samples,16);
+    for(int y=60;y<100;++y)for(int x=20;x<120;++x)lower[y*256+x]=y%2?0x963c2c:0xef6545;
+    CHECK(update()==Page::both);
     for(int k=1;k<16;++k){
         paint(upper,bid::board_samples,k);paint(lower,bid::ledger_samples,k);
         CHECK(update()==Page::hold && state.light==k && !state.input_ready);
@@ -51,16 +60,20 @@ int main(){
     paint(upper,bid::board_samples,16);paint(lower,bid::ledger_samples,16);
     CHECK(update()==Page::live);state.reset();CHECK(!state.input_ready && !state.light);
     CHECK(state.update(nullptr,lower.data())==Page::native);
-    // A matching moving/surviving native picture doesn't open a new visit;
+    // A matching moving/surviving native picture doesn't open the bidding;
     // the actual live object can occupy a different slot or be freed.
     std::vector<uint8_t> ram(4*1024*1024);
     const auto put=[&](uint32_t a,uint32_t value){
         for(unsigned b=0;b<4;++b)ram[a-0x02000000+b]=static_cast<uint8_t>(value>>(b*8));
     };
     const auto with_ram=[&](){return state.update(upper.data(),lower.data(),ram.data());};
-    CHECK(with_ram()==Page::native);
-    put(0x021310a8,3);put(0x02130fd0,0x02020000);put(0x02020000,0x02135ca4);
+    CHECK(with_ram()==Page::watch && !state.input_ready); // both pictures, no bid controls
+    set_open_part_count(put,3);put(0x02130fd0,0x02020000);put(0x02020000,0x02135ca4);
     CHECK(bid::guest_owner(ram.data()) && with_ram()==Page::live && !state.input_ready);
+    // The bidding page is found wherever it stands in the game's list.
+    move_open_part(put, 0x02020000, 2, 9);
+    CHECK(bid::guest_owner(ram.data()));
+    move_open_part(put, 0x02020000, 9, 2);
     constexpr uint32_t task=0x02040000,main_sp=task+0x1ffc;
     put(0x02125a28,0x02032000);put(0x02032014,task);
     put(task+0xc,0x0201de9c);put(task+0x48,0x0213659c);put(task+0x50,0x2000);
@@ -82,17 +95,47 @@ int main(){
     CHECK(gate(main_sp,0x0213d87d,0x0213d6cc,false));
     put(0x02032014,0x02032000);CHECK(!bid::bidding_loop(ram.data()));
     put(0x02032014,0xffffffff);CHECK(!bid::bidding_loop(ram.data()));
-    put(0x021310a8,2);CHECK(!bid::guest_owner(ram.data()));
+    set_open_part_count(put,2);CHECK(!bid::guest_owner(ram.data()));
     CHECK(with_ram()==Page::live && !state.input_ready);
     std::fill(upper.begin(),upper.end(),0x114488);
-    CHECK(with_ram()==Page::native);
+    CHECK(with_ram()==Page::watch);
+    // Passing in the middle of a round: the controller stays, the graph gives way to the
+    // other clans. One partial redraw is bridged, then the upper screen is live.
+    set_open_part_count(put,3);put(0x02130fd0,0x02020000);
+    paint(upper,bid::board_samples,16);CHECK(with_ram()==Page::live);
+    std::fill(upper.begin(),upper.end(),0x114488);
+    CHECK(with_ram()==Page::hold);
+    CHECK(with_ram()==Page::watch && !state.input_ready && with_ram()==Page::watch);
+    paint(upper,bid::board_samples,16);CHECK(with_ram()==Page::live);
     put(0x021310a8,40);CHECK(!bid::guest_owner(ram.data()));
-    put(0x021310a8,3);put(0x02130fd0,0xffffffff);CHECK(!bid::guest_owner(ram.data()));
+    set_open_part_count(put,3);put(0x02130fd0,0xffffffff);CHECK(!bid::guest_owner(ram.data()));
     upper=dialog;std::fill(lower.begin(),lower.end(),0);
     put(0x02032014,task);put(task+0x3c,main_sp-32);put(main_sp-4,0x0213d860);
     state.reset();CHECK(with_ram()==Page::native); // Similar original dialog in another menu.
     put(0x02130fd0,0x02020000);
     state.reset();CHECK(with_ram()==Page::closing_modal && !state.input_ready);
+    CHECK(state.retire_area.x==72 && state.retire_area.w==112);
+    {   // The question in another language: the same rows, as wide as its words, only inside the game's own Retire call.
+        const auto ask=[&](Plane& p,int x,int w,int y=70,int h=52){
+            std::fill(p.begin(),p.end(),0);
+            for(int j=0;j<h;++j)for(int i=0;i<w;++i)p[static_cast<size_t>((y+j)*256+x+i)]=!j || j==h-1 || !i || i==w-1?0xef6545:0x963c2c;
+        };
+        for(int w:{129,133}){
+            const int x=(256-w-4)/2+2;
+            std::fill(upper.begin(),upper.end(),0);ask(lower,x,w);
+            state.reset();CHECK(with_ram()==Page::modal && !state.input_ready && state.retire_area.x==x && state.retire_area.w==w);
+            std::swap(upper,lower);CHECK(with_ram()==Page::closing_modal && !state.input_ready);
+            state.reset();CHECK(with_ram()==Page::closing_modal);
+            std::swap(upper,lower);
+            put(main_sp-4,0x0213d6cc);state.reset();CHECK(with_ram()==Page::native); // Another box of the bidding.
+            CHECK(update()==Page::native);                                            // No memory: only the English one.
+            put(main_sp-4,0x0213d860);
+        }
+        ask(lower,40,133);state.reset();CHECK(with_ram()==Page::native);               // Not in the middle.
+        ask(lower,61,133,54,68);state.reset();CHECK(with_ram()==Page::native);         // Other rows: another question.
+        ask(lower,61,133);lower[300]=0x114488;state.reset();CHECK(with_ram()==Page::native);
+        upper=dialog;std::fill(lower.begin(),lower.end(),0);
+    }
     put(main_sp-4,0x0213d6cc);state.reset();CHECK(with_ram()==Page::native);
     put(main_sp-4,0x0213d860);lower[200]=0x114488;state.reset();CHECK(with_ram()==Page::native);
 }

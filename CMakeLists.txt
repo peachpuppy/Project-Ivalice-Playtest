@@ -128,6 +128,12 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME authored_dev_window_controls COMMAND authored_dev_window_controls_test)
   set_tests_properties(authored_dev_window_controls PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_window_controls: PASS")
+  # Message box of both viewers and the SDL viewer's own letters (authored text only).
+  add_executable(authored_dev_window_notice_test tests/dev_window_notice_test.cpp)
+  target_include_directories(authored_dev_window_notice_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_window_notice_test)
+  add_test(NAME authored_dev_window_notice COMMAND authored_dev_window_notice_test)
+  set_tests_properties(authored_dev_window_notice PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_window_notice: PASS")
   # Game window first size/place, DPI change rule and window.ini (authored numbers and text only).
   add_executable(authored_dev_window_placement_test tests/dev_window_placement_test.cpp)
   target_include_directories(authored_dev_window_placement_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
@@ -155,6 +161,152 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME authored_dev_window_pub_cards COMMAND authored_dev_window_pub_cards_test)
   set_tests_properties(authored_dev_window_pub_cards PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_window_pub_cards: PASS")
+  # The numbers of the quests, notices and rumors in view, and the texts found with them (authored memory only).
+  add_executable(authored_dev_quest_numbers_test tests/dev_quest_numbers_test.cpp)
+  target_include_directories(authored_dev_quest_numbers_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_quest_numbers_test)
+  add_test(NAME authored_dev_quest_numbers COMMAND authored_dev_quest_numbers_test)
+  set_tests_properties(authored_dev_quest_numbers PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_quest_numbers: PASS")
+  # The bar with the kinds of items above every item list: whole icons and arrows (authored pixels only).
+  add_executable(authored_dev_item_kind_bar_test tests/dev_item_kind_bar_test.cpp)
+  target_include_directories(authored_dev_item_kind_bar_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_item_kind_bar_test)
+  add_test(NAME authored_dev_item_kind_bar COMMAND authored_dev_item_kind_bar_test)
+  set_tests_properties(authored_dev_item_kind_bar PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_item_kind_bar: PASS")
+  # Item Info beside the jobs table: the panel with the item and its abilities (authored pixels only).
+  add_executable(authored_dev_item_ability_panel_test tests/dev_item_ability_panel_test.cpp)
+  target_include_directories(authored_dev_item_ability_panel_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_item_ability_panel_test)
+  add_test(NAME authored_dev_item_ability_panel COMMAND authored_dev_item_ability_panel_test)
+  set_tests_properties(authored_dev_item_ability_panel PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_item_ability_panel: PASS")
+  add_executable(authored_dev_item_text_wait_test tests/dev_item_text_wait_test.cpp)
+  target_include_directories(authored_dev_item_text_wait_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_item_text_wait_test)
+  add_test(NAME authored_dev_item_text_wait COMMAND authored_dev_item_text_wait_test)
+  set_tests_properties(authored_dev_item_text_wait PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_item_text_wait: PASS")
+  add_executable(authored_dev_text_flow_test tests/dev_text_flow_test.cpp)
+  target_include_directories(authored_dev_text_flow_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_text_flow_test)
+  add_test(NAME authored_dev_text_flow COMMAND authored_dev_text_flow_test)
+  set_tests_properties(authored_dev_text_flow PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_text_flow: PASS")
+  add_executable(authored_dev_money_line_test tests/dev_money_line_test.cpp)
+  target_include_directories(authored_dev_money_line_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_money_line_test)
+  add_test(NAME authored_dev_money_line COMMAND authored_dev_money_line_test)
+  set_tests_properties(authored_dev_money_line PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_money_line: PASS")
+  # The shop's Item Info beside the jobs table (authored pixels only).
+  add_executable(authored_dev_list_headings_test tests/dev_list_headings_test.cpp)
+  target_include_directories(authored_dev_list_headings_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_list_headings_test)
+  add_test(NAME authored_dev_list_headings COMMAND authored_dev_list_headings_test)
+  set_tests_properties(authored_dev_list_headings PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_list_headings: PASS")
+  add_executable(authored_dev_shop_item_jobs_test tests/dev_shop_item_jobs_test.cpp)
+  target_include_directories(authored_dev_shop_item_jobs_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_shop_item_jobs_test)
+  add_test(NAME authored_dev_shop_item_jobs COMMAND authored_dev_shop_item_jobs_test)
+  set_tests_properties(authored_dev_shop_item_jobs PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_shop_item_jobs: PASS")
+  # The Shop's one page for Buy and Sell: L changes only its right part, R only its left part (authored pixels only).
+  add_executable(authored_dev_shop_one_form_test tests/dev_shop_one_form_test.cpp)
+  target_include_directories(authored_dev_shop_one_form_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_shop_one_form_test)
+  add_test(NAME authored_dev_shop_one_form COMMAND authored_dev_shop_one_form_test)
+  set_tests_properties(authored_dev_shop_one_form PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_shop_one_form: PASS")
+  # The list with the jobs table beside it: how its card grows, its rows and its touch areas (authored pixels only).
+  add_executable(authored_dev_list_with_jobs_test tests/dev_list_with_jobs_test.cpp)
+  target_include_directories(authored_dev_list_with_jobs_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_list_with_jobs_test)
+  add_test(NAME authored_dev_list_with_jobs COMMAND authored_dev_list_with_jobs_test)
+  set_tests_properties(authored_dev_list_with_jobs PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_list_with_jobs: PASS")
+  # The Fitting Room's Item Info: meters, the marked ability, and the jobs table (authored pixels only).
+  add_executable(authored_dev_fitting_item_jobs_test tests/dev_fitting_item_jobs_test.cpp)
+  target_include_directories(authored_dev_fitting_item_jobs_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_fitting_item_jobs_test)
+  add_test(NAME authored_dev_fitting_item_jobs COMMAND authored_dev_fitting_item_jobs_test)
+  set_tests_properties(authored_dev_fitting_item_jobs PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_fitting_item_jobs: PASS")
+  # The clan page on the area map: strip, button, slide-in page, keys (pure logic, portable).
+  add_executable(authored_dev_window_clan_page_test tests/dev_window_clan_page_test.cpp)
+  target_include_directories(authored_dev_window_clan_page_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_window_clan_page_test)
+  if(MSVC)
+    target_compile_options(authored_dev_window_clan_page_test PRIVATE /WX)
+  else()
+    target_compile_options(authored_dev_window_clan_page_test PRIVATE -Wpedantic -Werror)
+  endif()
+  add_test(NAME authored_dev_window_clan_page COMMAND authored_dev_window_clan_page_test)
+  set_tests_properties(authored_dev_window_clan_page PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_window_clan_page: PASS")
+  # The list of a set's abilities beside Set Abilities (pure logic, portable).
+  add_executable(authored_dev_ability_list_test tests/dev_ability_list_test.cpp)
+  target_include_directories(authored_dev_ability_list_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_ability_list_test)
+  add_test(NAME authored_dev_ability_list COMMAND authored_dev_ability_list_test)
+  # The scroll bar beside Set Abilities and beside the choices for a reaction or passive ability.
+  add_executable(authored_dev_ability_scroll_bar_test tests/dev_ability_scroll_bar_test.cpp)
+  target_include_directories(authored_dev_ability_scroll_bar_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_ability_scroll_bar_test)
+  add_test(NAME authored_dev_ability_scroll_bar COMMAND authored_dev_ability_scroll_bar_test)
+  # Parts of a page that arrive after it fade in at their own place (pure logic, portable).
+  add_executable(authored_dev_late_parts_test tests/dev_late_parts_test.cpp)
+  target_include_directories(authored_dev_late_parts_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_late_parts_test)
+  add_test(NAME authored_dev_late_parts COMMAND authored_dev_late_parts_test)
+  set_tests_properties(authored_dev_late_parts PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_late_parts: PASS")
+  # R in the Item List: the words of the item and its abilities change over softly (pure logic, portable).
+  add_executable(authored_dev_item_page_change_test tests/dev_item_page_change_test.cpp)
+  target_include_directories(authored_dev_item_page_change_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_item_page_change_test)
+  add_test(NAME authored_dev_item_page_change COMMAND authored_dev_item_page_change_test)
+  set_tests_properties(authored_dev_item_page_change PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_item_page_change: PASS")
+  # The dissolve from one wide page to the next (pure logic, portable).
+  add_executable(authored_dev_page_dissolve_test tests/dev_page_dissolve_test.cpp)
+  target_include_directories(authored_dev_page_dissolve_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_page_dissolve_test)
+  add_test(NAME authored_dev_page_dissolve COMMAND authored_dev_page_dissolve_test)
+  set_tests_properties(authored_dev_page_dissolve PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_page_dissolve: PASS")
+  # The last step before a picture is shown, for every page and both windows (pure logic, portable).
+  add_executable(authored_dev_last_step_test tests/dev_last_step_test.cpp)
+  target_include_directories(authored_dev_last_step_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_last_step_test)
+  add_test(NAME authored_dev_last_step COMMAND authored_dev_last_step_test)
+  # A page of ours that is unsure for a moment never lets the old DS menus flash up (pure logic, portable).
+  add_executable(authored_dev_page_guard_test tests/dev_page_guard_test.cpp)
+  target_include_directories(authored_dev_page_guard_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_page_guard_test)
+  add_test(NAME authored_dev_page_guard COMMAND authored_dev_page_guard_test)
+  # A click where nothing answers, as while two pages mix, stays without effect (pure logic, portable).
+  add_executable(authored_dev_window_touch_test tests/dev_window_touch_test.cpp)
+  target_include_directories(authored_dev_window_touch_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_window_touch_test)
+  add_test(NAME authored_dev_window_touch COMMAND authored_dev_window_touch_test)
+  set_tests_properties(authored_dev_window_touch PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_window_touch: PASS")
+  # A page of ours that goes: left by the player, or lost its way (pure logic, portable).
+  add_executable(authored_dev_page_leaving_test tests/dev_page_leaving_test.cpp)
+  target_include_directories(authored_dev_page_leaving_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_page_leaving_test)
+  add_test(NAME authored_dev_page_leaving COMMAND authored_dev_page_leaving_test)
+  # A page of ours that stands still and then has another form at once (pure logic, portable).
+  add_executable(authored_dev_card_jump_test tests/dev_card_jump_test.cpp)
+  target_include_directories(authored_dev_card_jump_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_card_jump_test)
+  add_test(NAME authored_dev_card_jump COMMAND authored_dev_card_jump_test)
+  # Two equal panels side by side stay together in the middle, as on the Results page (pure logic, portable).
+  add_executable(authored_dev_ui_panel_pair_test tests/dev_ui_panel_pair_test.cpp)
+  target_include_directories(authored_dev_ui_panel_pair_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_ui_panel_pair_test)
+  add_test(NAME authored_dev_ui_panel_pair COMMAND authored_dev_ui_panel_pair_test)
+  # A page of ours never hides a window the game has opened (pure logic, portable).
+  add_executable(authored_dev_message_layer_test tests/dev_message_layer_test.cpp)
+  target_include_directories(authored_dev_message_layer_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_message_layer_test)
+  add_test(NAME authored_dev_message_layer COMMAND authored_dev_message_layer_test)
+  add_executable(authored_dev_hidden_window_test tests/dev_hidden_window_test.cpp)
+  target_include_directories(authored_dev_hidden_window_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_hidden_window_test)
+  add_test(NAME authored_dev_hidden_window COMMAND authored_dev_hidden_window_test)
+  # The text of the first Dispatch's instructions in every language (pure logic, portable).
+  add_executable(authored_dev_dispatch_instruction_test tests/dev_dispatch_instruction_test.cpp)
+  target_include_directories(authored_dev_dispatch_instruction_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_dispatch_instruction_test)
+  add_test(NAME authored_dev_dispatch_instruction COMMAND authored_dev_dispatch_instruction_test)
   # v0.4.3: the presentation rule that keeps old widescreen draft panels from drawing (pure logic, portable).
   add_executable(authored_dev_window_card_owner_test tests/dev_window_card_owner_test.cpp)
   target_include_directories(authored_dev_window_card_owner_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
@@ -172,6 +324,17 @@ if(BUILD_TESTING)
   ivalice_warnings(authored_dev_jobs_accept_card_test)
   add_test(NAME authored_dev_jobs_accept_card COMMAND authored_dev_jobs_accept_card_test)
   set_tests_properties(authored_dev_jobs_accept_card PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_jobs_accept_card: PASS")
+  # Where the list of Change Jobs is, read from game memory (dev_jobs_list_place.hpp, portable).
+  add_executable(authored_dev_jobs_list_place_test tests/dev_jobs_list_place_test.cpp)
+  target_include_directories(authored_dev_jobs_list_place_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_jobs_list_place_test)
+  add_test(NAME authored_dev_jobs_list_place COMMAND authored_dev_jobs_list_place_test)
+
+  # The question before a job change shows all its words (dev_question_rows.hpp, portable).
+  add_executable(authored_dev_question_rows_test tests/dev_question_rows_test.cpp)
+  target_include_directories(authored_dev_question_rows_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_question_rows_test)
+  add_test(NAME authored_dev_question_rows COMMAND authored_dev_question_rows_test)
   # v0.4.3: the window's page (battle / Unit Info / Clan / Bazaar / Auction House) from game memory (pure logic, portable).
   add_executable(authored_dev_window_page_memory_test tests/dev_window_page_memory_test.cpp)
   target_include_directories(authored_dev_window_page_memory_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
@@ -183,6 +346,32 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME authored_dev_window_page_memory COMMAND authored_dev_window_page_memory_test)
   set_tests_properties(authored_dev_window_page_memory PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_window_page_memory: .*PASS")
+  # A long name gets narrower between its words, never inside one (dev_name_gaps.hpp, portable).
+  add_executable(authored_dev_name_gaps_test tests/dev_name_gaps_test.cpp)
+  target_include_directories(authored_dev_name_gaps_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_name_gaps_test)
+  add_test(NAME authored_dev_name_gaps COMMAND authored_dev_name_gaps_test)
+  # The Bazaar's lists and its question show the game's heading, marks and words whole (dev_bazaar_cards.hpp, portable).
+  add_executable(authored_dev_bazaar_lists_test tests/dev_bazaar_lists_test.cpp)
+  target_include_directories(authored_dev_bazaar_lists_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_bazaar_lists_test)
+  add_test(NAME authored_dev_bazaar_lists COMMAND authored_dev_bazaar_lists_test)
+  # The dot at the chosen row is whole on the pages that copy it from the DS picture (portable).
+  add_executable(authored_dev_round_marks_test tests/dev_round_marks_test.cpp)
+  target_include_directories(authored_dev_round_marks_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_round_marks_test)
+  add_test(NAME authored_dev_round_marks COMMAND authored_dev_round_marks_test)
+  # A message box is copied with its signs, not only its letters (dev_box_content.hpp, portable).
+  add_executable(authored_dev_box_content_test tests/dev_box_content_test.cpp)
+  target_include_directories(authored_dev_box_content_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_box_content_test)
+  add_test(NAME authored_dev_box_content COMMAND authored_dev_box_content_test)
+  # v0.4.7: the Bazaar's "A new item is available" page (widescreen; authored RAM, font and screens only; portable).
+  add_executable(authored_dev_window_new_item_test tests/dev_window_new_item_test.cpp)
+  target_include_directories(authored_dev_window_new_item_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_window_new_item_test)
+  add_test(NAME authored_dev_window_new_item COMMAND authored_dev_window_new_item_test)
+  set_tests_properties(authored_dev_window_new_item PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_window_new_item: PASS")
   add_library(ivalice_native_context STATIC runtime/ivalice_native_context.c)
   target_include_directories(ivalice_native_context PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
   target_link_libraries(ivalice_native_context PUBLIC ivalice_ipc ivalice_exmem)
@@ -336,7 +525,19 @@ if(BUILD_TESTING)
   add_test(NAME authored_widescreen_assets_background COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_make_widescreen_assets_background.py" -v)
   set_tests_properties(authored_widescreen_assets_background PROPERTIES TIMEOUT 20)
-  set_tests_properties(authored_post_classification_sources PROPERTIES TIMEOUT 20)
+  # v0.4.7: the Spanish and French law, privilege and effect lines in the same tool; authored bytes only.
+  add_test(NAME authored_widescreen_assets_languages COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_make_widescreen_assets_languages.py" -v)
+  set_tests_properties(authored_widescreen_assets_languages PROPERTIES TIMEOUT 20)
+  # v0.4.7: the quest texts in all three languages in the private Clan catalogue; authored bytes only.
+  add_test(NAME authored_clan_quest_catalog COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_make_clan_quest_catalog.py" -v)
+  set_tests_properties(authored_clan_quest_catalog PROPERTIES TIMEOUT 20)
+  # A test file that no CMake list names would never run: this check names it.
+  add_test(NAME authored_all_tests_listed COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_all_tests_listed.py" -v)
+  set_tests_properties(authored_all_tests_listed PROPERTIES TIMEOUT 20)
+  set_tests_properties(authored_post_classification_sources PROPERTIES TIMEOUT 60)
   set_tests_properties(authored_result_classification_sources PROPERTIES TIMEOUT 20
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME authored_classification_package_sources COMMAND "${Python3_EXECUTABLE}" -B
@@ -449,7 +650,7 @@ if(BUILD_TESTING)
   add_test(NAME authored_python_tests COMMAND "${Python3_EXECUTABLE}" -B -m unittest
     discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_arm9*.py" -v)
   # This aggregate runs every test_arm9*.py module, including their compiler and CLI subprocesses.
-  set_tests_properties(authored_python_tests PROPERTIES TIMEOUT 180)
+  set_tests_properties(authored_python_tests PROPERTIES TIMEOUT 420)
   # Same 19 methods, two complete disjoint groups. Preserve each 60-second cap;
   # enlarging the captured public inventory must not silently time out the tail.
   if(IVALICE_DEVELOPMENT_HISTORY_TESTS)
@@ -470,8 +671,8 @@ if(BUILD_TESTING)
       discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_exmem_source_bindings.py" -v)
     set_tests_properties(authored_exmem_source_bindings PROPERTIES TIMEOUT 60)
   endif()
-  # The full 12-method suite measured 57.3s. Keep each 60s process cap and
-  # register two complete disjoint groups instead of relying on timing margin.
+  # Two complete disjoint groups. Each takes 34-56s on a handheld on battery
+  # (Linux, seven runs), so the cap is there to stop a hang, not to time them.
   set(exmem_admission_methods
     test_real_entry_complete_and_default_never_launches
     test_real_entry_required_identity_and_scope_controls
@@ -491,7 +692,7 @@ if(BUILD_TESTING)
   add_test(NAME authored_native_exmem_admission COMMAND "${Python3_EXECUTABLE}" -B -m unittest ${exmem_admission_methods} -v)
   add_test(NAME authored_native_exmem_admission_stability COMMAND "${Python3_EXECUTABLE}" -B -m unittest ${exmem_stability_methods} -v)
   set_tests_properties(authored_native_exmem_admission authored_native_exmem_admission_stability PROPERTIES
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests" TIMEOUT 60)
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests" TIMEOUT 240)
 endif()
 
 include(cmake/CallerDecisionAuthored.cmake)

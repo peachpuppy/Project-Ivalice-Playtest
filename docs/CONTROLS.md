@@ -25,7 +25,8 @@ sits above the picture: the picture keeps exactly the same size (for example
 - **File > Quit:** ends the session at once, exactly like closing the window
   (the launcher keeps the save the same way).
 - **Settings > Controls...:** the Controls window (below).
-- **View:** Full screen (F11), Show top screen (I), Objective panel (J), Next
+- **View:** Full screen (F11), Show top screen (I), Objective panel / Clan
+  page (J), Next
   layout (F2). Items the current layout cannot use are greyed out, as their
   keys do nothing there.
 - **Help > Controls:** the current keys and buttons. **Help > About:** the
@@ -127,7 +128,8 @@ and `F10`/`Alt` (Windows uses them for its menu).
 `L1`/`LB`, `R1`/`RB`, `L2`/`LT`, `R2`/`RT`, `Start`/`Options`/`Menu`,
 `Select`/`Back`/`Create`/`Share`/`View`, and the D-pad `DUp DDown DLeft DRight`
 (or `Up Down Left Right`). Triggers count as pressed past XInput's standard
-threshold. Kept for the window: `L3` (objective panel) and `R3` (top screen).
+threshold. Kept for the window: `L3` (objective panel in
+a battle, clan page on the area map) and `R3` (top screen).
 The left stick always also moves the D-pad.
 
 ### Built-in controls (no file, or an untouched launcher file)
@@ -169,7 +171,8 @@ controls. One summary line follows, such as
 - Menu bar and Controls window: `runtime/dev_window_win32.cpp` and
   `runtime/dev_window_controls_win32.hpp` (user32/gdi32 only, no resource
   script). File rewrite that keeps comments: `viewer_controls::rewrite`.
-  `IVALICE_VERSION_TEXT` (default "0.2.0") sets the About version.
+  The version in Help > About comes from `tools/launcher/ivalice_version.h`,
+  the same file that names it in the launchers.
 - Window size, DPI and `window.ini`: rules in `runtime/dev_window_placement.hpp`
   (portable, test `tests/dev_window_placement_test.cpp`, CTest
   `authored_dev_window_placement`); Windows DPI calls in

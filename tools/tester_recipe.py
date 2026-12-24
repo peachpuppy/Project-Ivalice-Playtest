@@ -33,7 +33,7 @@ TOKENS = ('@IVALICE_PRIVATE@', '@IVALICE_TOOLS@')
 
 # Owner-only diagnostics and test evidence; never part of a tester package.
 EXCLUDED = re.compile(r'^(rowcounts-s2a-.*|gx\d+-trace-.*\.bin|cmp-offline-summary\.json|player-save-.*\.json'
-                      r'|observed-overlay-.*|blocks_cpu\d.*\.c|block-bank\.json|.*\.log|.*\.txt\.bak)$')
+                      r'|(?:observed|literal|table)-overlay-.*|blocks_cpu\d.*\.c|block-bank\.json|.*\.log|.*\.txt\.bak)$')
 # Generated game code: hex byte rows (validation data) or long decimal byte arrays.
 CODE_BYTES = re.compile(rb'(?:0x[0-9A-Fa-f]{2}u,\s*){8}|\{\s*(?:\d{1,3}\s*,\s*){24}|^[ \t]*(?:0x[0-9A-Fa-f]{2}u,)+[ \t]*\r?$', re.M)
 PRIVATE_PATH = re.compile(rb'(?i)[A-Z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/)|/home/[a-z0-9_-]+/')

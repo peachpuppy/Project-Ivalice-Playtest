@@ -22,6 +22,9 @@ void dev_dma_geometry_request(DevDma*,int);
 int dev_dma_address(uint32_t);
 DevDmaResult dev_dma_read(const DevDma*,unsigned,uint32_t,unsigned,uint32_t*);
 DevDmaResult dev_dma_write(DevDma*,unsigned,uint32_t,unsigned,uint32_t);
+/* Nonzero when neither end of a unit is reachable by that CPU's DMA, so the
+ * hardware moves nothing. The unit still takes its time and completes. */
+int dev_dma_unit_inert(unsigned cpu,const DevDmaUnit*);
 /* One bus unit at a time, in channel priority order. CPU registers are untouched. */
 int dev_dma_next(const DevDma*,unsigned,DevDmaUnit*);
 uint32_t dev_dma_complete(DevDma*,unsigned,unsigned); /* completion IRQ mask */

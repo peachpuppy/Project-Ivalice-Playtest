@@ -2,6 +2,7 @@
 // game data): the layout of the game's widget list, the Pub room widget and its list / notice
 // children as measured on the spare laptop (report v043-gap7).
 #include "dev_pub_trials.hpp"
+#include "open_parts_fixture.hpp"
 #include <cstdio>
 #include <vector>
 
@@ -17,7 +18,7 @@ int main(){
     CHECK(tr::trials_page(ram.data())==P::none); // empty memory
     // The Pub room as measured: other widgets first, then the room (0x020F8434).
     constexpr uint32_t room=0x021e85a0,list=0x021d5060,notice=0x021e8160;
-    put(0x021310a8,7);
+    set_open_part_count(put,7);
     put(0x02130fc8,0x021d4ee0);put(0x021d4ee0,0x020def9c);
     put(0x02130fcc,0x021d5000);put(0x021d5000,0x020e40bc);
     put(0x02130fd0,room);put(room,tr::room_widget);
@@ -49,10 +50,13 @@ int main(){
     put(room+0xd0,list+2);CHECK(tr::trials_page(ram.data())==P::none);     // misaligned pointer
     put(room+0xd0,0x03000000);CHECK(tr::trials_page(ram.data())==P::none); // outside main memory
     put(room+0xd0,list);CHECK(tr::trials_page(ram.data())==P::list);
-    put(0x021310a8,2);CHECK(tr::trials_page(ram.data())==P::none);         // the room not listed
+    // The Pub's room is found wherever it stands in the game's list.
+    move_open_part(put, room, 2, 9);
+    CHECK(tr::trials_page(ram.data()) == P::list);
+    set_open_part_count(put,2);CHECK(tr::trials_page(ram.data())==P::none);         // the room not listed
     put(0x021310a8,90);CHECK(tr::trials_page(ram.data())==P::none);        // a broken count
-    put(0x021310a8,0);CHECK(tr::trials_page(ram.data())==P::none);
-    put(0x021310a8,7);put(room,0x020f6d58);CHECK(tr::trials_page(ram.data())==P::none); // another widget
+    set_open_part_count(put,0);CHECK(tr::trials_page(ram.data())==P::none);
+    set_open_part_count(put,7);put(0x02130fd0,room);put(room,0x020f6d58);CHECK(tr::trials_page(ram.data())==P::none); // another widget
     put(room,tr::room_widget);CHECK(tr::trials_page(ram.data())==P::list);
 
     // ---- The card ----
@@ -62,6 +66,7 @@ int main(){
     upper[20*256+160]=0x9a4130;upper[80*256+200]=0xffae24;upper[150*256+180]=0x381818;
     upper[10*256+160]=0x123456;  // above the block: never copied
     upper[100*256+150]=0x654321; // left of the block: never copied
+    upper[155*256+244]=0x123456; // the dots of "gils", the French and Spanish line under the block: never copied
     tr::Card card;
     card.draw(upper.data(),lower.data(),true);
     CHECK(card.canvas.size()==static_cast<size_t>(tr::width*tr::height));

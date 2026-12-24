@@ -1,6 +1,7 @@
 /* Authored pixels, memory DCs and a hidden window. No game inputs.
  * Include the adapter to exercise its actual private compositor/resource path. */
 #include "../runtime/dev_window_win32.cpp"
+#include <memory>
 #include <cstdlib>
 #define CHECK(x) do{if(!(x)){std::fprintf(stderr,"window paint check failed line %d\n",__LINE__);std::exit(1);}}while(0)
 static void check_pixel_coverage(){
@@ -44,7 +45,7 @@ static void check_stylus(){
     HINSTANCE instance=GetModuleHandleW(nullptr);
     WNDCLASSW type{};type.hInstance=instance;type.lpfnWndProc=window_proc;
     type.lpszClassName=L"IvaliceAuthoredTouch";CHECK(RegisterClassW(&type));
-    DevWindow window;
+    const auto window_=std::make_unique<DevWindow>();DevWindow& window=*window_;
     HWND handle=CreateWindowExW(0,type.lpszClassName,L"",WS_POPUP,0,0,600,812,
         nullptr,nullptr,instance,&window);
     CHECK(handle);window.frames=10;
@@ -75,6 +76,78 @@ static void check_stylus(){
 // I / R3 shows the classic view (both DS screens side by side); touches map to the lower screen;
 // host-only R3 never reaches the game.
 static void widescreen(DevWindow& window){window.layout=viewer_layout::parse("single-hud",true);window.wide_mode=true;}
+// A message ("State saved", a start notice) is drawn over every page, the optional local title art included.
+static void check_notice_on_title(){
+    HDC target=CreateCompatibleDC(nullptr);CHECK(target);
+    BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth=640;info.bmiHeader.biHeight=-360;info.bmiHeader.biPlanes=1;
+    info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
+    void* data=nullptr;HBITMAP bitmap=CreateDIBSection(target,&info,DIB_RGB_COLORS,&data,nullptr,0);CHECK(bitmap && data);
+    HGDIOBJ original=SelectObject(target,bitmap);
+    const auto window_=std::make_unique<DevWindow>();DevWindow& window=*window_;widescreen(window);
+    auto& page=window.title_crest.wide;page.w=64;page.h=36;
+    page.art.assign(64u*36u,0x00204060u);page.frame=page.art;window.title_crest.shown=true;
+    const RECT area{0,0,640,360};
+    // The box is centred under the top edge: letters 15 high, so its paper starts at row 15 and is gone well above the menu.
+    const auto gold=[&](){int n=0;for(int y=0;y<360;++y)n+=GetPixel(target,320,y)==RGB(200,170,90);return n;};
+    CHECK(compose_frame(&window,target,area) && gold()==0 && GetPixel(target,320,100)==RGB(0x20,0x40,0x60));
+    dev_window_notice(&window,"State saved");
+    CHECK(compose_frame(&window,target,area) && gold()==4);   // its frame, two pixels above and below
+    CHECK(GetPixel(target,320,100)==RGB(0x20,0x40,0x60) && GetPixel(target,320,300)==RGB(0x20,0x40,0x60));
+    window.notice_until=std::chrono::steady_clock::now();
+    CHECK(compose_frame(&window,target,area) && gold()==0);
+    // A soft reset: both DS screens are switched off (white). Our page still holds its picture, but is not drawn.
+    const auto screens=[&](uint32_t upper,uint32_t lower){
+        std::fill_n(window.pixels.begin(),256u*192u,upper);std::fill_n(window.pixels.begin()+256u*192u,256u*192u,lower);
+        window.restart.update(window.pixels.data(),window.pixels.data()+256u*192u);};
+    const auto shows=[&](COLORREF c){return GetPixel(target,2,2)==c && GetPixel(target,320,100)==c && GetPixel(target,637,357)==c;};
+    screens(0x102030,0xffffff);CHECK(compose_frame(&window,target,area) && shows(RGB(0x20,0x40,0x60))); // only one of them white: a page as before
+    screens(0xffffff,0xffffff);CHECK(compose_frame(&window,target,area) && shows(RGB(255,255,255)));
+    // After the white both screens stay black for 26 pictures, and our page does not come back over them.
+    screens(0xffffff,0xffffff);screens(0,0);CHECK(compose_frame(&window,target,area) && shows(RGB(0,0,0)));
+    screens(0,0);CHECK(compose_frame(&window,target,area) && shows(RGB(0,0,0)));
+    window.pixels[256u*192u+77]=0x808080;window.restart.update(window.pixels.data(),window.pixels.data()+256u*192u); // the game draws again
+    CHECK(compose_frame(&window,target,area) && shows(RGB(0x20,0x40,0x60)));
+    screens(0,0);CHECK(compose_frame(&window,target,area) && shows(RGB(0x20,0x40,0x60))); // dark screens alone are no reset
+    // Unit Info keeps its last picture while the next page is not ready; white screens end that wait at once.
+    window.selected_unit.holding_parent=true;page.frame.assign(64u*36u,0x00c08040u);
+    screens(0x102030,0x405060);CHECK(compose_frame(&window,target,area) && shows(RGB(0x20,0x40,0x60)));
+    screens(0xffffff,0xffffff);CHECK(compose_frame(&window,target,area) && shows(RGB(255,255,255)));
+    release_backing(&window);SelectObject(target,original);DeleteObject(bitmap);DeleteDC(target);
+}
+// A soft reset shuts every page of ours. A page left as it was held its picture through the black after the white: the
+// Item List came back for 26 pictures, half drawn (Dec 22, reset at 2314 of the way in from the roster).
+static void check_reset_shuts_pages(){
+    const auto window_=std::make_unique<DevWindow>();DevWindow& window=*window_;widescreen(window);window.shop_panel=true;
+    const auto open=[&](){
+        window.item_cards.visible=window.selected_unit.visible=window.party_equipment.visible=window.ability_cards.visible=true;
+        window.jobs_cards.visible=window.fitting_cards.visible=window.shop_cards.visible=window.bazaar_cards.visible=true;
+        window.new_item.page=window.new_item.visible=window.pub_cards.visible=window.house_card.visible=window.trials_visible=true;
+        window.clan_transition.visible=window.dispatch.visible=true;window.unit_view.use=true;
+        window.shop.active=window.fitting.active=window.fitting.tracking=true;
+        window.held_card.assign(16,1u);window.held_family=viewer_card_owner::Family::shop;
+    };
+    const auto shut=[&](){
+        return !window.item_cards.visible && !window.selected_unit.visible && !window.party_equipment.visible && !window.ability_cards.visible &&
+               !window.jobs_cards.visible && !window.fitting_cards.visible && !window.shop_cards.visible && !window.bazaar_cards.visible &&
+               !window.new_item.page && !window.new_item.visible && !window.pub_cards.visible && !window.house_card.visible && !window.trials_visible &&
+               !window.clan_transition.visible && !window.dispatch.visible && !window.unit_view.use &&
+               !window.shop.active && !window.fitting.active && !window.fitting.tracking && window.held_card.empty() && !still_picture(&window);
+    };
+    std::vector<uint32_t> upper(256u*192u,0xffffffu),lower=upper;
+    uint64_t frame=100;
+    const auto show=[&](){observe_frame(&window,upper.data(),lower.data(),nullptr,0,nullptr,0,++frame);};
+    // A white picture alone (a flash, a story scene) ends no battle and leaves its law card open.
+    std::vector<uint8_t> ram(viewer_shop::ram_size,0);window.guest_ram=ram.data();
+    const uint32_t scene=viewer_page_memory::scene_addr-viewer_shop::ram_base;
+    ram[scene+2]=1;ram[scene+3]=1; // 0x01010000: a battle
+    open();window.law_open=true;window.law_slide=9;show();CHECK(window.restart.on && shut() && window.law_open && window.law_slide>0);
+    ram[scene+2]=ram[scene+3]=0;   // after a reset the memory names no scene
+    show();CHECK(!window.law_open && window.law_slide==0);
+    std::fill(upper.begin(),upper.end(),0u);lower=upper;
+    open();show();CHECK(window.restart.on && shut()); // black after the white
+    lower[5000]=0x00f8f8f8u;show();CHECK(!window.restart.on && shut()); // the first logo
+}
 static void check_single(){
     HDC target=CreateCompatibleDC(nullptr);CHECK(target);
     BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
@@ -82,7 +155,7 @@ static void check_single(){
     info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
     void* data=nullptr;HBITMAP bitmap=CreateDIBSection(target,&info,DIB_RGB_COLORS,&data,nullptr,0);CHECK(bitmap && data);
     HGDIOBJ original=SelectObject(target,bitmap);CHECK(original && original!=HGDI_ERROR);
-    DevWindow window;widescreen(window);
+    const auto window_=std::make_unique<DevWindow>();DevWindow& window=*window_;widescreen(window);
     CHECK(single_screen(&window) && hud_mode(&window) && !window.layout.info);
     // Warm up Windows' font cache (normal and semibold Segoe UI) before counting objects.
     window.hint_until=std::chrono::steady_clock::now()+std::chrono::hours(1);
@@ -121,6 +194,7 @@ static void check_single(){
     area={0,0,1280,800};
     std::fill(window.pixels.begin(),window.pixels.begin()+256*192,0x00ebd38a);   // cream
     for(int x:{60,200})window.pixels[4*256+x]=0x00b23028;window.pixels[40*256+20]=0x00928241;
+    for(int y=92;y<192;++y)for(int x=0;x<256;++x)window.pixels[y*256+x]=viewer_strip::ground(x,y).rgb;  // the ring: on every battle page of the game
     for(int y=130;y<166;++y)for(int x=112;x<132;++x)window.pixels[y*256+x]=0x00c040e0;  // actor
     for(int y=156;y<176;++y)for(int x=170;x<188;++x)window.pixels[y*256+x]=0x00d04848;  // next unit
     for(int y=178;y<183;++y){window.pixels[y*256+131]=0x00ebcb79;window.pixels[y*256+132]=0x00ebcb79;}  // "01"
@@ -143,6 +217,20 @@ static void check_single(){
       { const auto& q=window.hud.queue;   // first opaque pixel of each window
         CHECK(at(hp.place[0].x+q.slot[0].ox0+1,hp.place[0].y+q.slot[0].oy0+1)==RGB(0xc0,0x40,0xe0));   // actor sprite
         CHECK(at(hp.place[1].x+q.slot[1].ox0+1,hp.place[1].y+q.slot[1].oy0+1)==RGB(0xd0,0x48,0x48)); } // next unit
+      {   // A turn ends: six figures at once, the last where the first stands, half there; every slot has its own match.
+          auto& q=window.hud.queue;const auto kept=q;
+          CHECK(q.slot.size()==viewer_hud::queue_slots && window.menu_match.size()==viewer_hud::queue_slots && hp.place.size()==viewer_hud::queue_slots);
+          q.count=static_cast<int>(viewer_hud::queue_slots);q.shift=viewer_hud::mini_step;
+          q.slot[2]=q.slot[3]=q.slot[4]=q.slot[1];q.slot[1].alpha=0;q.slot[5]=q.slot[0];q.slot[0].alpha=254;q.slot[5].alpha=128;
+          for(uint32_t& v:q.slot[5].px)if(v)v=0xff20c040u;
+          CHECK(compose_frame(&window,target,area));
+          const auto sp=hud_plan(&window,inner);const auto& s=q.slot[5];
+          const COLORREF mix=at(sp.place[5].x+s.ox0+1,sp.place[5].y+s.oy0+1);
+          CHECK(std::abs(GetRValue(mix)-0x70)<=2 && std::abs(GetGValue(mix)-0x80)<=2 && std::abs(GetBValue(mix)-0x90)<=2); // half the unit that acted over the new one
+          for(size_t i:{2u,3u,4u})CHECK(at(sp.place[i].x+q.slot[i].ox0+1,sp.place[i].y+q.slot[i].oy0+1)==RGB(0xd0,0x48,0x48));
+          CHECK(sp.place[2].x==hp.place[1].x);                                               // the scroll is over: one place on
+          q=kept;CHECK(compose_frame(&window,target,area));
+      }
       bool gold=false;for(int x=hp.lip.x;x<hp.lip.x+hp.lip.w;++x)gold|=at(x,hp.lip.y+viewer_hud::ds_to_px(hp,1)+1)==RGB(0xf7,0xdf,0x65);
       CHECK(gold);                                                                      // marker inside the lip
       CHECK(at(hp.helm.x+viewer_hud::ds_to_px(hp,1)+1,hp.helm.y+viewer_hud::ds_to_px(hp,6))==RGB(0x14,0x4d,0x7d)); // helm plate
@@ -152,7 +240,7 @@ static void check_single(){
       CHECK(at(hp.law.x+hp.law.w/2,hp.law.y+hp.law.h/2)==RGB(255,0,0));
       CHECK(at(hp.law.x+4,hp.law.y+4)==RGB(255,0,0)); }
     std::fill(window.pixels.begin(),window.pixels.begin()+256*192,0x00002830);   // blue info page
-    window.pixels[4*256+60]=0x000082a2;window.pixels[4*256+200]=0x0000598a;
+    window.pixels[60]=0x000082a2;window.pixels[4*256+200]=0x0000598a;
     for(int i=0;i<10;++i)window.hud.update(window.pixels.data());CHECK(window.hud.page==viewer_hud::Page::info);
     CHECK(compose_frame(&window,target,area));
     { const auto hp=hud_plan(&window,inner);
@@ -171,7 +259,7 @@ static void check_single(){
     HINSTANCE instance=GetModuleHandleW(nullptr);
     WNDCLASSW type{};type.hInstance=instance;type.lpfnWndProc=window_proc;
     type.lpszClassName=L"IvaliceAuthoredSingle";CHECK(RegisterClassW(&type));
-    DevWindow touch;widescreen(touch);
+    const auto touch_=std::make_unique<DevWindow>();DevWindow& touch=*touch_;widescreen(touch);
     HWND handle=CreateWindowExW(0,type.lpszClassName,L"",WS_POPUP,0,0,1280,800,nullptr,nullptr,instance,&touch);
     CHECK(handle);touch.frames=10;
     SendMessageW(handle,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(159,400));   // left bar
@@ -202,7 +290,7 @@ static void check_single(){
     CHECK((buttons&~viewer_pad::DS_BUTTON_MASK)==0 && (buttons&DEV_BUTTON_A));
     CHECK(DestroyWindow(handle));CHECK(UnregisterClassW(type.lpszClassName,instance));
     // Stacked mode ignores the presentation keys and R3.
-    DevWindow stacked;CHECK(!single_screen(&stacked));
+    const auto stacked_=std::make_unique<DevWindow>();DevWindow& stacked=*stacked_;CHECK(!single_screen(&stacked));
     stacked.pad_buttons=viewer_pad::VIEWER_HOST_INFO;update_buttons(&stacked);CHECK(!stacked.layout.info);
 }
 // Menu bar and Settings > Controls on hidden windows (never shown, no game).
@@ -210,7 +298,7 @@ static void check_menu_and_controls(){
     HINSTANCE instance=GetModuleHandleW(nullptr);
     WNDCLASSW type{};type.hInstance=instance;type.lpfnWndProc=window_proc;
     type.lpszClassName=L"IvaliceAuthoredMenu";CHECK(RegisterClassW(&type));
-    DevWindow window;widescreen(window);
+    const auto window_=std::make_unique<DevWindow>();DevWindow& window=*window_;widescreen(window);
     window.menu=build_menu();CHECK(window.menu);
     RECT frame{0,0,960,540};AdjustWindowRect(&frame,WS_OVERLAPPEDWINDOW,TRUE);
     HWND handle=CreateWindowExW(0,type.lpszClassName,L"",WS_OVERLAPPEDWINDOW,0,0,frame.right-frame.left,frame.bottom-frame.top,
@@ -233,6 +321,14 @@ static void check_menu_and_controls(){
     SendMessageW(handle,WM_COMMAND,MENU_FULLSCREEN,0);CHECK(window.fullscreen && GetMenu(handle)==nullptr);
     SendMessageW(handle,WM_COMMAND,MENU_FULLSCREEN,0);CHECK(!window.fullscreen && GetMenu(handle)==window.menu);
     GetClientRect(handle,&client);CHECK(client.right==960 && client.bottom==540);
+    // A tap that is over before the next frame still sends the card after a broken law away; a key that is no button of the
+    // game does not.
+    window.law_cards.popup.player_input=false;
+    SendMessageW(handle,WM_KEYDOWN,VK_ESCAPE,0);SendMessageW(handle,WM_KEYUP,VK_ESCAPE,0);
+    CHECK(!window.law_cards.popup.player_input);
+    SendMessageW(handle,WM_KEYDOWN,'Z',0);SendMessageW(handle,WM_KEYUP,'Z',0);
+    CHECK(window.held==0 && window.law_cards.popup.player_input);
+    window.law_cards.popup.player_input=false;window.frames+=10;
     // Opening the menu (Alt, F10 or mouse) lets go of held game keys and the Esc hold.
     SendMessageW(handle,WM_KEYDOWN,'Z',0);uint32_t buttons=0;CHECK(dev_window_poll(&window,&buttons) && (buttons&DEV_BUTTON_A));
     SendMessageW(handle,WM_KEYDOWN,VK_ESCAPE,0);CHECK(window.quit_hold.held);
@@ -304,7 +400,7 @@ static void check_dpi_and_place(){
     HINSTANCE instance=GetModuleHandleW(nullptr);
     WNDCLASSW type{};type.hInstance=instance;type.lpfnWndProc=window_proc;
     type.lpszClassName=L"IvaliceAuthoredDpi";CHECK(RegisterClassW(&type));
-    DevWindow window;widescreen(window);
+    const auto window_=std::make_unique<DevWindow>();DevWindow& window=*window_;widescreen(window);
     window.menu=build_menu();CHECK(window.menu);
     RECT frame{0,0,320,180};AdjustWindowRect(&frame,WS_OVERLAPPEDWINDOW,TRUE);
     HWND handle=CreateWindowExW(0,type.lpszClassName,L"",WS_OVERLAPPEDWINDOW,0,0,frame.right-frame.left,frame.bottom-frame.top,
@@ -374,6 +470,14 @@ static void check_dpi_and_place(){
     CHECK(dev_window_wide_hud(&window));
     window.layout.info=true;CHECK(classic_view(&window) && !dev_window_wide_hud(&window));
     window.layout.info=false;CHECK(dev_window_wide_hud(&window));
+    // The page of a newly available item reads the L R button at its DS place: moved to the 16:9 edge, only an empty
+    // button was left of it in the window (Bazaar, 6956-6991 and 7056-7271; whole on the DS screens).
+    window.hud.battle_open=false;CHECK(dev_window_wide_hud(&window));
+    window.new_item.page=true;CHECK(new_item_page(&window) && !dev_window_wide_hud(&window));
+    window.new_item.page=false;CHECK(dev_window_wide_hud(&window));
+    // A page that cannot be drawn shows both DS screens: the item's card is on the upper one.
+    window.new_item.native_pair=true;CHECK(classic_view(&window) && !dev_window_wide_hud(&window));
+    window.new_item.native_pair=false;CHECK(!classic_view(&window));
     window.hud.battle_open=false;window.wide_w=256;
     window.place_path.clear();
     CHECK(DestroyWindow(handle));CHECK(UnregisterClassW(type.lpszClassName,instance));
@@ -386,7 +490,7 @@ static void check_dpi_and_place(){
     info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
     void* data=nullptr;HBITMAP bitmap=CreateDIBSection(target,&info,DIB_RGB_COLORS,&data,nullptr,0);CHECK(bitmap && data);
     HGDIOBJ original=SelectObject(target,bitmap);
-    DevWindow stacked;stacked.dpi=144;
+    const auto stacked_=std::make_unique<DevWindow>();DevWindow& stacked=*stacked_;stacked.dpi=144;
     std::fill(stacked.pixels.begin(),stacked.pixels.end(),0x0000ff00);
     RECT area{0,0,256,428};CHECK(compose_frame(&stacked,target,area));
     const DWORD objects=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
@@ -398,6 +502,8 @@ static void check_dpi_and_place(){
 int main(){
     check_dpi_and_place();
     check_menu_and_controls();
+    check_notice_on_title();
+    check_reset_shuts_pages();
     check_single();
     check_stylus();
     check_pixel_coverage();
@@ -408,7 +514,7 @@ int main(){
     info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
     void* data=nullptr;HBITMAP bitmap=CreateDIBSection(target,&info,DIB_RGB_COLORS,&data,nullptr,0);CHECK(bitmap && data);
     HGDIOBJ original=SelectObject(target,bitmap);CHECK(original && original!=HGDI_ERROR);
-    DevWindow window;
+    const auto window_=std::make_unique<DevWindow>();DevWindow& window=*window_;
     // Warm up Windows' stock font cache before counting owned drawing objects.
     RECT warmup{0,0,256,428};CHECK(compose_frame(&window,target,warmup));release_backing(&window);
     DWORD before=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);

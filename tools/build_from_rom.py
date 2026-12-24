@@ -370,12 +370,47 @@ def compiler_identity():
     return '\n'.join(lines) + '\n'
 
 
+def start_afresh(cache, reason):
+    """Empty the reusable build folder; only cache/work, inside the marked cache folder."""
+    say('setup cache: starting from scratch (%s)' % reason)
+    (cache / 'compiler.txt').unlink(missing_ok=True)  # stopped while emptying it: the next setup empties it too
+    shutil.rmtree(cache / 'work', ignore_errors=True)
+    if (cache / 'work').exists():
+        raise SystemExit('the folder %s could not be emptied. Delete it and run Setup again' % (cache / 'work'))
+
+
+def tidy_cache(cache, final):
+    """Make cache/work/source hold the files of this version's package only.
+
+    It is a copy of the package an earlier setup compiled. A version with fewer code banks (an older one, or a
+    newer one that dropped a bank) would find files there that it does not have, and
+    build_private_dev_boot.py refuses those: a left-over header could be compiled in."""
+    source = cache / 'work' / 'source'
+    if not source.is_dir():
+        return
+    current = {path.name for path in final.iterdir() if path.is_file()}
+    left = [path for path in sorted(source.iterdir()) if path.name not in current]
+    if source.is_symlink() or any(path.is_symlink() or not path.is_file() for path in source.iterdir()):
+        start_afresh(cache, 'it holds something Setup did not put there')
+        (cache / 'compiler.txt').write_text(compiler_identity())
+        return
+    for path in left:
+        path.unlink()
+    if left:
+        say('setup cache: removed %d file(s) of another version' % len(left))
+
+
 def open_cache(cache):
     """Prepare the setup cache folder (outside the install): one setup at a time (lock), and the reusable
     build folder is emptied when the compiler changed or an earlier setup stopped midway. -> lock handle."""
     cache.mkdir(parents=True, exist_ok=True)
     if any(cache.iterdir()) and not (cache / CACHE_MARKER).is_file():
-        raise SystemExit('--cache %s is not empty and is not a Project Ivalice setup cache' % cache)
+        raise SystemExit('the folder %s holds files that are not from Setup, so it was left alone. Move them '
+                         'somewhere else and run Setup again' % cache)
+    linked = [name for name in ('repo', 'ndsrecomp', 'work') if (cache / name).is_symlink()]
+    if linked:
+        raise SystemExit('%s is a link to another folder, so it was left alone. Remove the link and run Setup again'
+                         % (cache / linked[0]))
     (cache / CACHE_MARKER).write_text('Project Ivalice setup cache: safe to delete (the next setup is slower).\n')
     handle = (cache / 'setup.lock').open('w')
     if os.name != 'nt':
@@ -383,19 +418,18 @@ def open_cache(cache):
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise SystemExit('another setup is using %s' % cache)
+            raise SystemExit('another setup is using %s. Wait until it is done and run Setup again' % cache)
     work, stamp = cache / 'work', cache / 'compiler.txt'
     identity = compiler_identity()
     reason = None
-    if (work / 'BUILD_IN_PROGRESS').exists():
+    if (work / 'BUILD_IN_PROGRESS').exists() or work.exists() and not (work / 'MANAGED_BY_IVALICE').is_file():
         reason = 'an earlier setup stopped midway'
     elif stamp.is_file() and stamp.read_text() != identity:
         reason = 'the compiler changed'
     elif not stamp.is_file() and work.exists():
         reason = 'no compiler record'
     if reason:
-        say('setup cache: starting from scratch (%s)' % reason)
-        shutil.rmtree(work, ignore_errors=True)
+        start_afresh(cache, reason)
     elif work.exists():
         say('setup cache: reusing earlier compiled files from', cache)
     stamp.write_text(identity)
@@ -482,8 +516,11 @@ def main(argv=None):
             raise SystemExit('portable compile failed (exit %d)' % code)
     else:
         linux = os.name != 'nt'
+        banks = split_copy_banks(final) if linux else ()
+        if workspace is not None:
+            tidy_cache(cache, final)
         compile_package(devboot, final, ndsrecomp, max(1, a.jobs), cpu0_parts if linux else 0,
-                        split_banks=split_copy_banks(final) if linux else (), repo=repo, workspace=workspace)
+                        split_banks=banks, repo=repo, workspace=workspace)
     # Widescreen panels: names the game does not keep in memory (the battle laws), read from this cartridge dump
     # into a private file beside the game (tools/make_widescreen_assets.py). Optional: without it the viewer keeps
     # its previous panels, so a failure here never fails the build.

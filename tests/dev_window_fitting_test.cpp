@@ -63,9 +63,45 @@ static void build_ram(){
 static std::vector<uint32_t> screen(uint32_t c){return std::vector<uint32_t>(256*192,c);}
 static void put(std::vector<uint32_t>& s,int x,int y,uint32_t c){s[static_cast<size_t>(y)*256+x]=c;}
 
+// The Unit Menu with only its list of items open, as the game keeps it in memory (dev_unit_pages.hpp).
+static void open_item_list() {
+    namespace pages = viewer_unit_pages;
+    constexpr uint32_t first_widget = 0x02180000;
+    constexpr uint32_t widget_size = 0x400;
+    constexpr uint32_t record = 0x02184000;
+    constexpr uint32_t on_the_screen = 7;
+    constexpr uint32_t used_by_the_item_list = 2;
+
+    uint32_t widget = first_widget;
+    uint32_t place = viewer_parts::list;
+    for (const uint32_t type : pages::menu) {
+        w32(place, widget);
+        w32(widget, type);
+        widget += widget_size;
+        place += 4;
+    }
+    const uint32_t party = first_widget + 3 * widget_size;
+    w32(party + 0x7c, record);
+    w32(record + 0xc4, party);
+
+    const pages::Place list = pages::places[pages::item_list];
+    w32(place, widget);
+    w32(widget, list.type);
+    w32(widget + 0x78, on_the_screen);
+    w32(record + list.at, widget);
+    w32(viewer_parts::list_count, static_cast<uint32_t>(pages::menu.size()) + 1);
+    w32(pages::item_use, used_by_the_item_list);
+}
+static void close_item_list() {
+    for (uint32_t place = 0; place < viewer_parts::places; ++place) {
+        w32(viewer_parts::list + 4 * place, 0);
+    }
+    w32(viewer_parts::list_count, 0);
+    w32(viewer_unit_pages::item_use, 0);
+}
 int main(){
     build_ram();
-    auto info=screen(0x00405a);put(info,60,4,0x0082a2);put(info,200,4,0x00598a);put(info,128,20,0x002830);
+    auto info=screen(0x00405a);put(info,60,0,0x0082a2);put(info,60,4,0xcfe7df);/* a long name's letter */put(info,200,4,0x00598a);put(info,128,20,0x002830);
     auto scene=screen(0x6d8a5a),black=screen(0x000000),room=screen(0x8a6d4d),dim=screen(0x101410);
     CHECK(viewer_fitting_room::info_top(info.data()) && !viewer_fitting_room::info_top(scene.data()));
     CHECK(viewer_fitting_room::dark(black.data()) && viewer_fitting_room::dark(dim.data()) && !viewer_fitting_room::dark(scene.data()));
@@ -78,8 +114,25 @@ int main(){
     CHECK(std::strcmp(t.name,"Pell")==0 && std::strcmp(t.job_name,"Knight")==0);
     CHECK(std::strcmp(t.equipment[0].name,"Blade")==0 && std::strcmp(t.equipment[1].name,"Buckler")==0 && !t.equipment[2].ok);
     CHECK(t.now(0)==4 && t.now(1)==55 && t.now(2)==25+20 && t.now(3)==20+10 && t.now(4)==10 && t.now(5)==15); // the game's order: Evasion, Speed, Attack, Defense, Magick, Resistance
+    // The hero carries the name the player chose, also when it changes with another save; without one the list's name stays.
+    {
+        const auto chosen=[&](const std::string& s){
+            for(int o=0;o<viewer_fitting_room::hero_name_bytes;++o)
+                w8(viewer_fitting_room::hero_name_addr+static_cast<uint32_t>(o),o<static_cast<int>(s.size())?code(s[static_cast<size_t>(o)]):0);
+            t.update(info.data(),scene.data(),ram.data());
+            return std::string(t.name);
+        };
+        CHECK(chosen("Saber")=="Pell"); // another unit
+        group(0x02330000,viewer_fitting_room::unit_name_count,{{1,"Bell"},{12,"Pell"}});
+        w16(rec+0x0C,0x8000|viewer_fitting_room::hero_name_id);
+        CHECK(chosen("Saber")=="Saber");
+        CHECK(chosen("Cap")=="Cap");
+        CHECK(chosen("")=="Bell");
+        w16(rec+0x0C,0x8000|12);
+        CHECK(chosen("")=="Pell");
+    }
     // v0.4 Unit Info: number, EXP., the ABILITIES lines (job's set, second set, R; no P).
-    for(int i=0;i<viewer_shop::Tracker::scan_frames+2 && !t.set_names;++i)t.update(info.data(),scene.data(),ram.data());
+    for(unsigned i=0;i<viewer_shop::Tracker::scan_frames+2 && !t.set_names;++i)t.update(info.data(),scene.data(),ram.data());
     CHECK(t.unit.unit_number==4 && t.unit.exp==42 && t.unit.a_ability_set_1==5 && t.unit.a_ability_set_2==40 && t.unit.r_ability==830 && t.unit.p_ability==0);
     CHECK(std::strcmp(t.ability_line[0].data(),"Swordplay")==0 && std::strcmp(t.ability_line[1].data(),"Tricks")==0 &&
           std::strcmp(t.ability_line[2].data(),"Riposte")==0 && t.ability_line[3][0]==0);
@@ -223,6 +276,14 @@ int main(){
             for(int y=179;y<189;++y)put(lower,x,y,viewer_fitting_room::c_tab_body);
             put(lower,x,189,viewer_fitting_room::c_tab_shade);put(lower,x,190,viewer_fitting_room::c_tab_black);}
         CHECK(viewer_fitting_room::x_tab_at_bottom(lower.data()) && !viewer_fitting_room::x_tab_at_bottom(scene.data()));
+        // A longer label's letters and their shadow reach column 250 (Spanish): still the tab.
+        for(int x=180;x<=250;++x)for(int y=179;y<189;++y)put(lower,x,y,(x+y)%3?0x1c243c:0xcfe7df);
+        CHECK(viewer_fitting_room::x_tab_at_bottom(lower.data()));
+        // Not the tab: no body at its end, or one of its edge rows missing at one place.
+        {auto other=lower;put(other,254,182,0x405a40);CHECK(!viewer_fitting_room::x_tab_at_bottom(other.data()));}
+        for(const int x:{236,246,254})for(const int y:{177,178,189,190}){
+            auto other=lower;put(other,x,y,0x405a40);CHECK(!viewer_fitting_room::x_tab_at_bottom(other.data()));
+        }
     }
     // Choosing a slot: the hovered slot's item is the one replaced later.
     w32(viewer_fitting_room::fitting_room_step_addr,2);w32(selected_item_addr,10);
@@ -337,9 +398,29 @@ int main(){
     // The info page at half brightness (the game's fade) is still the fitting
     // room, and the panel follows the fade; a one-frame redraw keeps it.
     {
-        auto half=screen(0x00202d);put(half,60,4,0x004151);put(half,200,4,0x002c45);put(half,128,20,0x001418);
+        auto half=screen(0x00202d);put(half,60,0,0x004151);put(half,60,4,0x67736f);put(half,200,4,0x002c45);put(half,128,20,0x001418);
         CHECK(viewer_fitting_room::info_level(half.data())>=120 && viewer_fitting_room::info_level(half.data())<=136);
         CHECK(viewer_fitting_room::info_level(info.data())==256 && viewer_fitting_room::info_level(scene.data())==0 && viewer_fitting_room::info_level(room.data())==0);
+        {   // The upper screen's fade after the Item List, as recorded (2975-2987, the three points): the light
+            // rises in every picture, also in 2980, where the title bar's gleam covers the second point.
+            struct Row {int level;uint32_t a,b,c;};
+            static constexpr Row fade[]={{0,0,0,0},{19,0x00080c,0x000408,0x000404},{32,0x001014,0x000c10,0x000408},{63,0x002028,0x001824,0x000c0c},
+                {82,0x002834,0x001c2c,0x000c10},{115,0x003849,0x143061,0x001014},{128,0x004151,0x002c45,0x001418},{160,0x005165,0x003855,0x001820},
+                {179,0x005971,0x003c5d,0x001c20},{212,0x006986,0x004971,0x002028},{224,0x00718e,0x004d79,0x00242c},{243,0x00799a,0x005582,0x00242c},
+                {256,0x0082a2,0x00598a,0x002830}};
+            std::vector<uint32_t> top(256*192,0);int before=-1;
+            for(const auto& r:fade){
+                top[60]=r.a;top[4*256+200]=r.b;
+                top[4*256+60]=static_cast<uint32_t>((0xcf*r.level/256)<<16|(0xe7*r.level/256)<<8|(0xdf*r.level/256)); // a long name's letter
+                top[20*256+128]=r.c;
+                const int light=viewer_fitting_room::info_light(top.data());
+                const int sure=r.level<32?0:r.level; // almost black, it could be the jobs table as well
+                CHECK(light==sure && light>=before);before=light;
+            }
+            top[60]=0x9ad3ff; // the gleam on the first point
+            CHECK(viewer_fitting_room::info_light(top.data())==256);
+            CHECK(viewer_fitting_room::info_light(scene.data())==0 && viewer_fitting_room::info_light(room.data())==0);
+        }
         t.update(half.data(),scene.data(),ram.data());
         CHECK(t.tracking && t.fade>=120 && t.fade<=136);
         t.update(info.data(),scene.data(),ram.data());
@@ -374,6 +455,20 @@ int main(){
     w32(viewer_fitting_room::unit_ptr_addr,rec);w16(rec+0x34,200);t.update(info.data(),scene.data(),ram.data());CHECK(!t.tracking);
     w16(rec+0x34,80);w32(viewer_fitting_room::fitting_room_step_addr,7);t.update(info.data(),scene.data(),ram.data());CHECK(!t.tracking);
     w32(viewer_fitting_room::fitting_room_step_addr,0);t.update(info.data(),scene.data(),ram.data());CHECK(t.tracking);
+    {   // The Item List at the step of Change Equipment shows no unit; Change Equipment itself does.
+        constexpr uint32_t inventory_step = 1;
+        w32(viewer_fitting_room::fitting_room_step_addr, inventory_step);
+        t.update(info.data(), scene.data(), ram.data());
+        CHECK(t.tracking);
+        open_item_list();
+        CHECK(viewer_unit_pages::items({ram.data()}).open);
+        t.update(info.data(), scene.data(), ram.data());
+        CHECK(!t.tracking && !t.active);
+        close_item_list();
+        w32(viewer_fitting_room::fitting_room_step_addr, 0);
+        t.update(info.data(), scene.data(), ram.data());
+        CHECK(t.tracking);
+    }
     // Evasion as the game shows it: its page values (ten u16 in its working memory, found by the seven
     // stats the panel computes) give the unit's own Evasion; until then only the equipment's counts.
     {
@@ -390,6 +485,20 @@ int main(){
         CHECK(e.evasion_known && e.unit.evasion_base==5 && viewer_fitting_room::stat_value(e.unit,evasion,e.equipment)==items+5);
         CHECK(e.with_tried(evasion)-viewer_fitting_room::stat_value(e.unit,evasion,e.equipment)==e.with_tried(evasion)-(items+5)); // the base carries into try-on
         for(int k=0;k<10;++k)w16(blk+2u*k,0);
+        {   // In Spanish the values come one picture after the unit, and the next picture has them no more.
+            viewer_fitting_room::Tracker late;
+            late.update(info.data(), scene.data(), ram.data());
+            CHECK(late.tracking && !late.evasion_known);
+            for (int k = 0; k < 10; ++k) {
+                w16(blk + 2u * k, vals[k]);
+            }
+            late.update(info.data(), scene.data(), ram.data());
+            for (int k = 0; k < 10; ++k) {
+                w16(blk + 2u * k, 0);
+            }
+            late.update(info.data(), scene.data(), ram.data());
+            CHECK(late.active && late.evasion_known && late.unit.evasion_base == 5);
+        }
         // A block whose other values do not match is never used.
         CHECK(viewer_fitting_room::page_evasion(Ram{ram.data()},1,2,3,4,5,6,7)==-1);
     }
@@ -530,6 +639,39 @@ int main(){
         CHECK(W(ww-3,wh/2)==dev_ui_fade::mix(wide_bevel,wide_fill,dev_ui_fade::weights[0]) && W(ww-9,wh/2)==wide_fill); // the soft edge (6 px), then the fill
         int page_fill=0;for(uint32_t v:wide)page_fill+=v==pbg;
         CHECK(page_fill==0);
+        // A name longer than the page's narrow column stands in full: no dot, the letters go on to its end. A short one,
+        // and all of the panel outside that row, stays as it is.
+        {
+            const auto shot=[&](const char* name){
+                w.equipment[0]={};w.equipment[0].ok=true;w.equipment[0].id=1;std::snprintf(w.equipment[0].name,sizeof w.equipment[0].name,"%s",name);
+                std::vector<uint32_t> p(static_cast<size_t>(ww)*wh,0);viewer_fitting_room::render_wide(w,p.data(),pw,ph);return p;
+            };
+            const auto small=shot("Rod"),large=shot("Hyakushiki of the Woods");
+            const int x0=right+20,y0=wide_equipment_y+page_header_h+5,end=x0+text_w("Hyakushiki of the Woods");
+            int last=0;bool outside=true;
+            for(int y=0;y<wh;++y)for(int x=0;x<ww;++x){
+                const size_t at=static_cast<size_t>(y)*ww+x;
+                const bool row=y>=y0 && y<=y0+glyph_rows && x>=x0 && x<=end+1;
+                if(large[at]==c_text && row)last=std::max(last,x);
+                outside&=row || large[at]==small[at];
+            }
+            CHECK(outside && last==end-2 && end-x0>pw-5-(half+22));
+            w.equipment[0]={};
+        }
+        // "Resistance" is whole beside three digits, and the numbers have one column whatever they are.
+        {
+            const auto shot=[&](int value){
+                for(int& v:w.unit.internal)v=value*4;
+                std::vector<uint32_t> p(static_cast<size_t>(ww)*wh,0);viewer_fitting_room::render_wide(w,p.data(),pw,ph);return p;
+            };
+            const auto two=shot(88),three=shot(888);
+            const int y=page_columns_y+7*page_row,word=7+text_w("Resistance");
+            const auto edge=[&](const std::vector<uint32_t>& p){int e=0;for(int j=0;j<7;++j)for(int x=0;x<half;++x)if(p[static_cast<size_t>(y+j)*ww+x]==c_page_value)e=std::max(e,x);return e;};
+            bool whole=true;
+            for(int j=0;j<7;++j)for(int x=7;x<word;++x)whole&=(three[static_cast<size_t>(y+j)*ww+x]==c_text)==(two[static_cast<size_t>(y+j)*ww+x]==c_text);
+            CHECK(whole && edge(two)==edge(three) && edge(three)<half-1);
+            w.unit.internal={};
+        }
         // Placement: flush with the 16:9 field's bottom-left, at the roster page's scale (808 px for 320 page px).
         const viewer_layout::Rect field{0,1,1616,907};
         const viewer_layout::Rect r=battle_page_rect(field,pw,808,ph);

@@ -33,7 +33,6 @@ using viewer_clan::height;
 // Going from the list to a notice and back, the room swaps the two pointers in the same game
 // frame (the notice is pointed at one frame before it joins the widget list), so the page is
 // never "between" pages. Leaving the list for the Pub menu clears the list pointer.
-constexpr uint32_t widget_base=0x02130fc8,count_address=0x021310a8;
 constexpr uint32_t room_widget=0x020f8434,list_widget=0x021383fc,notice_widget=0x0213cc28;
 constexpr uint32_t room_list=0xd0,room_notice=0xd4,kind_field=0x84;
 constexpr uint32_t trials_list_kind=3,trial_notice_kind=6;
@@ -44,11 +43,8 @@ inline Page trials_page(const uint8_t* ram){
     const auto object=[&](uint32_t address,uint32_t handler){
         return address && address%4==0 && r.ok(address,kind_field+4) && r.u32(address)==handler;
     };
-    const uint32_t count=r.u32(count_address);
-    if(count==0 || count>64)return Page::none;
-    for(uint32_t i=0;i<count;++i){
-        const uint32_t room=r.u32(widget_base+4*i);
-        if(!object(room,room_widget) || !r.ok(room,room_notice+4))continue;
+    for(const auto& [room,kind]:viewer_parts::open_parts(r)){
+        if(kind!=room_widget || !r.ok(room,room_notice+4))continue;
         const uint32_t list=r.u32(room+room_list),notice=r.u32(room+room_notice);
         if(object(list,list_widget) && (r.u32(list+kind_field)&0xffu)==trials_list_kind)return Page::list;
         if(object(notice,notice_widget) && (r.u32(notice+kind_field)&0xffu)==trial_notice_kind)return Page::notice;
@@ -59,7 +55,7 @@ inline Page trials_page(const uint8_t* ram){
 
 // ---- The card ----
 constexpr int page_x=6,page_y=12;                  // the game's lower screen (256 x 192) on the card grid
-constexpr Rect sheet{155,18,101,138};              // CLAN TALENTS heading, four bars, CP (DS upper screen)
+constexpr Rect sheet{155,18,101,137};              // CLAN TALENTS heading, four bars, CP (DS upper screen)
 constexpr int sheet_x=270,sheet_y=(height-sheet.h)/2;
 constexpr uint32_t sheet_paper=0xd3c379,frame_rim=0x795637;
 

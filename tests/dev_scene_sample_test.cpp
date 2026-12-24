@@ -39,6 +39,18 @@ uint8_t nds_vramcnt(unsigned){return 0;}
 uint8_t nds_vramstat(){return 0;}
 uint32_t nds_video_read(int,uint32_t,uint32_t){return 0;}
 void nds_video_write(int,uint32_t,uint32_t,uint32_t){}
+// For the wide pictures and the speed report, which this test never asks for.
+static const uint8_t empty_memory[0x400]{};
+void nds_gpu2d_drain(uint32_t){}
+uint32_t nds_vram_read_bg(int,uint32_t,uint32_t){return 0;}
+uint32_t nds_vram_read_obj(int,uint32_t,uint32_t){return 0;}
+const uint8_t* nds_vram_renderer_palette(int){return empty_memory;}
+const uint8_t* nds_vram_renderer_oam(int){return empty_memory;}
+const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen,uint16_t* width){*width=256;return screens[screen].data();}
+void nds_gpu2d_profile(NdsGpu2dProfile* out){*out={};}
+void nds_gpu2d_dev_late_stats(uint64_t* frames,uint64_t* fallbacks,uint64_t* rows){*frames=*fallbacks=*rows=0;}
+const char* nds_gpu2d_fence_cause_name(uint32_t){return "";}
+const char* nds_gpu2d_adaptive_fallback_name(uint32_t){return "";}
 static DevDma dma;
 static unsigned vblank_edges;
 static void request_vblank_dma(){++vblank_edges;dev_dma_vblank(&dma);}

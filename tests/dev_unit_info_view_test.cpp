@@ -42,17 +42,24 @@ int main(){
     // Another layout: its panels dissolve in, the old ones out; the roster under neither is live (the unit moved).
     f=frame(160);
     auto cb=card(f,b,panel_b);
-    p.update(1,&cb,20,1,f.data(),stride);
+    p.update(1,&cb,120,1,f.data(),stride);
     CHECK(p.use && p.live_card);
     CHECK(at(p.out,10,10)!=panel_a && at(p.out,10,10)!=at(cb,10,10));  // A's panel fading out
     CHECK(at(p.out,300,10)!=panel_b);                                  // B's panel fading in
     CHECK(at(p.out,160,uy)==unit && at(p.out,152,uy)!=unit);           // the unit where it is now, no trail
-    for(int i=0;i<ui::Presenter::fade_frames;++i)p.update(1,&cb,20,1,f.data(),stride);
+    for(int i=0;i<ui::Presenter::fade_frames;++i)p.update(1,&cb,120,1,f.data(),stride);
     CHECK(p.out==cb && p.fade_left==0);
     // The card holds its parent page: its panels over the live roster, no touch targets.
     f=frame(170);
     p.update(1,nullptr,0,1,f.data(),stride);
     CHECK(p.use && !p.live_card && at(p.out,300,10)==panel_b && at(p.out,170,uy)==unit && at(p.out,160,uy)!=unit);
+    // While the Unit Menu opens that picture is drawn: the units glide the whole wait (2161-2167: about 4 px each).
+    CHECK(!ui::still_picture(true,true,p) && ui::still_picture(true,false,p) && !ui::still_picture(false,false,p));
+    for(int x=166;x>=150;x-=4){
+        f=frame(x);p.update(1,nullptr,0,1,f.data(),stride);
+        CHECK(!ui::still_picture(true,true,p) && at(p.out,x,uy)==unit && at(p.out,x+8,uy)!=unit && at(p.out,300,10)==panel_b);
+    }
+    {ui::Presenter none;CHECK(ui::still_picture(true,true,none));} // no such picture: the last one stays
     // Exit to the game's own picture: the rows lack the windows for up to max_lag frames; the card's panels stay
     // over the live roster, then the game's picture.
     for(int i=0;i<ui::Presenter::max_lag;++i){
@@ -75,6 +82,38 @@ int main(){
     // No 16:9 rows: nothing to show.
     p.update(1,&ca,10,1,nullptr,0);
     CHECK(!p.use && p.last.empty());
+    // Return from Item List (story file 1): nothing held, rows asked for early without the windows. The roster stands at
+    // the cards' place from the first picture, and the card dissolves in over it (before: the game's own picture, 21 px
+    // higher and 384/342 larger, for 32 pictures, then a jump).
+    p.reset();
+    for(int i=0;i<5;++i){
+        p.update(2,nullptr,0,1,f.data(),stride);
+        CHECK(p.use && !p.live_card && p.out==scene && !p.fade_left);
+    }
+    p.update(2,nullptr,0,2,f.data(),stride);CHECK(p.use && p.out==scene);
+    p.update(1,&ca,10,1,f.data(),stride);
+    CHECK(p.use && p.live_card && at(p.out,10,10)!=panel_a && at(p.out,10,10)!=at(scene,10,10));
+    // From a card to the plain roster the held panels still wait for rows with the windows.
+    p.reset();p.update(1,&ca,10,1,f.data(),stride);p.update(2,nullptr,0,1,f.data(),stride);
+    CHECK(p.use && at(p.out,10,10)==panel_a);
+    CHECK(ui::rows_wanted(true,false,false,false)==1 && ui::rows_wanted(false,true,false,false)==1);
+    CHECK(ui::rows_wanted(false,false,true,true)==1 && ui::rows_wanted(false,false,true,false)==2);
+    CHECK(ui::rows_wanted(false,false,false,true)==0);
+    {   // The party roster's top-left corner, frame 2716 of that file (16:9 window capture at DS size): the shading
+        // steps at rows 8, 10 and 15 and the pattern starts 6 px further left than in the Moorabella frames.
+        static constexpr uint32_t light[16]={0,0xaeb67d,0xaeb67d,0xaeb67d,0xaeb67d,0xaeb67d,0xaeb67d,0xaeb67d,0xaab67d,0xaab67d,
+                                             0xaab27d,0xaab27d,0xaab27d,0xaab27d,0xaab27d,0xaab279};
+        static constexpr uint32_t dark[16]={0x929a69,0x929a69,0x929a69,0x929a69,0x929a69,0x929a69,0x929a69,0x929a69,0x8e9a69,0x8e9a69,
+                                            0x8e9669,0x8e9669,0x8e9669,0x8e9669,0x8e9669,0x8e9669};
+        static constexpr int widths[16]={0,4,8,12,16,20,24,28,30,28,24,20,16,12,8,4};
+        auto g=f;
+        for(int y=0;y<16;++y)for(int x=0;x<32;++x)
+            g[static_cast<size_t>(y)*stride+x]=((x-11+widths[y]/2)%32+32)%32<widths[y]?light[y]:dark[y];
+        CHECK(viewer_jobs::roster_floor(g.data(),stride));
+        auto h=g;h[9*stride+4]=0x0c1c86;CHECK(!viewer_jobs::roster_floor(h.data(),stride));       // a window over it
+        h=g;for(int x=0;x<32;++x)h[12*stride+x]=0x0c0c24;CHECK(!viewer_jobs::roster_floor(h.data(),stride));
+        std::fill(h.begin(),h.end(),0u);CHECK(!viewer_jobs::roster_floor(h.data(),stride));
+    }
     // The command window can retain focus offscreen. A different modal
     // must block the hold even if it happens to be the same size.
     std::vector<uint8_t> ram(4*1024*1024);
@@ -137,6 +176,99 @@ int main(){
         for(int i=1;i<=ui::Presenter::fade_frames;++i)
             p.update(1,&other_page,other,1,shifted.data(),stride);
         CHECK(p.out==other_page && p.live_card);
+    }
+    {   // Where the old page lay over the units and the new one does not (stock list to slots, 2591 of Dec 22): what comes
+        // out from under it brightens with the new panels, and is not there in full light under them.
+        p.reset();
+        const Box wide{140,40,100,130};
+        const auto old_page=card(f,wide,0xff0000),new_page=card(f,b,0x0000ff);
+        p.update(1,&old_page,16,1,f.data(),stride);
+        const uint32_t blue=0x003051,free=at(p.scene,150,120),bare=at(p.scene,60,120);
+        const auto far=[](uint32_t x,uint32_t y){int n=0;for(int s:{0,8,16})n+=std::abs(int(x>>s&255)-int(y>>s&255));return n;};
+        int before=-1;
+        for(int i=0;i<ui::Presenter::fade_frames;++i){
+            p.update(1,&new_page,17,1,f.data(),stride);
+            CHECK(at(p.out,60,120)==bare); // the floor that was free all the time does not flicker
+            if(i<ui::Presenter::fade_frames/2)continue;
+            const int now=far(at(p.out,150,120),blue);
+            CHECK(now>before && now<far(free,blue));before=now;
+        }
+        p.update(1,&new_page,17,1,f.data(),stride);CHECK(p.out==new_page);
+    }
+    {   // Item List and back (story file 1, B at 2950): the list leaves, the upper screen fades in.
+        ca=card(f,a,panel_a);
+        const ui::Canvas list(static_cast<size_t>(ui::width)*ui::height,0xe7cb8e);
+        const auto down=[&]{
+            p.reset();p.update(1,&ca,ui::Presenter::roster_id,1,f.data(),stride);
+            for(int i=0;i<40;++i){p.set_aside(7);CHECK(!p.use);}
+            CHECK(!p.slide_out(list,0,1,f.data(),stride) && !p.slide_out(list,20,0,f.data(),stride));
+            int before=0;
+            const auto top=[&]{int row=0;while(row<ui::height && at(p.out,300,row)!=0xe7cb8eu)++row;return row;};
+            const auto moved=[&]{
+                const int y=top();
+                CHECK(y>before && y-before<=ui::Presenter::slide_step);
+                for(int row=0;row<ui::height;++row)CHECK(at(p.out,300,row)==(row<y?at(p.scene,300,row):0xe7cb8eu));
+                before=y;
+            };
+            // The list's own rows on the DS, 2953-2964. The roster without windows arrives two pictures later.
+            int n=0;
+            for(int y : {2,5,10,17,26,37,50,64,80,97,114,133}){
+                p.set_aside(7);
+                const bool rows=++n>3;
+                CHECK(p.slide_out(list,y,rows?1:0,f.data(),stride)==rows && p.use==rows && !p.live_card);
+                if(rows)moved();
+            }
+            CHECK(before>=150);
+            // The game has closed its list. The page finishes the way over the plain roster.
+            while(before+ui::Presenter::slide_step<ui::height){p.returning(7,0);p.update(2,nullptr,0,1,f.data(),stride);CHECK(p.use);moved();}
+            p.returning(7,0);p.update(2,nullptr,0,1,f.data(),stride);CHECK(p.out==p.scene && top()==ui::height);
+        };
+        down();
+        const auto bare=p.scene;
+        // The upper screen is black: the roster alone. Then the panels come with its light.
+        for(int i=0;i<10;++i){p.returning(7,0);p.update(2,nullptr,0,2,f.data(),stride);CHECK(p.use && p.out==bare);}
+        const auto step=[&]{return static_cast<int>(at(p.out,10,10)&255u);};
+        const int from=static_cast<int>(at(bare,10,10)&255u),to=static_cast<int>(panel_a&255u);
+        int last_blue=from;
+        for(int level=16;level<=256;level+=30){
+            p.returning(7,level);p.update(2,nullptr,0,2,f.data(),stride);
+            CHECK(p.use && !p.live_card && at(p.out,150,uy)==at(bare,150,uy));
+            CHECK((step()-last_blue)*(to-from)>=0 && std::abs(step()-last_blue)<=std::abs(to-from)/6+1);
+            last_blue=step();
+        }
+        // The card itself follows without a step.
+        for(int i=0;i<5;++i){p.returning(7,256);p.update(2,nullptr,0,2,f.data(),stride);}
+        for(int i=0;i<10;++i){p.returning(7,256);p.update(1,&ca,10,1,f.data(),stride);CHECK(at(p.out,10,10)==panel_a || i<8);}
+        CHECK(p.out==ca && p.live_card && p.kept.empty());
+        // Another unit on the page: its card is not this one.
+        down();
+        p.returning(8,200);p.update(2,nullptr,0,2,f.data(),stride);CHECK(p.out==bare && p.kept.empty());
+        // The card never comes: the old panels leave, and not in one picture.
+        down();
+        for(int i=0;i<=ui::Presenter::kept_limit+20;++i){p.returning(7,256);p.update(2,nullptr,0,2,f.data(),stride);
+            if(i==12)CHECK(at(p.out,10,10)==panel_a);
+            if(i==ui::Presenter::kept_limit+1)CHECK(at(p.out,10,10)!=panel_a && at(p.out,10,10)!=at(bare,10,10));}
+        CHECK(p.out==bare && p.kept.empty());
+        const auto other_floor=frame(190);
+        // The way in, with the DS's own rows (2310-2318): the page comes up over the card it was opened from. That card's
+        // panels stay; where it showed the roster, the live roster goes on.
+        p.reset();p.update(1,&ca,ui::Presenter::roster_id,1,f.data(),stride);
+        int above=ui::height;
+        for(int y : {163,133,105,80,57,37,22,10,3}){
+            p.set_aside(7);
+            const bool rows=y<140; // the roster without windows comes two pictures later: until then the last picture itself
+            CHECK(p.slide_in(list,y,rows?1:0,rows?other_floor.data():nullptr,stride) && p.use && !p.live_card);
+            const int now=y*ui::height/169;
+            CHECK(now<above && at(p.out,300,now)==0xe7cb8e && at(p.out,300,ui::height-1)==0xe7cb8e);
+            for(int row=0;row<now;++row)CHECK(at(p.out,10,row)==at(ca,10,row) && at(p.out,300,row)!=0xe7cb8e);
+            if(now>uy)CHECK(at(p.out,150,uy)==(rows?at(p.scene,150,uy):at(ca,150,uy)));
+            above=now;
+        }
+        p.set_aside(7);
+        CHECK(!p.slide_in(list,0,1,other_floor.data(),stride) && !p.use && p.parent.empty());
+        CHECK(!p.slide_in(list,20,1,other_floor.data(),stride)); // nothing under it: the page alone, as before
+        // Any other way out of the list keeps nothing.
+        down();p.reset();CHECK(p.kept.empty());
     }
     std::puts("dev_unit_info_view: PASS");
     return 0;

@@ -271,7 +271,11 @@ static void snapshot_apply(DevSnapFile* f,int keep_save){
      * so region code, write generations and the RAM page table refill from the restored memory. */
     ++rb_map_epoch;++rb_watch_epoch;bus_fast_flush();++gen_epoch;
     while(snap_frame_next<snap_frame_count && snap_frames[snap_frame_next]<=dev_video_frames())++snap_frame_next; /* already behind us */
-    if(host_window)dev_window_snapshot_loaded(host_window);
+    if (host_window) {
+        dev_window_snapshot_loaded(host_window);
+        /* A run can begin in the middle of a summon: its first picture is drawn before the window has shown anything. */
+        dev_geometry_set_scene_view(dev_window_shows_scenes(host_window));
+    }
 }
 /* Before the first turn: replace the freshly booted state with the snapshot's.
  * Returns 1 when the run now continues from a snapshot. */

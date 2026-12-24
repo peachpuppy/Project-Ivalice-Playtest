@@ -66,7 +66,6 @@ inline bool page_colour(uint32_t p){
         default:return false;
     }
 }
-inline bool mark_ink(uint32_t p){return !page_colour(p);}
 
 // The game's fade of the house page (both screens fade together at the door and between pages). Fitted on main-PC
 // frames (build 53, route au2, frames 3790 vs 3800): per 6-bit channel q -> (q*k)>>4 matches 90 % of the pixels,
@@ -254,7 +253,7 @@ inline void paint_panel(Canvas& c,Screen upper,int level=16,int rows_hint=0){
     // AREA (or PRIZE) at the left, CHAMP (or CLAN) at the right.
     place(c,upper,{14,45,40,12},265-(first_ink(upper,{14,45,40,12},label_ink)-14),37,panel_right,label_ink);
     {
-        const Rect src{136,45,60,12};
+        const Rect src{136,45,68,12}; // the widest is French "CLAN DOMINANT", columns 136-197
         const int a=first_ink(upper,src,label_ink),b=last_ink(upper,src,label_ink);
         if(a>=0)place(c,upper,{a,src.y,b-a+1,src.h},panel_right-(b-a),37,panel_right,label_ink);
     }
@@ -342,9 +341,11 @@ struct Card {
 // 0x100c08 at brightness ~1/9), so the page must also show its structure: the purple corner (9,0) and the title ground
 // (80,0) differ at every brightness >= 1/16 and are equal on a uniform screen. That test also ends the card on a dark
 // uniform screen after leaving (review finding 4). Without game memory: the page alone (`memory_auction`).
-inline bool shows(bool memory_auction,bool memory_known,Screen upper,bool card_up=false){
+// In a battle the colours are not asked: there is no house to visit, and a scene may have any colours. The dark start of
+// Gaia's Wrath passed for a faded house page, and the card stood over the battle for two pictures.
+inline bool shows(bool memory_auction,const viewer_hud::Tracker::MemoryPage& memory,Screen upper,bool card_up=false){
     if(memory_auction)return true;
-    if(!memory_known)return false;
+    if(!memory.outside_battle)return false;
     return (page_level(upper)>0 && page_structure(upper)) || (card_up && faint_page(upper));
 }
 

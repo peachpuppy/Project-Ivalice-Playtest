@@ -17,4 +17,21 @@ with tempfile.TemporaryDirectory() as temp:
         else:
             reason = 'unmapped memory' if op=='r32' else 'unmapped or read-only memory'
             assert run.returncode==86 and reason in run.stderr,(cpu,op,address,run.stderr)
-print(f'{len(cases)} authored CPU, read/write, mapped, width and boundary cases passed')
+# ARM7 DMA0: source, destination, control, mapped RAM below 0x4000, expected output (None: the run must stop).
+dma=[(0,0,0x81400001,False,'control=01400001 flags=00000000'),
+     (0,0,0xc1400001,False,'control=41400001 flags=00000100'),
+     (0x3ffc,0,0x85400001,False,'control=05400001 flags=00000000'),
+     (0,0,0x81400003,False,'control=01400003 flags=00000000'),
+     (0x3ffc,0,0x84400002,False,None),(0x4000,0,0x81400001,False,None),(0,0x4000,0x81400001,False,None),
+     (0,0x02060000,0x81400001,False,None),(0x01000000,0,0x81400001,False,None),
+     (0x02050000,0x02060000,0x85400001,False,'control=05400001 flags=00000000 stored=11223344'),
+     (0x100,0x200,0x85400001,True,'control=05400001 flags=00000000 stored=11223344')]
+with tempfile.TemporaryDirectory() as temp:
+    for source,destination,control,mapped,expected in dma:
+        run=subprocess.run([str(exe),temp,'boot-rom-dma',hex(source),hex(destination),hex(control),*(['mapped'] if mapped else [])],capture_output=True,text=True)
+        case=(hex(source),hex(destination),hex(control),mapped,run.stdout,run.stderr)
+        if expected:
+            assert run.returncode==0 and expected+' DEV_BOOT_PASS boot-rom-dma' in run.stdout,case
+        else:
+            assert run.returncode==86 and 'unmapped memory' in run.stderr,case
+print(f'{len(cases)} authored CPU, read/write, mapped, width and boundary cases passed; {len(dma)} ARM7 DMA cases passed')

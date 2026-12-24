@@ -23,3 +23,5 @@ tools/rendered_source.py text eol=lf
 
 # Playtester recipes: exact bytes (the manifest records the archive sha256).
 release/** -text
+# Shell scripts must have Linux line ends, also in a Windows checkout.
+tools/launcher/linux/*.sh text eol=lf

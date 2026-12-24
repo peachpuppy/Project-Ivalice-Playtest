@@ -1,11 +1,16 @@
 /* Original optional-device stubs; no third-party headers or implementation. */
 #include "dev_geometry.h"
+#include "dev_roster_floor.hpp"
 void dev_geometry_set_ui_shift(unsigned){}
-void dev_geometry_set_ui_shift_left_only(int){}
+void dev_geometry_set_guest_ram(const uint8_t*){}
 void dev_geometry_set_hidden_ui(const int*,int){}
 void dev_geometry_set_presented_ui(int){}
+void dev_geometry_set_full_pictures(int){}
+void dev_geometry_set_page_under_help(int,int,int,int){}
+const uint32_t* dev_geometry_page_under_help_line(int){return nullptr;}
 int dev_geometry_presented_mode(void){return 0;}
 int dev_geometry_shifted_dial(void){return 0;}
+int dev_geometry_area_panel_top(void){return -1;}
 unsigned dev_geometry_ui_groups(const DevUiGroup** groups){if(groups)*groups=nullptr;return 0;}
 #include "dev_video.h"
 #include "dev_snapshot.h"
@@ -24,6 +29,10 @@ extern "C" void dev_geometry_frame(){}
 extern "C" const uint32_t* dev_geometry_line(int){return nullptr;}
 extern "C" const uint32_t* dev_geometry_attributes(int){return nullptr;}
 extern "C" void dev_geometry_set_width(unsigned){}
+extern "C" void dev_geometry_set_scene(int){}
+extern "C" int dev_geometry_shows_scenes(){return 0;}
+extern "C" void dev_geometry_set_scene_view(int){}
+extern "C" const uint32_t* dev_geometry_scene_line(int){return nullptr;}
 extern "C" unsigned dev_geometry_width(){return 256;}
 extern "C" const uint32_t* dev_geometry_wide_line(int){return nullptr;}
 extern "C" const uint32_t* dev_geometry_scaled_frame(unsigned,unsigned*,unsigned*,unsigned*){return nullptr;}
@@ -55,3 +64,4 @@ extern "C" int dev_geometry_rows_deferred(){return 0;}
 extern "C" uint32_t dev_geometry_line_defer(int){return 0;}
 extern "C" void dev_geometry_line_fetch(int,uint32_t,uint32_t*){dev_fail("software3D backend unavailable");}
 extern "C" void dev_geometry_rows_wait(unsigned long long* waits,unsigned long long* nanoseconds){*waits=0;*nanoseconds=0;}
+const roster_floor::Pieces& dev_geometry_roster_floor(){static const roster_floor::Pieces none{};return none;}

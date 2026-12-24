@@ -6,8 +6,10 @@
  * (Plain on/off switches: Windows PowerShell 5.1 drops quotes inside arguments.)
  * It sits in the playtest folder and runs, without a console window:
  *   tools\python\python.exe -B game\tools\play.py --build build --version <version>
- * play.py's messages go to last-session.txt next to this program. If the session ends
- * with an error, a message box points there. Saves are handled by play.py as before.
+ * play.py's messages go to last-session.txt next to this program (last-session-2.txt and so
+ * on while another copy of the game is using the first one). If the session ends with an
+ * error, a message box points there. The exit codes 3 to 6 of play.py get their own messages.
+ * Saves are handled by play.py as before.
  * Message boxes are titled with the first line of VERSION.txt, if present.
  *
  * Copyright (C) 2026 Project Ivalice contributors. SPDX-License-Identifier: GPL-3.0-or-later
@@ -68,6 +70,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
     SECURITY_ATTRIBUTES inherit = {sizeof inherit, NULL, TRUE};
     HANDLE output = CreateFileW(log, GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS,
                                 FILE_ATTRIBUTE_NORMAL, NULL);
+    /* Another copy of the game is open and holds that log: use the next free one, so that this
+     * session's messages are kept and the message box points to the right file. */
+    for (int n = 2; n <= 9 && output == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION; ++n) {
+        swprintf(log, MAX_PATH + 64, L"%ls\\last-session-%d.txt", root, n);
+        output = CreateFileW(log, GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, NULL);
+    }
     STARTUPINFOW start = {0};
     start.cb = sizeof start;
     if (output != INVALID_HANDLE_VALUE) {
@@ -88,13 +97,47 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     if (output != INVALID_HANDLE_VALUE) CloseHandle(output);
-    if (code != 0) {
-        wchar_t text[MAX_PATH + 256];
-        swprintf(text, MAX_PATH + 256,
+    /* The same folder that play.py uses unless --saves is given; the log always has the exact one. */
+    wchar_t data[MAX_PATH] = L"";
+    DWORD got = GetEnvironmentVariableW(L"LOCALAPPDATA", data, MAX_PATH);
+    if (got == 0 || got >= MAX_PATH) wcscpy(data, L"%LOCALAPPDATA%");
+    wchar_t text[4 * MAX_PATH + 1024];
+    const size_t room = sizeof text / sizeof text[0];
+    if (code == 3) { /* play.py REVIEW_EXIT */
+        swprintf(text, room,
+                 L"The progress you saved in this session was kept, but not as your main save.\n\n"
+                 L"The main save changed while you were playing. This happens when the game is open twice. "
+                 L"The newer main save was not replaced.\n\n"
+                 L"This session's save is in the \"review\" folder:\n%ls\\ProjectIvalice\\saves\\review\n\n"
+                 L"To play on from it, close the game, rename current.bin in the \"saves\" folder, copy the review "
+                 L"file there and name the copy current.bin.\n\nDetails are in:\n%ls", data, log);
+        MessageBoxW(NULL, text, release_title, MB_OK | MB_ICONWARNING);
+    } else if (code == 4) { /* play.py BLOCKED_EXIT */
+        swprintf(text, room,
+                 L"Project Ivalice could not write to your save folder:\n%ls\\ProjectIvalice\\saves\n\n"
+                 L"Your main save was not changed. Any progress you saved in the last session is still kept with "
+                 L"the game and will be picked up when you start the game again.\n\n"
+                 L"First check that the disk is not full and that you are allowed to change files in that "
+                 L"folder.\n\nThe reason is written in:\n%ls", data, log);
+        MessageBoxW(NULL, text, release_title, MB_OK | MB_ICONWARNING);
+    } else if (code == 5) { /* play.py KEPT_EXIT */
+        swprintf(text, room,
+                 L"The game ended with an error, but the progress you saved was kept.\n\n"
+                 L"Details are in:\n%ls\n\nPlease include that file when you report the problem.", log);
+        MessageBoxW(NULL, text, release_title, MB_OK | MB_ICONWARNING);
+    } else if (code == 6) { /* play.py DAMAGED_EXIT */
+        swprintf(text, room,
+                 L"Your save file is damaged or is not a game save, so the game was not started. The file was not "
+                 L"changed.\n\nCopies of earlier saves are in:\n%ls\\ProjectIvalice\\saves\\backups\n\n"
+                 L"To use one, rename the damaged current.bin in the \"saves\" folder, copy the newest backup there "
+                 L"and name the copy current.bin.\n\nDetails are in:\n%ls", data, log);
+        MessageBoxW(NULL, text, release_title, MB_OK | MB_ICONWARNING);
+    } else if (code != 0) {
+        swprintf(text, room,
                  L"The game session ended with an error (code %lu). Your save was not changed.\n\n"
-                 L"Details are in:\n%ls\n\nPlease include the error message when you report the problem.",
+                 L"Details are in:\n%ls\n\nPlease include that file when you report the problem.",
                  (unsigned long)code, log);
-        fail(text);
+        MessageBoxW(NULL, text, release_title, MB_OK | MB_ICONERROR);
     }
     return (int)code;
 }

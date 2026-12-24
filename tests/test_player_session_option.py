@@ -60,4 +60,48 @@ class PlayerSession(unittest.TestCase):
                 run.assert_not_called()
 
 
+    def test_a_crash_of_the_game_reaches_play_py(self):
+        # A real process stands in for the game; only the path of the exit code is under test.
+        real=runner.subprocess.run
+        for player,ends,expected in ((True,86,86),(True,0,0),(True,0xC0000005,1),(True,-11,1),
+                                     (False,86,0),(False,0,0)):
+            with self.subTest(player=player,ends=ends),tempfile.TemporaryDirectory() as folder:
+                out=Path(folder)/'run'
+                argv=['run_dev_boot.py','--exe',sys.executable,'--out',str(out),'--window']
+                argv+=['--player-session'] if player else ['--seconds','30']
+                def game(command,**options):
+                    done=real([sys.executable,'-c','import sys;sys.exit(%d)'%(ends if 0<=ends<256 else 1)],**options)
+                    if not 0<=ends<256:done.returncode=ends # an access violation, or a signal on Linux
+                    return done
+                with patch.object(sys,'argv',argv),patch.object(runner.subprocess,'run',game):
+                    self.assertEqual(runner.main(),expected)
+                self.assertEqual(json.loads((out/'process.json').read_text())['exit'],ends)
+
+    def test_the_program_itself_ends_with_that_code(self):
+        tool=Path(runner.__file__).resolve()
+        for ends in (86,0):
+            with self.subTest(ends=ends),tempfile.TemporaryDirectory() as folder:
+                helper=('import sys,runpy,subprocess;real=subprocess.run\n'
+                        'def game(c,**o):return real([sys.executable,"-c","import sys;sys.exit(%d)"],**o)\n'
+                        'subprocess.run=game;sys.path.insert(0,%r)\n'
+                        'sys.argv=["run_dev_boot.py","--exe",sys.executable,"--out",%r,"--window","--player-session"]\n'
+                        'runpy.run_path(%r,run_name="__main__")')%(ends,str(tool.parent),str(Path(folder)/'run'),str(tool))
+                done=runner.subprocess.run([sys.executable,'-B','-c',helper],capture_output=True,text=True)
+                self.assertEqual(done.returncode,ends,done.stderr)
+
+    def test_ctrl_c_ends_a_player_session_without_a_traceback(self):
+        tool=Path(runner.__file__).resolve()
+        for player in (True,False):
+            with self.subTest(player=player),tempfile.TemporaryDirectory() as folder:
+                helper=('import sys,runpy,subprocess\n'
+                        'def game(c,**o):raise KeyboardInterrupt\n'
+                        'subprocess.run=game;sys.path.insert(0,%r)\n'
+                        'sys.argv=["run_dev_boot.py","--exe",sys.executable,"--out",%r,"--window"]+%r\n'
+                        'runpy.run_path(%r,run_name="__main__")')%(str(tool.parent),str(Path(folder)/'run'),
+                        ['--player-session'] if player else ['--seconds','30'],str(tool))
+                done=runner.subprocess.run([sys.executable,'-B','-c',helper],capture_output=True,text=True)
+                self.assertEqual('Traceback' in done.stderr,not player,done.stderr)
+                if player:self.assertEqual((done.returncode,done.stderr),(130,''))
+
+
 if __name__=='__main__':unittest.main()

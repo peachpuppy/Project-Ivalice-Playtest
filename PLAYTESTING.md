@@ -12,13 +12,15 @@ a ROM.** You build the game yourself from a copy of a cartridge you own.
 Extract **Project-Ivalice-Playtest.zip** into a new folder. Run `Setup.cmd`, select your own
 supported game dump, then launch `Project Ivalice (Standard).exe` or try the experimental
 `Project Ivalice (Widescreen).exe`. Setup bundles the compiler, Python and translator.
-A fresh v0.4.6 install took 22 minutes 36 seconds on our test laptop. Your time will vary.
+A fresh install usually takes 20 to 30 minutes on our test laptop. Your time will vary.
 The ZIP's `README.txt` has the controls and save instructions.
 
 Before updating, save normally in the game and close it. Keep your previous installation
 until you've checked that your save loads. Quick states don't carry over between versions.
-Only open one copy at a time. Different layouts and installations share the same regular save,
-so a second session could overwrite your progress.
+Only open one copy at a time. Different layouts and installations share the same regular save.
+If two sessions change the same save, the first to close is
+kept. The later one is stored in the `review` folder beside your save, so nothing is overwritten.
+Versions before v0.4.7 don't have this protection.
 
 The rest of this page builds from the repository instead (for developers).
 
@@ -130,7 +132,7 @@ and says so.
 
 ## SteamOS / Linux
 
-The v0.4.6 game source passed six reference cases on native Linux in a developer environment.
+The v0.4.7 game source passes all 290 of its automatic tests on native Linux in a developer environment.
 The Windows ZIP does not include a Linux installer. Physical controls, touch and audible
 sound on a SteamOS handheld still need testing on this version.
 

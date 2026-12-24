@@ -13,6 +13,24 @@ from dev_save_source import prepare_save_source, stage_save_source
 from retain_private_dev_boot import DEFAULT_ROOT, PACKAGE, activity, retain, checked, root_path
 from step_dev_boot import MAX_COMMANDS, MAX_EVENTS, events, publish, read_small, step_settings
 
+def session_lock_options():
+    """subprocess options that hand play.py's open session file on to the game program, so that the
+    session counts as open for as long as the game runs, even if this helper is ended first."""
+    value = os.environ.get('IVALICE_SESSION_LOCK', '')
+    if not re.fullmatch(r'[0-9]{1,19}', value):
+        return {}
+    held = int(value)
+    try:
+        if os.name == 'nt':
+            os.set_handle_inheritable(held, True)
+            startup = subprocess.STARTUPINFO()
+            startup.lpAttributeList = {'handle_list': [held]}
+            return {'startupinfo': startup}
+        os.fstat(held)
+        return {'pass_fds': (held,)}
+    except OSError:
+        return {}  # not open here (for example, copied from another program's settings)
+
 def capture_frame_list(text):
     parts = text.split(',')
     if not 1 <= len(parts) <= 8 or any(len(value)>20 or not re.fullmatch(r'[0-9]+', value) for value in parts):
@@ -206,7 +224,7 @@ def execute(a):
         publish(a.out / 'step-settings.json', json.dumps(settings).encode('ascii'))
     start=time.monotonic();status='RETURNED';code=None
     with (a.out/'stdout.log').open('xb') as stdout,(a.out/'stderr.log').open('xb') as stderr:
-        try:code=subprocess.run([str(a.exe.resolve())],stdout=stdout,stderr=stderr,timeout=a.seconds,env=env).returncode
+        try:code=subprocess.run([str(a.exe.resolve())],stdout=stdout,stderr=stderr,timeout=a.seconds,env=env,**session_lock_options()).returncode
         except subprocess.TimeoutExpired:status='TIMEOUT_KILLED'
     row={'status':status,'exit':code,'elapsed_seconds':time.monotonic()-start,'timeout_seconds':a.seconds,'native_index':native_index}
     if getattr(a,'player_session',False):row['player_session']=True
@@ -239,6 +257,16 @@ def execute(a):
         row['user_closed']='DEV_WINDOW_CLOSED ' in (a.out/'stderr.log').read_text(errors='replace')
     (a.out/'process.json').write_text(json.dumps(row,indent=2))
     print(json.dumps(row))
+    return code
+
+
+def session_exit(a, code):
+    """What this helper reports to play.py: the game's own result, so that the launcher can tell the
+    player about a crash. Test, replay and capture runs keep ending with 0, as their scripts expect;
+    their result is in process.json, which always has the exact number."""
+    if not a.player_session or code == 0:
+        return 0
+    return code if code is not None and 0 < code < 256 else 1  # a killed process has no small number
 
 
 def main():
@@ -284,7 +312,7 @@ def main():
     managed = package.parent == root and PACKAGE.fullmatch(package.name)
     if managed:
         with activity(root, 'run'):
-            execute(a)
+            code = execute(a)
         if a.no_retention:
             (a.out / 'retention-opt-out.json').write_text(json.dumps({'skipped': True, 'reason': '--no-retention'}))
         else:
@@ -300,8 +328,14 @@ def main():
                 (a.out / 'retention-error.json').write_text(json.dumps({'error': str(error)}))
                 print('Storage retention stopped safely; see retention-error.json: ' + str(error), file=sys.stderr)
     else:
-        execute(a)  # Authored/non-private runs never trigger private cleanup.
+        code = execute(a)  # Authored/non-private runs never trigger private cleanup.
+    return session_exit(a, code)
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        if '--player-session' not in sys.argv:
+            raise
+        sys.exit(130)  # Ctrl+C in the player's terminal: the launcher says so, no traceback

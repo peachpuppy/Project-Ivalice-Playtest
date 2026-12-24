@@ -31,6 +31,8 @@
 #include <string>
 #include <vector>
 #include "dev_window_shop.hpp"
+#include "dev_game_language.hpp"
+#include "dev_game_words.hpp"
 #include "dev_jobs_portrait.hpp"
 #include "dev_ui_fade.hpp"
 #include "dev_window_hud.hpp" // the newly drawn Judge helm (viewer_hud::helm_art)
@@ -41,7 +43,7 @@ using viewer_shop::Ram;
 
 constexpr uint32_t objective_ptr_addr=0x021264BCu,forbidden_addr=0x0212D9A6u,privilege_addr=0x0212D9A5u;
 constexpr int forbidden_count=72,privilege_count=65;
-constexpr int text_cap=48;
+constexpr int text_cap=64,label_cap=24; // "Defeat all foes while defending the sky pirates!" has 48 letters
 
 // ---- the private asset file ------------------------------------------------------
 // v0.4 (Judge card): the game's own text font, from the asset file ('FNTI'/'FNTC'/'FNTW', made from the
@@ -107,18 +109,49 @@ struct JudgeArt {
     }
 };
 
+// One other language's lines in the asset file (sections 'LAF2', 'LAP2', 'LBL2', 'EQF2' for Spanish, ..3 for French:
+// the game's own language numbers). Optional: a file without them keeps the English lines.
+struct Translation {
+    std::vector<std::string> forbidden,privilege,effects,labels; // labels: the header's two words, already panel text
+    std::vector<uint8_t> mvp_plate; // 'MVP2' / 'MVP3': the Unit Info page's plate in this language (dev_unit_monument.hpp)
+    std::vector<uint8_t> page_words; // 'UIW2' / 'UIW3': its headings and passive badge (viewer_shop::PageArt::show_words)
+    bool laws_ok() const{return static_cast<int>(forbidden.size())==forbidden_count && static_cast<int>(privilege.size())==privilege_count && labels.size()==2;}
+};
 struct Assets {
     viewer_jobs_portrait::Catalog jobs_portraits;
     std::vector<std::string> forbidden,privilege;
+    Translation spanish,french;
     Font font;JudgeArt judge; // v0.4 Judge card (optional: older files have neither)
     viewer_shop::ItemIcons icons; // 'ICON' + 'ICPL' (optional: older files have none)
     viewer_shop::PageArt page_art; // 'UIOB' + 'UIOP': the Unit Info page's sprites (optional)
     viewer_shop::PageBackground page_bg; // 'UIBT' + 'UIBM' + 'UIBP': its background layer (optional, v0.4.3)
+    viewer_words::Store words; // the fixed words of our pages: 'WRD2' / 'WRD3', or read from the running game
     std::vector<std::string> effects; // 'EQFX': the equipment effect lines (optional; effect n = effects[n-1])
     bool ok() const{return static_cast<int>(forbidden.size())==forbidden_count && static_cast<int>(privilege.size())==privilege_count;}
+    const Translation* translation(dev_game_language::Language l) const{
+        return l==dev_game_language::Language::spanish?&spanish:l==dev_game_language::Language::french?&french:nullptr;
+    }
+    // Once for each picture, before a page of ours is drawn: the fixed words and the word pictures in the game's language.
+    dev_game_language::Language pictures=dev_game_language::Language::english; // the language page_art has them in
+    void follow(const Ram& r){
+        words.update(r);
+        const auto now=dev_game_language::read(r.p);
+        if(now==pictures)return;
+        pictures=now;
+        const Translation* t=translation(now);
+        page_art.show_words(t?t->page_words:std::vector<uint8_t>{});
+    }
+    // The effect lines in the game's language, English where the file has no others; null = none at all.
+    const std::vector<std::string>* effect_lines(dev_game_language::Language l) const{
+        const Translation* t=translation(l);
+        if(t && !t->effects.empty() && t->effects.size()==effects.size())return &t->effects;
+        return effects.empty()?nullptr:&effects;
+    }
     bool parse(const uint8_t* p,size_t n){
+        spanish=Translation{};french=Translation{};
+        words=viewer_words::Store{};
         forbidden.clear();privilege.clear();effects.clear();icons=viewer_shop::ItemIcons{};page_art=viewer_shop::PageArt{};page_bg=viewer_shop::PageBackground{};
-        font=Font{};judge=JudgeArt{};jobs_portraits={};
+        font=Font{};judge=JudgeArt{};jobs_portraits={};pictures=dev_game_language::Language::english;
         const uint8_t* fi=nullptr;const uint8_t* fc=nullptr;const uint8_t* fw=nullptr;const uint8_t* jb=nullptr;const uint8_t* jp=nullptr;
         size_t fi_n=0,fc_n=0,fw_n=0,jb_n=0,jp_n=0;
         const uint8_t* icon_data=nullptr;const uint8_t* icon_pal=nullptr;size_t icon_n=0,pal_n=0;
@@ -146,6 +179,14 @@ struct Assets {
             if(std::memcmp(p+o,"JDGP",4)==0){jp=p+body;jp_n=len;}
             std::vector<std::string>* list=std::memcmp(p+o,"LAWF",4)==0?&forbidden:std::memcmp(p+o,"LAWP",4)==0?&privilege:
                                            std::memcmp(p+o,"EQFX",4)==0?&effects:nullptr;
+            if(p[o+3]=='2' || p[o+3]=='3'){
+                Translation& t=p[o+3]=='2'?spanish:french;
+                if(std::memcmp(p+o,"MVP",3)==0)t.mvp_plate.assign(p+body,p+body+len);
+                if(std::memcmp(p+o,"UIW",3)==0)t.page_words.assign(p+body,p+body+len);
+                list=std::memcmp(p+o,"LAF",3)==0?&t.forbidden:std::memcmp(p+o,"LAP",3)==0?&t.privilege:
+                     std::memcmp(p+o,"LBL",3)==0?&t.labels:std::memcmp(p+o,"EQF",3)==0?&t.effects:nullptr;
+                if(std::memcmp(p+o,"WRD",3)==0)list=p[o+3]=='2'?&words.spanish_file:&words.french_file;
+            }
             if(list && len>=2){
                 const unsigned count=u16(body);size_t q=body+2;
                 for(unsigned k=0;k<count;++k){
@@ -186,42 +227,7 @@ struct Assets {
 // ---- text ------------------------------------------------------------------------
 // Panel characters beyond ASCII: arrows and comparison signs as control bytes,
 // inline element icons as 0x10 + element (1 fire .. 8 dark, the shop's order).
-constexpr char ch_up='\x01',ch_down='\x02',ch_le='\x03',ch_ge='\x04';
-static_assert(ch_up==viewer_shop::symbol_up && ch_down==viewer_shop::symbol_down,
-              "shop ability names use the card font's arrow codes");
-inline char from_codepoint(uint32_t cp){
-    if(cp>=0x20 && cp<0x7f)return static_cast<char>(cp);
-    switch(cp){
-    case 0x2191:return ch_up;case 0x2193:return ch_down;
-    case 0xFF1C:return '<';case 0xFF1E:return '>';
-    case 0x2264:return ch_le;case 0x2265:return ch_ge;
-    case 0x2013:case 0x2014:return '-';
-    default:return '?';
-    }
-}
-// Code point of character `b` of the game's list (UTF-8; byte 1 = first character).
-inline uint32_t charset_cp(const Ram& r,uint32_t charset,uint8_t b){
-    if(b>=1 && b<=viewer_shop::charset_head_len)return static_cast<uint8_t>(viewer_shop::charset_head[b-1]);
-    if(!charset || !b)return '?';
-    uint32_t a=charset;int index=1;
-    for(int guard=0;guard<1024 && r.ok(a,1);++guard){
-        const uint8_t u=r.u8(a);
-        if(!u)break;
-        const int size=u<0x80?1:(u>>5)==6?2:(u>>4)==14?3:(u>>3)==30?4:1;
-        if(index==b){
-            if(size==1)return u;
-            if(!r.ok(a,static_cast<uint32_t>(size)))return '?';
-            uint32_t cp=u&(0x7Fu>>size);
-            for(int k=1;k<size;++k)cp=cp<<6|(r.u8(a+static_cast<uint32_t>(k))&0x3Fu);
-            return cp;
-        }
-        a+=static_cast<uint32_t>(size);++index;
-    }
-    return '?';
-}
-inline char panel_character(const Ram& r,uint32_t charset,uint8_t b){
-    return from_codepoint(charset_cp(r,charset,b));
-}
+constexpr char ch_up=viewer_shop::symbol_up,ch_down=viewer_shop::symbol_down,ch_le=viewer_shop::symbol_le,ch_ge=viewer_shop::symbol_ge;
 // Game text bytes -> panel characters. CB nn = inline icon (1x = element x),
 // C0 = new line (a space here), other C1+ codes take one argument byte.
 inline void decode(const Ram& r,uint32_t charset,const uint8_t* s,size_t n,char* out,int cap){
@@ -235,7 +241,7 @@ inline void decode(const Ram& r,uint32_t charset,const uint8_t* s,size_t n,char*
             else if(b==0xCB && arg>=0x11 && arg<=0x18)out[k++]=static_cast<char>(arg); // icon 0x11..0x18 = element 1..8
             continue;
         }
-        out[k++]=panel_character(r,charset,b);
+        out[k++]=viewer_shop::charset_char(r,charset,b);
     }
     while(k>0 && out[k-1]==' ')--k;
     out[k]=0;
@@ -244,9 +250,10 @@ inline bool is_icon(char c){return c>=0x11 && c<=0x18;}
 
 // ---- the battle's state ------------------------------------------------------------
 struct State {
-    bool ok=false;
+    bool ok=false,translated=false; // translated: the lines are not the English ones
     int forbidden=0,privilege=0;
     char objective[text_cap]{},law[text_cap]{},grant[text_cap]{};
+    char law_label[label_cap]="FORBIDDEN",grant_label[label_cap]="PRIVILEGE";
     uint64_t key=0;
 };
 inline bool text_group(const Ram& r,uint32_t g){
@@ -254,20 +261,31 @@ inline bool text_group(const Ram& r,uint32_t g){
     const unsigned count=r.u16(g);
     return count>=1 && count<=4000 && r.u32(g+6)==2u+10u*count && r.ok(g,2u+10u*count);
 }
-inline State read(const Ram& r,uint32_t charset,const Assets& a){
+// `seen`: the objective read from the DS upper screen (ScreenLine). It wins as soon as there is one: the text's place in
+// memory is used again during a battle and could hold another text that looks just as valid. Memory only before that.
+inline State read(const Ram& r,uint32_t charset,const Assets& a,const std::string& seen={}){
     State s;
     if(!r.p || !a.ok())return s;
     const uint32_t g=r.u32(objective_ptr_addr);
-    if(!text_group(r,g))return s;
-    const uint32_t len=r.u32(g+2),off=r.u32(g+6);
-    if(!len || len>256 || !r.ok(g+off,len))return s;
+    const bool group=seen.empty() && text_group(r,g);
+    const uint32_t len=group?r.u32(g+2):0,off=group?r.u32(g+6):0;
+    const bool held=len && len<=256 && r.ok(g+off,len);
+    if(!held && seen.empty())return s;
     s.forbidden=r.u8(forbidden_addr);s.privilege=r.u8(privilege_addr);
     if(s.forbidden>=forbidden_count || s.privilege>=privilege_count)return s;
-    decode(r,charset,r.at(g+off),len,s.objective,text_cap);
-    const std::string& f=a.forbidden[static_cast<size_t>(s.forbidden)];
+    if(held)decode(r,charset,r.at(g+off),len,s.objective,text_cap);
+    else std::snprintf(s.objective,sizeof s.objective,"%s",seen.c_str());
+    const Translation* t=a.translation(dev_game_language::read(r.p));
+    if(t && !t->laws_ok())t=nullptr; // an older file: everything English
+    s.translated=t!=nullptr;
+    if(t){
+        std::snprintf(s.law_label,sizeof s.law_label,"%s",t->labels[0].c_str());
+        std::snprintf(s.grant_label,sizeof s.grant_label,"%s",t->labels[1].c_str());
+    }
+    const std::string& f=(t?t->forbidden:a.forbidden)[static_cast<size_t>(s.forbidden)];
     decode(r,charset,reinterpret_cast<const uint8_t*>(f.data()),f.size(),s.law,text_cap);
     if(s.privilege){
-        const std::string& p=a.privilege[static_cast<size_t>(s.privilege)];
+        const std::string& p=(t?t->privilege:a.privilege)[static_cast<size_t>(s.privilege)];
         decode(r,charset,reinterpret_cast<const uint8_t*>(p.data()),p.size(),s.grant,text_cap);
     }
     uint64_t k=1469598103934665603ull;
@@ -335,6 +353,21 @@ struct Painter {
         }
     }
 };
+// The card's labels in the shared pixel font. One letter more, for the card only: E with a grave accent
+// (French), as the game's own label does it: the accent on the free row above the letters, a blank row,
+// then an E one row shorter, so all letters stand on the same line. Elsewhere that font has no free row
+// above the letters, so there the letter stays a plain E. Rows here start one row above the letters.
+constexpr const char* label_e_grave[8]={".##..",".....","#####","#....","####.","#....","#....","#####"};
+inline void draw_label(const Painter& p,int x,int y,const char* text,uint32_t c){
+    for(;*text;++text){
+        const viewer_shop::Glyph* g=viewer_shop::glyph(*text);
+        const bool grave=*text=='\xC8';
+        const char* const* rows=grave?label_e_grave:g?g->row:nullptr;
+        const int n=grave?8:7,top=grave?y-1:y;
+        for(int j=0;j<n && rows && rows[j];++j)for(int i=0;rows[j][i];++i)if(rows[j][i]=='#')p.put(x+i,top+j,c);
+        x+=viewer_shop::glyph_w(g)+1;
+    }
+}
 // ---- the Judge card (v0.4, owner: option 2) -----------------------------------------
 // The game's own law header (DS upper screen rows 0..65) as one rounded card, trimmed to its content
 // (the empty paper between the text and the Judge left out), drawn at the battlefield's scale by
@@ -351,12 +384,14 @@ constexpr uint32_t k_bar=0xb23028,k_bar_edge=0x822818,k_strip=0xebd38a,k_paper=0
                    k_label_forbid=0xba5951,k_label_grant=0x69828a;
 struct Ink {uint32_t outline,shadow,ink;};
 constexpr Ink ink_objective{0x712010,0x712010,0xe3c379},ink_law{0xc3aa61,0xcb7151,0x8a0800},ink_grant{0xc3aa61,0x69928a,0x004151};
-constexpr int card_radius=4,card_text_x=40,card_judge_r=19;
+constexpr int card_text_x=40,card_judge_r=19;
 // Newly drawn "!" for the tab (slanted, as the game's), '#' = mark.
 constexpr const char* card_bang[13]={"....##.","...###.","...###.","..###..","..###..","..##...",".###...",".##....",".##....",".#.....",".......","##.....","##....."};
+// A panel character in the game's font (which has the percent sign and the angle brackets only in their wide form).
 inline uint32_t codepoint(char c){
-    switch(c){case ch_up:return 0x2191u;case ch_down:return 0x2193u;case ch_le:return 0x2264u;case ch_ge:return 0x2265u;
-    default:return static_cast<unsigned char>(c);}
+    const uint8_t u=static_cast<uint8_t>(c);
+    for(const viewer_shop::PanelByte& p:viewer_shop::panel_bytes)if(p.byte==u)return p.cp;
+    return u;
 }
 // Text in the game's font: outlines, then shadows, then ink over the whole line, as the game layers
 // them. Element icons stay the shared 7-pixel icons. Returns the end x.
@@ -376,6 +411,52 @@ inline int card_text(const Painter& p,const Font& f,int x,int y,const char* s,co
     }
     return end;
 }
+// The objective as the DS upper screen shows it. The game reads the text once, to draw that bar, and some battles then use
+// its memory for something else (Asp from the first turn on, the final battle after its opening), so the Judge card had
+// nothing to say there. The bar itself stays, drawn in the game's font at 32,0: read back glyph by glyph, every ink pixel
+// must fit (like card_text, the other way round). Only when the bar changes; a dimmed or covered bar changes nothing.
+struct ScreenLine {
+    std::string text;
+    void reset(){text.clear();key_=0;}
+    void update(const uint32_t* upper,const Font& f){
+        if(!upper || !f.ok())return;
+        const auto px=[&](int x,int y){return upper[y*256+x]&0xffffffu;};
+        const bool teal=viewer_hud::close_to(px(250,1),0x30928au,10); // the page after a broken law (dev_window_broken_law.hpp)
+        for(const auto& [x,y]:{std::pair{31,1},std::pair{140,1},std::pair{250,1},std::pair{250,14}}) // the bar in full light
+            if(!viewer_hud::close_to(px(x,y),teal?0x30928au:k_bar,10))return;
+        std::array<uint16_t,256> ink{};uint64_t k=1469598103934665603ull;int end=0; // one bit per row
+        for(int x=first_x;x<252;++x){
+            for(int y=0;y<16;++y)if(viewer_hud::close_to(px(x,y),teal?0xaaba9au:0xe3c379u,10))ink[static_cast<size_t>(x)]|=static_cast<uint16_t>(1u<<y);
+            if(ink[static_cast<size_t>(x)])end=x+1;
+            k=(k^ink[static_cast<size_t>(x)])*1099511628211ull;}
+        if(!end || k==key_)return;
+        key_=k;
+        struct Glyph {char c;int advance;std::array<uint16_t,16> ink;};
+        std::vector<Glyph> glyphs;
+        for(int c=32;c<256;++c){
+            if(is_icon(static_cast<char>(c)))continue;
+            const int i=f.index(codepoint(static_cast<char>(c)));if(i<0 || f.advance(i)<=0)continue;
+            Glyph g{static_cast<char>(c),std::min(16,f.advance(i)),{}};bool any=false;
+            for(int x=0;x<16;++x)for(int y=0;y<16;++y)if(f.level(i,x,y)==3){g.ink[static_cast<size_t>(x)]|=static_cast<uint16_t>(1u<<y);any=true;}
+            if(any || c==' ')glyphs.push_back(g);
+        }
+        std::string out;std::array<bool,256> dead{};
+        const auto fit=[&](const auto& self,int x)->bool{
+            if(x>=end)return true;
+            if(dead[static_cast<size_t>(x)] || static_cast<int>(out.size())>=text_cap-1)return false;
+            for(const Glyph& g:glyphs){
+                bool same=true;for(int i=0;i<g.advance && same;++i)same=x+i<256 && ink[static_cast<size_t>(x+i)]==g.ink[static_cast<size_t>(i)];
+                if(!same)continue;
+                out.push_back(g.c);if(self(self,x+g.advance))return true;
+                out.pop_back();}
+            dead[static_cast<size_t>(x)]=true;return false;
+        };
+        if(fit(fit,first_x) && !out.empty() && out[0]!=' '){while(!out.empty() && out.back()==' ')out.pop_back();text=out;}
+    }
+private:
+    static constexpr int first_x=32;
+    uint64_t key_=0;
+};
 // The card's corners as on the game's UNIT MENU card (owner: some corners sharper, some rounder): a 1-px
 // notch at the top, the 5-px diagonal at the bottom. It rests below the Judge button, away from the
 // screen's edge, so it keeps its frame on all four sides.
@@ -384,6 +465,24 @@ inline dev_ui_fade::Shape card_shape(int w,int h){
     s.tl=s.tr=dev_ui_fade::Corner::notch;s.bl=s.br=dev_ui_fade::Corner::chamfer;return s;
 }
 inline bool card_inside(int x,int y,int w,int h){return dev_ui_fade::shape_inside(card_shape(w,h),x,y,0);}
+inline int card_text_width(const Font& f,const char* s){
+    int w=0;
+    for(;s && *s;++s)w+=is_icon(*s)?8:f.advance(std::max(0,f.index(codepoint(*s))));
+    return w;
+}
+// The rows' text ends this far from the card's right edge: the Judge's disc and the paper round it.
+constexpr int card_right_part=(card_judge_r+3)+card_judge_r+2;
+// The card is the DS header with its empty paper left out. The DS keeps every law on one row (the paper there is free from x 40
+// to the disc at x 214, the longest Spanish law ends at x 201), so for a long line less paper is left out: the
+// card is `base` wide, or wider by what the line needs (161 px, the longest, needs 22). English laws all fit `base`; the
+// objective in the bar above can be longer (the sky pirates' ends at x 236; the DS bar has room up to x 252).
+constexpr int card_extra_max=22,card_goal_x=32,card_goal_end=4,card_goal_extra=34;
+inline int card_width(const State& s,const Assets& a,int base){
+    if(!s.ok || !a.font.ok())return base;
+    const int text=std::max(card_text_width(a.font,s.law),card_text_width(a.font,s.grant));
+    const int goal=card_goal_x+card_text_width(a.font,s.objective)+card_goal_end;
+    return std::max(std::clamp(card_text_x+text+card_right_part,base,base+card_extra_max),std::min(goal,base+card_goal_extra));
+}
 inline void render_card(const State& s,const Assets& a,uint32_t* out,int w,int h){
     if(!out || w<=0 || h<=0)return;
     const Painter p{out,w,h};
@@ -420,18 +519,13 @@ inline void render_card(const State& s,const Assets& a,uint32_t* out,int w,int h
     for(int y=0;y<h;++y)for(int x=0;x<w;++x)
         if(card_inside(x,y,w,h) && (!card_inside(x-1,y,w,h) || !card_inside(x+1,y,w,h) || !card_inside(x,y-1,w,h) || !card_inside(x,y+1,w,h)))p.put(x,y,k_outline);
     // Text: the game's font at the game's places.
-    const int text_right=jx-card_judge_r-2;
-    if(a.font.ok())card_text(p,a.font,32,0,s.objective,ink_objective,w-4);
-    auto label=[&](int x,int y,const char* t,uint32_t c){
-        for(;*t;++t){const viewer_shop::Glyph* g=viewer_shop::glyph(*t);
-            for(int j=0;j<7 && g && g->row[j];++j)for(int i=0;g->row[j][i];++i)if(g->row[j][i]=='#')p.put(x+i,y+j,c);
-            x+=viewer_shop::glyph_w(g)+1;}
-    };
-    label(26,19,"FORBIDDEN",k_label_forbid); // rows 19.., as the game's label (owner: room under the bar)
+    const int text_right=w-card_right_part;
+    if(a.font.ok())card_text(p,a.font,card_goal_x,0,s.objective,ink_objective,w-card_goal_end);
+    draw_label(p,26,19,s.law_label,k_label_forbid); // rows 19.., as the game's label (owner: room under the bar)
     p.mark(x_mark,11,22,27,c_paper_light,c_mark_shade);
     if(a.font.ok())card_text(p,a.font,card_text_x,24,s.law,ink_law,text_right);
     if(s.grant[0]){
-        label(26,43,"PRIVILEGE",k_label_grant);
+        draw_label(p,26,43,s.grant_label,k_label_grant);
         p.mark(o_mark,11,22,51,c_paper_light,c_mark_shade);
         if(a.font.ok())card_text(p,a.font,card_text_x,48,s.grant,ink_grant,text_right);
     }
@@ -443,12 +537,8 @@ inline void render_card(const State& s,const Assets& a,uint32_t* out,int w,int h
 // objective and Forbidden law restacked as a narrow tab: the card's rows, colours, font, marks,
 // corners and soft edge, the text wrapped at spaces (a long objective such as "Defeat the Lord of
 // the Flowsand!" takes two lines). No Judge medallion and no privilege row (it is being chosen).
-constexpr int tab_w=100,tab_lines=2,tab_goal_x=28;
-inline int card_text_width(const Font& f,const char* s){
-    int w=0;
-    for(;s && *s;++s)w+=is_icon(*s)?8:f.advance(std::max(0,f.index(codepoint(*s))));
-    return w;
-}
+// French and Spanish laws are longer (most Spanish ones need three lines, some four), so there the paper grows with them.
+constexpr int tab_w=100,tab_lines=2,tab_lines_translated=4,tab_goal_x=28,tab_goal_lines=4;
 // Greedy wrap at spaces into at most `lines` lines of at most `width` px; the last line keeps the rest
 // (card_text cuts it at the edge). Always at least one line.
 inline std::vector<std::string> wrap_text(const Font& f,const char* s,int width,int lines){
@@ -467,8 +557,8 @@ inline std::vector<std::string> wrap_text(const Font& f,const char* s,int width,
 struct TabRows {std::vector<std::string> goal,law;int bar=0,strip=0,paper=0,rule=0,h=0;};
 inline TabRows tab_rows(const State& s,const Assets& a,int w=tab_w){
     TabRows t;
-    t.goal=wrap_text(a.font,s.objective,w-3-tab_goal_x,tab_lines);
-    t.law=wrap_text(a.font,s.law,w-3-card_text_x,tab_lines);
+    t.goal=wrap_text(a.font,s.objective,w-3-tab_goal_x,tab_goal_lines);
+    t.law=wrap_text(a.font,s.law,w-3-card_text_x,s.translated?tab_lines_translated:tab_lines);
     t.bar=16*static_cast<int>(t.goal.size());t.strip=t.bar+2;t.paper=t.strip+6;
     t.rule=t.paper+16*static_cast<int>(t.law.size());t.h=t.rule+2;
     return t;
@@ -497,10 +587,7 @@ inline void render_tab(const State& s,const Assets& a,uint32_t* out,int w,int h)
     for(int y=0;y<h;++y)for(int x=0;x<w;++x)
         if(card_inside(x,y,w,h) && (!card_inside(x-1,y,w,h) || !card_inside(x+1,y,w,h) || !card_inside(x,y-1,w,h) || !card_inside(x,y+1,w,h)))p.put(x,y,k_outline);
     for(size_t i=0;i<t.goal.size();++i)card_text(p,a.font,tab_goal_x,16*static_cast<int>(i),t.goal[i].c_str(),ink_objective,w-3);
-    int lx=26; // FORBIDDEN in the shared pixel font, as on the card
-    for(const char* c="FORBIDDEN";*c;++c){const viewer_shop::Glyph* g=viewer_shop::glyph(*c);
-        for(int j=0;j<7 && g && g->row[j];++j)for(int i=0;g->row[j][i];++i)if(g->row[j][i]=='#')p.put(lx+i,t.strip+1+j,k_label_forbid);
-        lx+=viewer_shop::glyph_w(g)+1;}
+    draw_label(p,26,t.strip+1,s.law_label,k_label_forbid); // the law's label, as on the card
     p.mark(x_mark,11,22,t.strip+9,c_paper_light,c_mark_shade);
     for(size_t i=0;i<t.law.size();++i)card_text(p,a.font,card_text_x,t.paper+16*static_cast<int>(i),t.law[i].c_str(),ink_law,w-3);
 }

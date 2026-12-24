@@ -1,7 +1,7 @@
 // Widescreen System menu > Config page (runtime/dev_ui_system.hpp). Boxes and
 // text positions are from IVALICE_DEV_POLY_DUMP on 966-47, System Menu > Config,
-// frame 2700 (middle-256 DS px): help box 2..252 x 128..167, CONFIG MENU box
-// 31..222 x 24..104; help text "Pressing [+] moves the map cursor up and to the"
+// frame 2700 (middle-256 DS px): help box 2..253 x 128..167, CONFIG MENU box
+// 31..223 x 24..104; help text "Pressing [+] moves the map cursor up and to the"
 // / "right." in 16x16 cells, rows 132 and 148.
 #include "dev_ui_system.hpp"
 #include <cstdio>
@@ -26,15 +26,18 @@ static std::vector<Item> line(const std::string& s,int x,int y,int adv,int space
 }
 
 int main(){
-    const Box help{2,128,252,167},dialog{31,24,222,104};
+    const Box help{2,128,253,167},dialog{31,24,223,104};
     // Detection: the real page; not the Save/Load/Config list (top right), not a help box
     // that leaves the DS width, not a dialog below the help box.
     CHECK(dev_ui_system::help_box(help));
     CHECK(dev_ui_system::config_page(help,dialog));
-    CHECK(!dev_ui_system::help_box({203,8,254,60}));
-    CHECK(!dev_ui_system::help_box({20,128,230,167}));
-    CHECK(!dev_ui_system::config_page(help,{31,170,222,190}));
-    CHECK(!dev_ui_system::help_box({2,10,252,50}));
+    CHECK(!dev_ui_system::help_box({204,8,255,60}));
+    CHECK(dev_ui_system::help_piece(help,{10,132,25,147}) && dev_ui_system::help_piece(help,{243,132,258,147})); // a full line's last letter
+    CHECK(!dev_ui_system::help_piece(help,{243,132,266,147}) && !dev_ui_system::help_piece(help,{256,132,271,147}) &&
+          !dev_ui_system::help_piece(help,{243,100,258,115}));
+    CHECK(!dev_ui_system::help_box({20,128,231,167}));
+    CHECK(!dev_ui_system::config_page(help,{31,170,223,190}));
+    CHECK(!dev_ui_system::help_box({2,10,253,50}));
     std::puts("dev_ui_system: Config page found by its two boxes PASS");
 
     // 16:9 box: the DS inset (2 px) kept from both widened frame edges.
@@ -96,16 +99,16 @@ int main(){
     }
     std::puts("dev_ui_system: kept breaks, wrap, overflow, one row PASS");
 
-    // Save / Load header bar (966-22 dump, frame 2450): DS 4..251 x 5..24.
+    // Save / Load header bar (966-22 dump, frame 2450): DS 4..252 x 5..24.
     {
-        const Box bar{4,5,251,24};
+        const Box bar{4,5,252,24};
         CHECK(dev_ui_system::header_bar(bar));
         const Box w=dev_ui_system::wide_help_box(bar,43);
         CHECK(w.x0==-39 && w.x1==294);                         // wide 4..337: the DS inset kept at both 16:9 edges
-        CHECK(!dev_ui_system::header_bar({13,36,241,95}));       // a slot card
-        CHECK(!dev_ui_system::header_bar({4,104,251,167}));      // lower on the page
-        CHECK(!dev_ui_system::header_bar({60,5,200,24}));        // a short bar (a dialog title)
-        CHECK(!dev_ui_system::header_bar({4,5,251,60}));         // too tall
+        CHECK(!dev_ui_system::header_bar({13,36,242,95}));       // a slot card
+        CHECK(!dev_ui_system::header_bar({4,104,252,167}));      // lower on the page
+        CHECK(!dev_ui_system::header_bar({60,5,201,24}));        // a short bar (a dialog title)
+        CHECK(!dev_ui_system::header_bar({4,5,252,60}));         // too tall
     }
     std::puts("dev_ui_system: Save/Load header bar PASS");
     return 0;

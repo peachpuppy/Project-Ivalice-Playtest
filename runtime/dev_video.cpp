@@ -8,6 +8,13 @@
 #include "dev_snapshot.h"
 #include "dev_effect_bg.hpp"
 #include "dev_scaled_composite.hpp"
+#include "dev_story_edge.hpp"
+#include "dev_wide_gate.hpp"
+#include "dev_title_wide.hpp"
+#include "dev_full_over.hpp"
+#include "dev_scene_room.hpp"
+#include "dev_roster_floor.hpp"
+#include "dev_two_screen_scene.hpp"
 #include "host_profile.h"
 #include "emu_profile.h"
 extern "C" {
@@ -77,15 +84,35 @@ static bool effect_frame[2]{},effect_trace=false,track_effect=false;
 static uint16_t frame_master[2]{};
 static uint32_t frame_regs[2][3]{}; // DISPCNT, BLDCNT|BLDALPHA<<16, BLDY shadow (BLDY is write-only)
 static uint8_t bldy_shadow;          // last EVY the guest wrote to engine A's BLDY (0x04000054)
+static uint8_t bldy_shadow_b;        // the same for engine B; not in the snapshots: the next write brings it back
+static int upper_light[2]{16,16};    // dev_video_upper_light of the last two pictures
+static int upper_light_now();
+// A summon over both DS screens (dev_two_screen_scene.hpp).
+static two_screen_scene::Registers scene_registers; // of the picture being drawn
+static two_screen_scene::Picture scene_picture;
+static bool is_scene_picture; // the finished picture belongs to one
+static bool scene_shown;      // and somebody looks at it in 16:9
+static void read_scene_registers();
+static void finish_scene_picture();
+static bool is_scene_checked();
 static unsigned long long checked_light_frames,checked_light_rows,light_pixels_different;
 static void verify_effect_light();
 // Backdrop widening (IVALICE_DEV_WIDE_BACKDROP): the wide attribute lines and
 // the stretched pieces' polygon IDs of the same frame, for the composition gate.
 static std::vector<uint32_t> wide3d_attr[2];
 static uint64_t wide3d_backdrop[2][2];static uint32_t wide3d_clear_id[2];static unsigned wide3d_world[2],wide3d_cards[2];
+static scene_room::Room wide3d_room[2]; // and the room for a taller panel it was drawn with
+static roster_floor::Pieces wide3d_floor[2]; // and the roster's own floor in it
 static int wide3d_presented[2]; // v0.4.3: the presentation the frame's 16:9 rows were rendered for (dev_geometry_presented_mode)
+static std::vector<uint32_t> own3d[2]; // the DS picture's own 3D rows, kept only for a full picture (dev_full_over.hpp)
+static std::vector<uint32_t> page_under_help_rows[2]; // empty without an open Help box (dev_page_under_help.hpp)
 static int wide3d_dial[2]; // follows the same completed picture, not the next geometry request
+static int wide3d_panel[2]={-1,-1}; // likewise: the area map's location panel (dev_geometry_area_panel_top)
+static bool wide3d_moved[2]; // groups already shifted in this render, before the next VBlank
 static uint64_t completed_frames_for_wide();
+// Diagnostic (IVALICE_DEV_WIDE_2D_AUDIT=1): one line for each full-width picture whose DS picture shows something the
+// 3D rows do not explain, i.e. a layer of the 2D side that a picture made of 3D rows would lack (audit_2d_picture).
+static bool audit_2d(){static const bool on=[]{const char* v=std::getenv("IVALICE_DEV_WIDE_2D_AUDIT");return v && v[0]=='1' && !v[1];}();return on;}
 const uint32_t* nds_gpu3d_line(int y){
     if(dev_geometry_enabled()){
         if(wide3d_width>256u && y>=0 && y<192){
@@ -93,9 +120,21 @@ const uint32_t* nds_gpu3d_line(int y){
             if(frame.size()==static_cast<size_t>(wide3d_width)*192u)
                 std::memcpy(frame.data()+static_cast<size_t>(y)*wide3d_width,dev_geometry_wide_line(y),wide3d_width*sizeof(uint32_t));
             if(!y){wide3d_world[completed_frames_for_wide()&1u]=dev_geometry_wide_scene();wide3d_cards[completed_frames_for_wide()&1u]=dev_geometry_stage_cards();
-                   wide3d_presented[completed_frames_for_wide()&1u]=dev_geometry_presented_mode();
-                   wide3d_dial[completed_frames_for_wide()&1u]=dev_geometry_shifted_dial();}
+                   const int presented=dev_geometry_presented_mode();
+                   wide3d_presented[completed_frames_for_wide()&1u]=scene_room::mode_of(presented);wide3d_room[completed_frames_for_wide()&1u]=scene_room::room_of(presented);
+                   wide3d_floor[completed_frames_for_wide()&1u]=dev_geometry_roster_floor();
+                   wide3d_dial[completed_frames_for_wide()&1u]=dev_geometry_shifted_dial();
+                   wide3d_panel[completed_frames_for_wide()&1u]=dev_geometry_area_panel_top();
+                   wide3d_moved[completed_frames_for_wide()&1u]=dev_geometry_ui_groups(nullptr)!=0;}
             const unsigned slot=static_cast<unsigned>(completed_frames_for_wide()&1u);
+            if (const uint32_t* row = dev_geometry_page_under_help_line(y)) {
+                page_under_help_rows[slot].resize(256u * 192u);
+                std::copy_n(row, 256, page_under_help_rows[slot].data() + static_cast<size_t>(y) * 256u);
+            } else {
+                page_under_help_rows[slot].clear();
+            }
+            if(wide3d_presented[slot]==dev_full_picture_mode || audit_2d()){
+                own3d[slot].resize(256u*192u);std::copy_n(dev_geometry_line(y),256,own3d[slot].data()+static_cast<size_t>(y)*256u);}
             std::vector<uint32_t>& attr=wide3d_attr[slot];
             if(attr.size()==static_cast<size_t>(wide3d_width)*192u){
                 if(!y)dev_geometry_backdrop_ids(&wide3d_backdrop[slot][0],&wide3d_backdrop[slot][1],&wide3d_clear_id[slot]);
@@ -128,6 +167,7 @@ uint32_t nds_gpu3d_render_polygon_count(){return dev_geometry_polygons();}
 static std::string frame_directory(const char* variable);
 static void wide_gate_reset();
 static void wide_gate_update();
+static void audit_2d_picture();
 static bool video_wide_gate_enabled();
 /* IVALICE_DEV_WIDE=1 (or an even width 258..448; 1 = 342, i.e. 16:9 at 192 lines):
  * presentation-only widescreen prototype. The 3D engine renders a wider field
@@ -205,6 +245,7 @@ void dev_video_reset(){
     checked_light_frames=checked_light_rows=light_pixels_different=0;
     // One 2D scanline worker. The pinned renderer latches each line's registers
     // at submit and fences guest VRAM/palette/OAM/VRAMCNT accesses and frame end.
+    is_scene_picture=scene_shown=false;scene_registers={};
     power=display3d=0;nds_gpu2d_set_threaded(true,video_2d_workers());nds_gpu2d_set_adaptive_workers(0);
     nds_gpu2d_set_direct_present(false);
     // A deferred row must not be fetched from a 3D device that is being replaced.
@@ -238,14 +279,14 @@ void dev_video_time(uint64_t ticks){
                 // v0.4: also the intro shaft (a widened whole-screen layer) with its BG3 flash;
                 // LightRow::supported() still requires the same light layout.
                 effect_frame[completed_frames&1u]=track_effect && (dev_geometry_wide_effect_active()!=0 || dev_geometry_screen_layer_active()!=0 ||
-                    dev_wide_effect::LightRow::layout_now());
+                    dev_wide_effect::LightRow::layout_now(scene_shown));
                 if(effect_trace && effect_frame[completed_frames&1u]!=effect_frame[(completed_frames+1u)&1u])
                     std::fprintf(stderr,"DEV_EFFECT_BOUNDARY next_frame=%llu active=%d\n",
                         static_cast<unsigned long long>(completed_frames+1u),effect_frame[completed_frames&1u]);
                 if(effect_frame[completed_frames&1u])spell_light.frame();}
             if(y==144 || y==215)dev_geometry_raster(y);
-            if(y==192){uint64_t begin=dev_perf_clock();const DevFprofMark mark=dev_fprof_enter();nds_gpu2d_vblank();nds_gpu2d_finish_frame();dev_fprof_leave(DEV_FPROF_RENDER2D,mark);dev_perf_add(DEV_PERF_2D,begin);++completed_frames;if(effect_trace && effect_frame[(completed_frames-1u)&1u])verify_effect_light();
-                if(wide3d_width>256u && video_wide_gate_enabled())wide_gate_update();capture_visible_if_requested();
+            if(y==192){uint64_t begin=dev_perf_clock();const DevFprofMark mark=dev_fprof_enter();nds_gpu2d_vblank();nds_gpu2d_finish_frame();dev_fprof_leave(DEV_FPROF_RENDER2D,mark);dev_perf_add(DEV_PERF_2D,begin);++completed_frames;finish_scene_picture();if(effect_trace && effect_frame[(completed_frames-1u)&1u])verify_effect_light();
+                if(wide3d_width>256u && video_wide_gate_enabled()){wide_gate_update();if(audit_2d())audit_2d_picture();}capture_visible_if_requested();
                 if(sample_next<sample_count && completed_frames==sample_frames[sample_next])capture_sample_frame();
                 if(vblank_callback)vblank_callback();
                 if(render_scale_check())dev_geometry_scaled_check();
@@ -254,14 +295,14 @@ void dev_video_time(uint64_t ticks){
         // Match the selected renderer's scanline latch point, before status HBlank.
         if(y<192 && start<=UINT64_MAX-1584u && start+1584u>system_ticks && start+1584u<=ticks)
             {dev_geometry_time((start+1584u)*2);uint64_t begin=dev_perf_clock();const DevFprofMark mark=dev_fprof_enter();if(effect_frame[completed_frames&1u])
-                light_rows[completed_frames&1u][y].capture(spell_light,wide3d_width,effect_trace);
+                light_rows[completed_frames&1u][y].capture(spell_light,scene_shown?static_cast<unsigned>(two_screen_scene::width):wide3d_width,effect_trace || audit_2d() || is_scene_checked(),scene_shown); // the middle too: the audit compares it
                 // Diagnostic (IVALICE_DEV_EFFECT_TRACE): where the light layer's BG3 bitmap lies on one row.
                 if(effect_trace && (y==20u || y==96u || y==170u) && light_rows[completed_frames&1u][y].valid){const auto& lr=light_rows[completed_frames&1u][y];
                     int lo=-1,hi=-1;for(unsigned c=0;c<wide3d_width;++c)if(lr.color[c]&0x8000u){if(lo<0)lo=static_cast<int>(c);hi=static_cast<int>(c);}
                     std::fprintf(stderr,"DEV_EFFECT_ROW frame=%llu y=%u ref=%d,%d pa=%d pc=%d bg=%04x alpha=%04x drawn=%d..%d\n",static_cast<unsigned long long>(completed_frames+1u),y,
                         lr.ref_x,lr.ref_y,lr.pa,lr.pc,lr.bg,lr.alpha,lo,hi);}
             if(y==96u){const unsigned fs=completed_frames&1u;frame_master[fs]=static_cast<uint16_t>(nds_gpu2d_read(0x0400006c,2));
-                frame_regs[fs][0]=nds_gpu2d_read(0x04000000,4);frame_regs[fs][1]=nds_gpu2d_read(0x04000050,4);frame_regs[fs][2]=bldy_shadow;}
+                frame_regs[fs][0]=nds_gpu2d_read(0x04000000,4);frame_regs[fs][1]=nds_gpu2d_read(0x04000050,4);frame_regs[fs][2]=bldy_shadow;upper_light[fs]=upper_light_now();read_scene_registers();}
             nds_gpu2d_render_scanline(static_cast<int>(y));dev_fprof_leave(DEV_FPROF_RENDER2D,mark);dev_perf_add(DEV_PERF_2D,begin);}
         if(hblank_callback && y<192 && start<=UINT64_MAX-DEV_ARM9_HBLANK_TICK){
             const uint64_t edge=start+DEV_ARM9_HBLANK_TICK;
@@ -306,6 +347,20 @@ void dev_video_dump_vram(const char* dir,unsigned long long frame){
     }
     std::fprintf(stderr,"DEV_VRAM_DUMP frame=%llu dir=%s\n",frame,dir);
 }
+int dev_video_upper_picture(uint16_t* texels){
+    const unsigned engine=(power&0x8000u)?0u:1u;const uint32_t base=engine?0x04001000u:0x04000000u; // POWCNT1 bit 15: A above
+    const uint8_t* bytes=nds_vram_renderer_palette(static_cast<int>(engine));
+    if(!texels || !bytes)return 0;
+    std::array<uint16_t,256> palette;std::memcpy(palette.data(),bytes,sizeof palette);
+    std::array<uint16_t,4> control;
+    for(unsigned i=0;i<4u;++i)control[i]=static_cast<uint16_t>(nds_gpu2d_read(base+8u+2u*i,2));
+    const uint32_t display=nds_gpu2d_read(base,4);
+    if(title_wide::decode_upper(display,control,
+        [&](uint32_t a){return static_cast<unsigned>(nds_vram_read_bg(static_cast<int>(engine),a,1))&255u;},palette.data(),texels))return 1;
+    static bool told=false;
+    if(!told){told=true;std::fprintf(stderr,"DEV_TITLE_WIDE upper screen %c display=%08x bg=%04x,%04x,%04x,%04x\n",engine?'B':'A',display,control[0],control[1],control[2],control[3]);}
+    return 0;
+}
 const uint32_t* dev_video_presented_screen(unsigned screen){return screen<2 && completed_frames?nds_gpu2d_framebuffer(static_cast<int>(screen)):nullptr;}
 static uint64_t completed_frames_for_wide(){return completed_frames;}
 static uint64_t wide_reason[NDS_GPU2D_ADAPTIVE_FALLBACK_COUNT],wide_own_frames;
@@ -319,20 +374,21 @@ static std::vector<uint32_t> wide_own;
  * drawn geometry; otherwise the guest's full 4:3 picture is shown (the viewer
  * centres it). The verdict changes at once on a scene boundary (a dark/faded
  * frame); between boundaries 4:3 becomes 16:9 after the strips stay covered
- * for wide_gate_hold frames, and 16:9 stays (cutscene-wide-gate, integrated
+ * for wide_gate_rule::hold frames, and 16:9 stays (cutscene-wide-gate, integrated
  * with that change). Presentation
  * only: nothing the guest sees or computes changes. */
-static int wide_gate=-1;                 // -1 off/unknown, 0 = show 4:3, 1 = show wide
-static unsigned wide_gate_streak,wide_cover[2];
+static wide_gate_rule::Gate gate_rule;   // the rule itself: dev_wide_gate.hpp
+static const int& wide_gate=gate_rule.wide; // -1 off/unknown, 0 = show 4:3, 1 = show wide
+static unsigned wide_cover[2];
 static uint64_t wide_gate_frame,wide_gate_narrow_frames,wide_gate_switches;
-static constexpr unsigned wide_gate_hold=30,wide_gate_cover_pct=85;
 static bool video_wide_gate_enabled();
 int dev_video_wide_effect_visible(){return wide_gate==1 || !video_wide_gate_enabled();}
-static bool stage_on=false,stage_opened=false;
-static void wide_gate_reset(){stage_on=stage_opened=false;wide_gate=-1;wide_gate_streak=0;wide_gate_frame=0;wide_gate_narrow_frames=wide_gate_switches=0;}
+static bool stage_dark=false;
+static void wide_gate_reset(){gate_rule.reset();wide_gate_frame=0;wide_gate_narrow_frames=wide_gate_switches=0;}
 static void wide_gate_update(){
     if(wide_gate_frame==completed_frames)return; // once per completed frame (window and captures both ask)
     wide_gate_frame=completed_frames;
+    if(is_scene_picture){gate_rule.scene_shown();return;} // not a picture of the battle
     const unsigned slot=static_cast<unsigned>((completed_frames-1u)&1u);
     const std::vector<uint32_t>& frame3d=wide3d[slot];
     const unsigned extra=(wide3d_width-256u)/2u;
@@ -356,39 +412,13 @@ static void wide_gate_update(){
     }
     const unsigned strip=extra*192u;
     wide_cover[0]=covered[0]*100u/strip;wide_cover[1]=covered[1]*100u/strip;
-    // ws6: only a scene with battle terrain widens (the area map is made of screen
-    // cards that cover the strips too, but its 4:3 frame is part of the picture).
     // Scene boundary: the guest's lower screen is (nearly) black, e.g. a fade.
     const uint32_t* native=nds_gpu2d_framebuffer(1);unsigned dark=0,samples=0;
     for(unsigned i=0;i<256u*192u;i+=7u,++samples)dark+=(native[i]&0xe0e0e0u)==0u;
     const bool boundary=dark*100u>=samples*97u;
-    // v0.4 "black stage": a dialogue box or banner (screen card >= 64 px)
-    // and a mostly black screen (New Game opening, "There's the bell.", 966-75
-    // frames 4287-4809). Its sides are black in 16:9 as in 4:3, so it may show
-    // 16:9 with the box at the new edge (no jump when the classroom appears).
-    // It never decides at a scene boundary (a fade frame with a card would keep the next,
-    // possibly 4:3-composed, scene wide: the title on 966-77); once the scene is visible it
-    // opens 16:9 at once (no hold), so the box does not jump after half a second.
-    // (Hidden terrain may already be loaded behind the black, 966-76 dump 4700, so what is
-    // visible decides: nothing drawn in the strips.)
-    // Once shown 16:9 the dialogue box sits in a strip (966-77: right strip 12-29% drawn),
-    // so a black stage that is already wide stays while it is still black with a card.
-    const bool black_stage=wide3d_cards[slot]>0 && dark*100u>=samples*60u &&
-                           (wide_cover[0]+wide_cover[1]<=10u || (stage_on && wide_gate==1));
-    stage_on=black_stage;
-    const int verdict=wide3d_world[slot]>0 && wide_cover[0]>=wide_gate_cover_pct && wide_cover[1]>=wide_gate_cover_pct;
-    // A black stage's 16:9 is not sticky: when the screen stops being one (the title
-    // brightening after its fade, 966-78 frames 857-1229) it is 4:3 again at once.
-    if(wide_gate<0 || boundary){if(wide_gate>=0 && wide_gate!=verdict)++wide_gate_switches;wide_gate=verdict;wide_gate_streak=0;stage_opened=false;}
-    else if(black_stage && !wide_gate){wide_gate=1;wide_gate_streak=0;++wide_gate_switches;stage_opened=true;}
-    else if(stage_opened && wide_gate==1 && !black_stage && !verdict){wide_gate=0;wide_gate_streak=0;++wide_gate_switches;stage_opened=false;}
-    // Sticky (integration, pass 4): between scene boundaries the picture only
-    // widens (once the strips have been covered for wide_gate_hold frames) and
-    // never narrows again, so a battle does not flip between 4:3 and 16:9 (and
-    // the HUD between layouts) when the camera nears a map edge.
-    else if(verdict && !wide_gate){if(++wide_gate_streak>=wide_gate_hold){wide_gate=1;wide_gate_streak=0;++wide_gate_switches;stage_opened=false;}}
-    else if(verdict && stage_opened)stage_opened=false; // terrain now justifies 16:9 on its own
-    else wide_gate_streak=0;
+    stage_dark=dark*100u>=samples*60u;
+    const bool black=boundary && std::all_of(native,native+256u*192u,[](uint32_t p){return (p&0xffffffu)==0u;});
+    if(gate_rule.update({wide3d_world[slot],wide3d_cards[slot],wide_cover[0],wide_cover[1],stage_dark,boundary,black,wide3d_presented[slot]==dev_full_picture_mode,wide_gate_rule::empty_light(native)}))++wide_gate_switches;
     if(!wide_gate)++wide_gate_narrow_frames;
     // Diagnostic (IVALICE_DEV_WIDE_HUD_HEADLESS=1, headless review captures only): move
     // edge cards and the area-map frame whenever the gate shows 16:9, as the window
@@ -451,15 +481,154 @@ static void verify_effect_light(){
     if(different || rows<192)std::fprintf(stderr,"DEV_EFFECT_VERIFY frame=%llu valid_rows=%u differing_pixels=%u\n",
         static_cast<unsigned long long>(completed_frames),rows,different);
 }
-int dev_video_presented_ui_mode(void){return completed_frames?wide3d_presented[(completed_frames-1u)&1u]:0;}
+int dev_video_presented_ui_mode(void){ // the window's cards only: a full picture is none of theirs
+    const int mode=completed_frames?wide3d_presented[(completed_frames-1u)&1u]:0;
+    return mode==dev_full_picture_mode?0:completed_frames?scene_room::pack(mode,wide3d_room[(completed_frames-1u)&1u]):0;
+}
+int dev_video_dispatch_board(uint32_t* pixels){
+    if(!pixels || !completed_frames || wide3d_width<=256u || dev_video_presented_ui_mode()!=3)return 0;
+    const auto& layer=wide3d[(completed_frames-1u)&1u];
+    if(layer.size()!=size_t(wide3d_width)*192u)return 0;
+    const auto offset=(wide3d_width-256u)/2u;
+    for(unsigned y=0;y<192;++y){
+        const auto* row=layer.data()+size_t(y)*wide3d_width+offset;
+        for(unsigned x=0;x<256;++x)
+            pixels[256*y+x]=(row[x]>>24)?rgb_from_3d(row[x]):0;
+    }
+    return 1;
+}
+int dev_video_page_under_help(uint32_t* pixels) {
+    if (!pixels || !completed_frames) {
+        return 0;
+    }
+    const std::vector<uint32_t>& rows = page_under_help_rows[(completed_frames - 1u) & 1u];
+    if (rows.size() != 256u * 192u) {
+        return 0;
+    }
+    std::transform(rows.begin(), rows.end(), pixels, [](uint32_t pixel) { return pixel >> 24 ? rgb_from_3d(pixel) : 0u; });
+    return 1;
+}
 int dev_video_shifted_dial(void){return completed_frames?wide3d_dial[(completed_frames-1u)&1u]:0;}
-const uint32_t* dev_video_presented_wide(unsigned screen,unsigned* width){
+static bool picture_off(unsigned slot){return wide_gate_rule::display_off(frame_regs[slot][0]);}
+// The roster's floor beyond the 16:9 frame (dev_roster_floor.hpp), in the colours the frame's side strips get.
+// IVALICE_DEV_ROSTER_FLOOR_CHECK=1 also works out the part the frame shows and counts how much of it is the same: the
+// eight rows under the page's added rows, and the last 32 columns.
+const uint32_t* dev_video_roster_floor(unsigned* frame_width){
+    static roster_floor::Beyond floor;static uint64_t drawn=~uint64_t{0};static bool told=false;
+    static const bool check=[]{const char* v=std::getenv("IVALICE_DEV_ROSTER_FLOOR_CHECK");return v && v[0]=='1' && !v[1];}();
+    if(!completed_frames || wide3d_width<=256u)return nullptr;
+    const unsigned slot=static_cast<unsigned>((completed_frames-1u)&1u);
+    roster_floor::Pieces& p=wide3d_floor[slot];
+    if(!p.any() || picture_off(slot) || effect_frame[slot])return nullptr;
+    if(drawn!=completed_frames){
+        drawn=completed_frames;
+        roster_floor::draw(floor,p,check);
+        const auto shown=[&](uint32_t c){return master_bright(blend_bright(rgb_from_3d(c),frame_regs[slot][1],frame_regs[slot][2]),frame_master[slot]);};
+        if(floor.ok){
+            for(int y=0;y<roster_floor::above+roster_floor::rows;++y)
+                for(int x=check || y<roster_floor::above?0:floor.frame;x<roster_floor::width;++x){
+                    uint32_t& c=floor.pixel[static_cast<size_t>(y)*roster_floor::width+static_cast<size_t>(x)];c=shown(c);}
+        }else if(!told){
+            told=true;
+            std::fprintf(stderr,"DEV_ROSTER_FLOOR unknown frame=%llu light=%d pattern=%d other=%d: not continued\n",static_cast<unsigned long long>(completed_frames),p.bands,p.tiles,p.strange);
+        }
+        if(check){
+            unsigned top=0,right=0;const auto& frame=wide3d[slot];const unsigned w=wide3d_width;
+            if(floor.ok && frame.size()==static_cast<size_t>(w)*192u)for(unsigned y=0;y<192u;++y)for(unsigned x=0;x<w;++x){
+                const bool same=shown(frame[static_cast<size_t>(y)*w+x])==floor.pixel[(y+roster_floor::above)*static_cast<size_t>(roster_floor::width)+x];
+                top+=y<8u && same;right+=x>=w-32u && same;
+            }
+            std::fprintf(stderr,"DEV_ROSTER_FLOOR frame=%llu ok=%d mode=%d top=%u/%u right=%u/%u light=%d:%d:%d pattern=%d other=%d\n",static_cast<unsigned long long>(completed_frames),
+                         floor.ok?1:0,wide3d_presented[slot],top,w*8u,right,32u*192u,p.bands,p.band[0].y1,p.band[1].y1,p.tiles,p.strange);
+        }
+    }
+    if(!floor.ok)return nullptr;
+    if(frame_width)*frame_width=static_cast<unsigned>(floor.frame);
+    return floor.pixel.data();
+}
+int dev_video_area_panel_top(void){
+    const unsigned slot=(completed_frames-1u)&1u;
+    return completed_frames && !picture_off(slot)?wide3d_panel[slot]:-1;
+}
+// The same two fades the side strips of the wide picture get (present_wide below), read off black and white.
+int dev_video_light(void){
+    if(!completed_frames)return 16;
+    const unsigned slot=(completed_frames-1u)&1u;
+    if(picture_off(slot))return 32; // white
+    const auto faded=[&](uint32_t c){
+        return static_cast<int>(master_bright(blend_bright(c,frame_regs[slot][1],frame_regs[slot][2]),frame_master[slot])&255u);
+    };
+    const int black=faded(0u),white=faded(0xffffffu);
+    return black?16+(black*16+127)/255:(white*16+127)/255;
+}
+// Which views were looked at, and how many of their pictures: without it "nothing found" could also mean "never seen".
+static struct{int view=-1;uint64_t first=0,last=0,checked=0,skipped=0;}audit_view;
+static void audit_2d_view_line(){
+    if(audit_view.view>=0)std::fprintf(stderr,"DEV_WIDE_2D_VIEW view=%d frames=%llu..%llu checked=%llu skipped=%llu\n",audit_view.view,static_cast<unsigned long long>(audit_view.first),
+        static_cast<unsigned long long>(audit_view.last),static_cast<unsigned long long>(audit_view.checked),static_cast<unsigned long long>(audit_view.skipped));
+}
+static void audit_2d_picture(){
+    const unsigned slot=(completed_frames-1u)&1u;
+    if(wide3d_presented[slot]!=audit_view.view){audit_2d_view_line();audit_view={wide3d_presented[slot],completed_frames,completed_frames,0,0};}
+    audit_view.last=completed_frames;
+    // The Dispatch board (3) stands on a card of ours, which does not wait for the scene gate.
+    if((wide_gate!=1 && wide3d_presented[slot]!=3) || own3d[slot].size()!=256u*192u || picture_off(slot)){++audit_view.skipped;return;}
+    ++audit_view.checked;
+    const uint32_t* native=nds_gpu2d_framebuffer(1);full_over::Unexplained u;
+    for(unsigned y=0;y<192u;++y)full_over::unexplained_row(native+size_t(y)*256u,own3d[slot].data()+size_t(y)*256u,u,[&](uint32_t c,unsigned x){
+        return full_over::shown_rgb(effect_frame[slot]?light_rows[slot][y].combine(c,x+(wide3d_width-256u)/2u):c,frame_regs[slot][1],frame_regs[slot][2],frame_master[slot]);});
+    if(u.all)std::fprintf(stderr,"DEV_WIDE_2D frame=%llu view=%d px=%u left=%u right=%u dispcnt=%08x bld=%08x bldy=%04x master=%04x\n",
+        static_cast<unsigned long long>(completed_frames),wide3d_presented[slot],u.all,u.left,u.right,frame_regs[slot][0],frame_regs[slot][1],frame_regs[slot][2],frame_master[slot]);
+}
+// The sprites over a full picture, read once per picture, right after it is complete.
+static full_over::Sprites full_sprites;static uint64_t full_sprites_frame=UINT64_MAX,full_counted=UINT64_MAX;static full_over::Counts full_counts;
+static void read_full_sprites(unsigned slot){
+    if(full_sprites_frame==completed_frames)return;
+    full_sprites_frame=completed_frames;
+    const uint8_t *oam=nds_vram_renderer_oam(0),*bytes=nds_vram_renderer_palette(0);
+    std::array<uint16_t,256> colors{};if(bytes)std::memcpy(colors.data(),bytes+512,sizeof colors);
+    full_sprites.read(oam && bytes?frame_regs[slot][0]:0u,oam,colors.data(),
+        [](unsigned a){return static_cast<unsigned>(nds_vram_read_obj(0,a,1))&255u;},nds_gpu2d_read(0x04000008,2)&3u,static_cast<int>((wide3d_width-256u)/2u));
+}
+static int upper_light_now(){
+    const bool a=(power&0x8000u)!=0; // POWCNT1 bit 15: engine A above
+    const uint32_t base=a?0x04000000u:0x04001000u,display=nds_gpu2d_read(base,4),blend=nds_gpu2d_read(base+0x50u,4);
+    if(wide_gate_rule::display_off(display))return 32;
+    const auto master=static_cast<uint16_t>(nds_gpu2d_read(base+0x6cu,2));
+    const uint32_t layers=(display>>8)&31u;
+    const bool all=layers && (blend&layers)==layers;
+    const auto faded=[&](uint32_t c){
+        return static_cast<int>(master_bright(all?blend_bright(c,blend|1u,a?bldy_shadow:bldy_shadow_b):c,master)&255u);
+    };
+    const int black=faded(0u),white=faded(0xffffffu);
+    return black?16+(black*16+127)/255:(white*16+127)/255;
+}
+int dev_video_upper_light(void){return completed_frames?upper_light[(completed_frames-1u)&1u]:16;}
+static const uint32_t* present_wide(unsigned screen,unsigned* width,bool window){
     if(width)*width=256u;
     if(screen>=2 || !completed_frames)return nullptr;
     if(!dev_geometry_enabled() || wide3d_width<=256u)return nds_gpu2d_framebuffer(static_cast<int>(screen));
+    bool check_exit=false;
     if(screen==1u && video_wide_gate_enabled()){
         wide_gate_update();
-        if(!wide_gate)return nds_gpu2d_framebuffer(1); // the full 4:3 shot (width 256)
+        // A black stage looks like a fade at both ends of the slide. The
+        // geometry request also arrives two pictures late. Use the *rendered*
+        // group flag, never the request, and leave the scene gate untouched.
+        const unsigned slot=(completed_frames-1u)&1u;
+        const uint32_t* original=nds_gpu2d_framebuffer(1);
+        static const bool hud=frame_directory("IVALICE_DEV_LAYOUT")=="single-hud";
+        if(window && hud && stage_dark && !wide3d_presented[slot] && !wide3d_dial[slot]){
+            if(!wide3d_moved[slot]){
+                const int edge=story_edge::side(original,256u);
+                if(edge){
+                    wide_own.resize(static_cast<size_t>(wide3d_width)*192u);
+                    story_edge::place(wide_own.data(),wide3d_width,original,edge);
+                    if(width)*width=wide3d_width;
+                    return wide_own.data();
+                }
+            }else if(!wide_gate)check_exit=true;
+        }
+        if(!wide_gate && !check_exit)return original;
     }
     NdsGpu2dProfile before{},after{};nds_gpu2d_profile(&before);
     uint16_t w=256;const uint32_t* pixels=nds_gpu2d_adaptive_framebuffer(static_cast<int>(screen),&w);
@@ -468,7 +637,13 @@ const uint32_t* dev_video_presented_wide(unsigned screen,unsigned* width){
     for(unsigned i=0;i<NDS_GPU2D_ADAPTIVE_FALLBACK_COUNT;++i)
         if(after.adaptive_fallback_frames[i]!=before.adaptive_fallback_frames[i]){reason=i;++wide_reason[i];}
     if(width)*width=w;
-    if(reason==NDS_GPU2D_ADAPTIVE_ENGINE_B)return pixels;
+    if(reason==NDS_GPU2D_ADAPTIVE_ENGINE_B){
+        if(screen!=1u || wide_gate!=1)return pixels;
+        wide_own.resize(static_cast<size_t>(wide3d_width)*192u);
+        if(!wide_gate_rule::fill_empty_light(nds_gpu2d_framebuffer(1),wide_own.data(),wide3d_width))return pixels; // no black bars for a picture or two
+        if(width)*width=wide3d_width;
+        return wide_own.data();
+    }
     if(width)*width=wide3d_width;
     // Always the runtime's own wide frame on the 3D engine's screen (pass 4):
     // the toolchain's widened frames stretch 2D text layers into the right
@@ -489,15 +664,45 @@ const uint32_t* dev_video_presented_wide(unsigned screen,unsigned* width){
         const auto side_rgb=[&](uint32_t c,unsigned col){
             return master_bright(blend_bright(rgb_from_3d(effect_frame[slot]?light_rows[slot][y].combine(c,col):c),frame_regs[slot][1],frame_regs[slot][2]),frame_master[slot]);
         };
+        const bool off=picture_off(slot); // the sides are as empty as the DS screen between them
         for(unsigned x=0;x<extra;++x){
             const uint32_t l=line3d[x],r=line3d[wide3d_width-1u-x];
-            dst[x]=(l>>24)?side_rgb(l,x):src[0];
-            dst[wide3d_width-1u-x]=(r>>24)?side_rgb(r,wide3d_width-1u-x):src[255];
+            dst[x]=!off && (l>>24)?side_rgb(l,x):src[0];
+            dst[wide3d_width-1u-x]=!off && (r>>24)?side_rgb(r,wide3d_width-1u-x):src[255];
         }
-        scaled_composite::write_center(dst,src,line3d,extra,screen==1u && wide3d_presented[slot]!=0,side_rgb);
+        // A Dispatch board is for the card only, never the original layout.
+        const bool full=screen==1u && wide3d_presented[slot]==dev_full_picture_mode && own3d[slot].size()==256u*192u;
+        if(full && !off){
+            read_full_sprites(slot);
+            full_over::Counts row;
+            full_over::write_row(dst,src,own3d[slot].data()+static_cast<size_t>(y)*256u,line3d,extra,static_cast<int>(y),full_sprites,frame_regs[slot][1],row,
+                [&](uint32_t c,unsigned col){return full_over::shown_rgb(effect_frame[slot]?light_rows[slot][y].combine(c,col):c,frame_regs[slot][1],frame_regs[slot][2],frame_master[slot]);},
+                [&](uint32_t c){return full_over::plain_rgb(c,frame_master[slot]);});
+            if(full_counted!=completed_frames){
+                static uint64_t unknown=0,told=0;
+                full_counts.sprite+=row.sprite;full_counts.kept+=row.kept;unknown+=row.kept;
+                if(y==191u){
+                    if(unknown && told++<400u)std::fprintf(stderr,"DEV_FULL_OVER_KEPT frame=%llu px=%llu\n",static_cast<unsigned long long>(completed_frames),static_cast<unsigned long long>(unknown));
+                    unknown=0;full_counted=completed_frames;
+                }
+            }
+            continue;
+        }
+        const bool unit_screen=wide3d_presented[slot]==1 || wide3d_presented[slot]==2 || wide3d_presented[slot]==dev_bare_scene_mode;
+        scaled_composite::write_center(dst,src,line3d,extra,screen==1u && unit_screen && !off,side_rgb);
+    }
+    if(check_exit && !story_edge::side(wide_own.data(),wide3d_width)){
+        if(width)*width=256u;
+        return native;
     }
     ++wide_own_frames;
     return wide_own.data();
+}
+const uint32_t* dev_video_presented_wide(unsigned screen,unsigned* width){
+    return present_wide(screen,width,false);
+}
+const uint32_t* dev_video_window_wide(unsigned* width){
+    return present_wide(1u,width,true);
 }
 // Internal render scale (IVALICE_DEV_RENDER_SCALE=1..4, default 1 = off; presentation only,
 // runtime/dev_render_scale.hpp). IVALICE_DEV_RENDER_SCALE_CHECK=1 also draws every frame through
@@ -535,7 +740,7 @@ static uint32_t present_3d(uint32_t c,unsigned col,unsigned y,unsigned slot){
 static const uint32_t* presented_scaled(const uint32_t* presented,unsigned w1,
                                         unsigned* width,unsigned* height,bool capture_diagnostics){
     const unsigned n=dev_video_render_scale();
-    if(n<2u || !completed_frames)return nullptr;
+    if(n<2u || !completed_frames || scene_shown)return nullptr;
     if(!presented || w1<256u || w1>448u)return nullptr;
     const unsigned rw=dev_geometry_enabled()?dev_geometry_width():256u;
     static const bool measure=[]{
@@ -545,7 +750,10 @@ static const uint32_t* presented_scaled(const uint32_t* presented,unsigned w1,
     const bool timed=measure && !capture_diagnostics;
     const uint64_t raster_start=timed?fine_clock_ns():0;
     unsigned hw=0,hh=0,refused=0;
-    const uint32_t* hi=(dev_geometry_enabled() && w1<=rw)?dev_geometry_scaled_frame(n,&hw,&hh,&refused):nullptr;
+    // The sharper render draws the game's own list, which a full picture's or a bare scene's 16:9 rows were not drawn from.
+    const int rows_mode=wide3d_presented[(completed_frames-1u)&1u];
+    const bool full=rows_mode==dev_full_picture_mode || rows_mode==dev_bare_scene_mode;
+    const uint32_t* hi=(dev_geometry_enabled() && w1<=rw && !full)?dev_geometry_scaled_frame(n,&hw,&hh,&refused):nullptr;
     const uint64_t compose_start=timed?fine_clock_ns():0;
     if(!hi)++scaled_refused_frames;
     // Windows can draw the original frame directly when the scene cannot use
@@ -618,6 +826,8 @@ void dev_video_shutdown(){
         if(wide_gate>=0)std::fprintf(stderr,"DEV_VIDEO_WIDE_GATE shown_4x3=%llu switches=%llu\n",
             static_cast<unsigned long long>(wide_gate_narrow_frames),static_cast<unsigned long long>(wide_gate_switches));
     }
+    audit_2d_view_line();
+    if(full_counted!=UINT64_MAX)std::fprintf(stderr,"DEV_FULL_OVER sprite_px=%llu kept_px=%llu\n",static_cast<unsigned long long>(full_counts.sprite),static_cast<unsigned long long>(full_counts.kept));
     dev_geometry_backdrop_report();
     dev_perf_stop();video_2d_stats();nds_gpu2d_shutdown_workers();dev_geometry_shutdown();
 }
@@ -663,6 +873,7 @@ void dev_video_write(unsigned cpu,uint32_t a,uint32_t v,unsigned n){
     if(off>=0x68 && off<0x6c)dev_fail("main-memory display FIFO unsupported");
     if(track_effect && (power&2u) && a>=0x04000030u && a<0x04000040u)spell_light.write(a,v,n);
     if(a<=0x04000054u && a+n>0x04000054u)bldy_shadow=static_cast<uint8_t>((v>>(8u*(0x04000054u-a)))&31u); // presentation shadow only
+    if(a<=0x04001054u && a+n>0x04001054u)bldy_shadow_b=static_cast<uint8_t>((v>>(8u*(0x04001054u-a)))&31u);
     nds_gpu2d_write(a,v,n);
     const uint32_t control=nds_gpu2d_read(a&~0xfffu,4);
     if(!dev_geometry_enabled() && (control&0x30108u)==0x10108u && !(a&0x1000u))dev_fail("3D layer unsupported");
@@ -753,6 +964,124 @@ static void capture_visible_if_requested(){
     std::fprintf(stderr,"DEV_VISIBLE_FRAME_CAPTURED frame=%llu\n",static_cast<unsigned long long>(completed_frames));
 }
 
+// ---- a summon over both DS screens (dev_two_screen_scene.hpp) ----
+static two_screen_scene::Engine read_engine(uint32_t base, uint8_t fade) {
+    two_screen_scene::Engine engine;
+    engine.display = nds_gpu2d_read(base, 4);
+    engine.blend = static_cast<uint16_t>(nds_gpu2d_read(base + 0x50u, 2));
+    engine.master = static_cast<uint16_t>(nds_gpu2d_read(base + 0x6cu, 2));
+    engine.fade = fade;
+    return engine;
+}
+// In the middle of the picture: the capture's start bit is only there while it runs.
+static void read_scene_registers() {
+    constexpr uint16_t main_engine_above = 0x8000; // POWCNT1
+    scene_registers.main = read_engine(0x04000000u, bldy_shadow);
+    scene_registers.sub = read_engine(0x04001000u, bldy_shadow_b);
+    scene_registers.capture = nds_gpu2d_read(0x04000064u, 4);
+    scene_registers.main_above = (power & main_engine_above) != 0;
+}
+// Diagnostic (IVALICE_DEV_SCENE_CHECK=1): builds the DS's own columns too and counts what differs from the two screens
+// (DEV_TWO_SCREEN_CHECK), and measures the line between the two halves (DEV_TWO_SCREEN_STEP).
+// Sprites that lie on the scene differ by nature; everything else shows a mistake in our arithmetic.
+static bool is_scene_checked() {
+    static const bool is_on = [] {
+        const char* text = std::getenv("IVALICE_DEV_SCENE_CHECK");
+        return text && text[0] == '1' && !text[1];
+    }();
+    return is_on;
+}
+static void report_scene_check() {
+    std::array<unsigned, 2> different{};
+    for (int row = 0; row < two_screen_scene::rows; ++row) {
+        const int half = row / two_screen_scene::half_rows;
+        const uint32_t* screen = nds_gpu2d_framebuffer(half) + row % two_screen_scene::half_rows * two_screen_scene::ds_width;
+        const uint32_t* ours = scene_picture.drawn() + row * two_screen_scene::width + two_screen_scene::side_width;
+        for (int x = 0; x < two_screen_scene::ds_width; ++x) {
+            different[static_cast<size_t>(half)] += ((screen[x] ^ ours[x]) & 0xffffffu) != 0;
+        }
+    }
+    std::fprintf(stderr, "DEV_TWO_SCREEN_CHECK frame=%llu upper=%u lower=%u main_above=%d\n",
+                 static_cast<unsigned long long>(completed_frames), different[0], different[1],
+                 scene_registers.main_above ? 1 : 0);
+}
+// A row of the wider 3D picture with the light of BG3 on it, or nullptr while the 3D engine draws the normal width.
+static const uint32_t* lit_scene_row(int y) {
+    static std::array<uint32_t, two_screen_scene::width> lit;
+    const uint32_t* row = dev_geometry_scene_line(y);
+    const unsigned slot = static_cast<unsigned>((completed_frames - 1u) & 1u);
+    if (!row || !effect_frame[slot]) {
+        return row;
+    }
+    const dev_wide_effect::LightRow& light = light_rows[slot][y];
+    for (unsigned x = 0; x < lit.size(); ++x) {
+        lit[x] = light.combine(row[x], x);
+    }
+    return lit.data();
+}
+static void finish_and_report_step() {
+    using two_screen_scene::Step;
+    const Step on_the_ds = two_screen_scene::step_between_halves(scene_picture.drawn());
+    scene_picture.finish();
+    const Step shown = two_screen_scene::step_between_halves(scene_picture.pixels());
+    std::fprintf(stderr, "DEV_TWO_SCREEN_STEP frame=%llu ds=%.2f shown=%.2f ds_brightness=%.2f shown_brightness=%.2f\n",
+                 static_cast<unsigned long long>(completed_frames), on_the_ds.pixels, shown.pixels, on_the_ds.brightness,
+                 shown.brightness);
+}
+// Called when a picture is finished and the 3D engine still has its rows.
+static void finish_scene_picture() {
+    const bool was_shown = scene_shown;
+    is_scene_picture = two_screen_scene::is_scene(scene_registers, is_scene_picture);
+    scene_shown = is_scene_picture && dev_geometry_shows_scenes();
+    dev_geometry_set_scene(scene_shown);
+    if (scene_shown != was_shown) {
+        std::fprintf(stderr, "DEV_TWO_SCREEN_SCENE on=%d frame=%llu\n", scene_shown ? 1 : 0,
+                     static_cast<unsigned long long>(completed_frames));
+    }
+    if (!scene_shown) {
+        return;
+    }
+    if (!was_shown) {
+        scene_picture.start();
+    }
+    if (is_scene_checked()) {
+        scene_picture.add(scene_registers, lit_scene_row, two_screen_scene::all_columns);
+        report_scene_check();
+    } else {
+        scene_picture.add(scene_registers, lit_scene_row, two_screen_scene::both_sides);
+    }
+    scene_picture.set_middle(nds_gpu2d_framebuffer(0), nds_gpu2d_framebuffer(1));
+    if (is_scene_checked()) {
+        finish_and_report_step();
+    } else {
+        scene_picture.finish();
+    }
+}
+const uint32_t* dev_video_two_screen_scene(unsigned* width, unsigned* height) {
+    if (!scene_shown) {
+        return nullptr;
+    }
+    *width = two_screen_scene::width;
+    *height = two_screen_scene::rows;
+    return scene_picture.pixels();
+}
+// Saved in the middle of a summon: the two halves kept so far. The next pictures are mixed with them. The section is
+// there in every state, empty outside a summon: a state with other sections than the running game's is refused.
+static void snapshot_scene(DevSnap* snap) {
+    DEV_SNAP(snap, is_scene_picture);
+    DEV_SNAP(snap, scene_shown);
+    two_screen_scene::Picture::Kept& kept = scene_picture.kept();
+    const void* loaded = nullptr;
+    const size_t size = dev_snap_vblob(snap, "scene", &kept, scene_shown ? sizeof(kept) : 0, &loaded);
+    if (dev_snap_saving(snap) || !scene_shown) {
+        return;
+    }
+    if (size != sizeof(kept)) {
+        dev_snap_fail(snap, "snapshot: the kept halves of the summon are missing");
+    }
+    scene_picture.start();
+    std::memcpy(&scene_picture.kept(), loaded, size);
+}
 // Developer snapshots (dev_snapshot.h): the video clock and the registers this adapter keeps.
 // VRAM/palette/OAM and both 2D engines are stored by dev_snapshot_video.cpp (the pinned
 // renderer's own savestate export/import). Presentation-only widescreen/effect state is not
@@ -761,6 +1090,7 @@ void dev_video_snapshot(DevSnap* snap){
     DEV_SNAP(snap,power);DEV_SNAP(snap,display3d);DEV_SNAP(snap,system_ticks);DEV_SNAP(snap,completed_frames);
     DEV_SNAP(snap,next_video_edge);DEV_SNAP(snap,render_xpos);DEV_SNAP(snap,captured_visible);
     DEV_SNAP(snap,frame_master);DEV_SNAP(snap,frame_regs);DEV_SNAP(snap,bldy_shadow);DEV_SNAP(snap,effect_frame);
+    snapshot_scene(snap);
 }
 // After a load: frame samples at or before the restored frame are skipped; the restored frame
 // itself is written if it is one (from the restored front buffer).
@@ -768,25 +1098,31 @@ void dev_video_snapshot(DevSnap* snap){
 // Old files contain zero. Keep the two stage flags and pending hold with the
 // width so a rewind cannot inherit the scene we just left.
 static constexpr uint32_t display_tag=0x57470100u;
-static_assert(wide_gate_hold<=32);
+static_assert(wide_gate_rule::hold<=32);
 uint32_t dev_video_snapshot_display(){
     if(wide3d_width<=256u || !video_wide_gate_enabled() || wide_gate<0)return 0;
-    return display_tag | unsigned(wide_gate) | (unsigned(stage_on)<<1) |
-        (unsigned(stage_opened)<<2) | (wide_gate_streak<<3);
+    return display_tag | unsigned(wide_gate) | (unsigned(gate_rule.stage_on)<<1) |
+        (unsigned(gate_rule.stage_opened)<<2) | (gate_rule.streak<<3);
 }
 void dev_video_snapshot_loaded(uint32_t display){
+    if (scene_shown) {
+        scene_picture.draw_only_kept();
+        scene_picture.set_middle(nds_gpu2d_framebuffer(0), nds_gpu2d_framebuffer(1));
+        scene_picture.show_drawn();
+    }
     if(wide3d_width>256u && video_wide_gate_enabled()){
         const unsigned streak=(display>>3)&31u;
-        const bool known=(display&0xffffff00u)==display_tag && streak<wide_gate_hold;
-        wide_gate=known?int(display&1u):-1;
-        wide_gate_streak=known?streak:0;
-        stage_on=known && (display&2u);
-        stage_opened=known && (display&4u);
+        const bool known=(display&0xffffff00u)==display_tag && streak<wide_gate_rule::hold;
+        gate_rule.wide=known?int(display&1u):-1;
+        gate_rule.streak=known?streak:0;
+        gate_rule.dim=0; // at most dim_hold pictures; not stored
+        gate_rule.stage_on=known && (display&2u);
+        gate_rule.stage_opened=known && (display&4u);
         // The side buffers still belong to the previous scene. Wait for a
         // fresh frame before measuring them, including for legacy snapshots.
         wide_gate_frame=completed_frames;
         std::fprintf(stderr,"DEV_VIDEO_GATE_RESTORED frame=%llu gate=%d streak=%u\n",
-            static_cast<unsigned long long>(completed_frames),wide_gate,wide_gate_streak);
+            static_cast<unsigned long long>(completed_frames),wide_gate,gate_rule.streak);
     }
     while(sample_next<sample_count && sample_frames[sample_next]<completed_frames)++sample_next;
     if(sample_next<sample_count && sample_frames[sample_next]==completed_frames)capture_sample_frame();
@@ -823,6 +1159,10 @@ static void save_framebuffer(const char* directory,bool diagnostics){
     for(int screen=0;screen<2;++screen)save_bmp(out/(screen?"bottom.bmp":"top.bmp"),nds_gpu2d_framebuffer(screen),256u);
     // The interactive controller recycles exactly these two files in each slot.
     if(!diagnostics)return;
+    if (scene_shown) {
+        save_bmp(out / "scene.bmp", scene_picture.pixels(), two_screen_scene::width, two_screen_scene::rows);
+        return;
+    }
     // Widescreen prototype: also the presented wide lower screen (diagnostic; the
     // guest's own 256-pixel screens above are unchanged).
     if(wide3d_width>256u && completed_frames){

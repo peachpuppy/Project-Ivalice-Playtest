@@ -9,7 +9,7 @@ inline void clan_back_pill(const uint32_t* lower,std::vector<uint32_t>& canvas,L
     if(top==192)return;
     int first=250;
     while(first>216 && (lower[top*256+first-1]&0xffffffu)==0x652c0cu)--first;
-    if(first<228 || first>233)return;
+    if(first<229 || first>234)return;
     const int source_left=first-7;
     constexpr int dest_x=331,dest_y=182,w=39;
     constexpr int inset[]={7,5,4,3,2,1,1,0,0,0,0,0,0,1,1,2,3,4,5,7};
@@ -42,8 +42,13 @@ inline void clan_sort_pill(const uint32_t* lower,std::vector<uint32_t>& canvas,L
     if(top+13>=192 || (lower[(top+1)*256]&0xffffffu)!=0xffcf55u)return;
     // The sort key changes the ink inside this bar. Its continuous top
     // outline after the Y glyph tells us where this particular control ends.
+    // An accent on the last letters stands in that row (French).
     int end=24;
-    while(end<164 && (lower[top*256+end]&0xffffffu)==0x652c0cu)++end;
+    for(int x=24;x<164;++x){
+        const uint32_t v=lower[top*256+x]&0xffffffu;
+        if(v==0x652c0cu)end=x+1;
+        else if(v!=0x3c1c1cu && v!=0xdfd7cfu)break;
+    }
     if(end<=24 || end==164)return;
     const int last=end+4;
     constexpr int dest_x=16,dest_y=185,cap=6;

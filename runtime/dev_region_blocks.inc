@@ -74,6 +74,7 @@ static int rb_hook_maybe(unsigned cpu,uint32_t pc,unsigned thumb){
     if((native_card_mode || card_page_log) && !thumb && (pc==DEV_NATIVE_CARD_LOOP || pc==DEV_NATIVE_CARD_EXIT))return 1;
     if((native_search_mode || native_tp_mode) && NATIVE_SEARCH_TP_GATE(pc))return 1;
     if(wide_terrain && !thumb && pc==WIDE_TERRAIN_TEST)return 1;
+    if (is_spin_wait_loop(pc, thumb) || is_traced_screen_swap(pc, thumb)) return 1;
     if(native_mi_mode && (nm_shadow.pending || (!thumb && pc-0x020093B8u<=0x020094B4u-0x020093B8u)))return 1;
     /* Stage-1 routines (dev_native_adpcm_hook.inc, dev_native_scan_hook.inc): the
      * ADPCM routine's whole range (=exact can resume at any of its instructions'
@@ -101,6 +102,7 @@ static int rb_hook_addr(unsigned cpu,uint32_t pc,unsigned thumb){
     if((native_search_mode || native_tp_mode) && (pc==DEV_NATIVE_SEARCH_ENTRY ||
        (uint32_t)(pc-DEV_NATIVE_TPWAIT_ENTRY)<=DEV_NATIVE_TPWAIT_EXIT-DEV_NATIVE_TPWAIT_ENTRY))return 1;
     if(wide_terrain && !thumb && pc==WIDE_TERRAIN_TEST)return 1;
+    if (is_spin_wait_loop(pc, thumb) || is_traced_screen_swap(pc, thumb)) return 1;
     if(native_mi_mode && !thumb && pc-0x020093B8u<=0x020094B4u-0x020093B8u)return 1;
     if(native_adpcm_mode && !thumb && pc-DEV_NATIVE_ADPCM_ENTRY<4u*DEV_NATIVE_ADPCM_WORDS)return 1;
     if(native_scan_mode && !thumb && dev_native_scan_at(pc)>=0)return 1;

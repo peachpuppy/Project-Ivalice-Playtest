@@ -14,13 +14,6 @@ inline bool loot_ledger(const uint32_t* lower){
     return rim>=8;
 }
 
-inline bool ledger_page(const uint32_t* lower){
-    auto at=[&](int x,int y){return lower[y*256+x]&0xffffffu;};
-    return loot_ledger(lower) ||
-        (at(44,4)==0x3c2814 && at(45,5)==0xcb823c && at(209,11)==0xcb823c &&
-         at(45,105)==0xc36538 && at(248,122)==0x963c2c);
-}
-
 inline bool ledger_type_ink(uint32_t p){
     return p==0x3c1c1c || p==0xdfd7cf;
 }
@@ -43,55 +36,130 @@ inline void ledger_ink(const uint32_t* lower,Rect r,int x,int y,std::vector<uint
     }
 }
 
-inline void ledger_description(const uint32_t* lower,Rect text,int x,int y,int available,std::vector<uint32_t>& canvas){
+// A row of `room` columns that starts at DS column `first`. The old 16:9 picture left out DS column
+// 128 (runtime/dev_wide_clip.hpp), so a row across the screen centre now holds one column more. This
+// keeps every line break of the approved layouts.
+inline int centre_room(int first,int room){return room+(first<=128 && first+room>128);}
+
+// Rows from one line of a description to the next on the DS screen. Measured in all three languages.
+constexpr int loot_line_pitch = 15;
+constexpr int law_line_pitch = 16;
+constexpr int law_sign_overhang = 2; // rows that a sign can be taller than the letters, above and below them
+constexpr int word_space = 3; // empty columns between two words
+constexpr int territory_line_pitch = 14; // the map of Clan Trials
+
+// How many rows lower than the first line's the top of this line lies in its own row of letters. Letters with an accent
+// and the apostrophe start one row higher than capitals, small letters start lower, so a line's first row of ink alone
+// does not tell where its letters stand.
+inline int rows_below_first_line(int first_row_of_text, int first_row_of_line, int line_pitch) {
+    const int distance = first_row_of_line - first_row_of_text;
+    const int line = (distance + line_pitch / 2) / line_pitch;
+    return distance - line * line_pitch;
+}
+
+// Laws name elements by a coloured sign between the words. It is the only thing there besides letters and the even ground.
+inline bool law_ink(uint32_t pixel) { return ledger_type_ink(pixel) || !ledger_ground(pixel); }
+
+// line_pitch: rows from line to line on the DS screen. `overhang`: rows of ink above and below the letters.
+template <class IsInk = bool (*)(uint32_t)>
+inline void ledger_description(const uint32_t* lower,Rect text,int line_pitch,int x,int y,int available,
+                               std::vector<uint32_t>& canvas,IsInk is_ink=ledger_type_ink,int overhang=0){
     // Adjacent letters share an outline. Spaces leave three empty columns.
     // Wrap runs of ink between those spaces, retaining every native glyph.
-    struct Word { Rect src; int x,line; };
+    struct Word { Rect src; int x,line,lower_by; };
     std::vector<Word> words;
+    const auto is_sign=[&](const Rect& word){
+        for(int row=word.y;row<word.y+word.h;++row)for(int column=word.x;column<word.x+word.w;++column){
+            const uint32_t pixel=lower[row*256+column]&0xffffffu;
+            if(is_ink(pixel) && !ledger_type_ink(pixel))return true;
+        }
+        return false;
+    };
     auto row_ink=[&](int row){
         for(int j=text.x;j<text.x+text.w;++j)if(ledger_type_ink(lower[row*256+j]&0xffffffu))return true;
         return false;
     };
-    int pen=0,line=0;
+    int pen=0,line=0,limit=available;
+    int first_row_of_text=-1;
+    int lowest=0; // the largest lower_by of all words
     for(int row=text.y;row<text.y+text.h;){
         if(!row_ink(row)){++row;continue;}
         const int first=row;
+        if(first_row_of_text<0)first_row_of_text=first;
+        const int lower_by=rows_below_first_line(first_row_of_text,first,line_pitch);
+        lowest=std::max(lowest,lower_by);
         while(row<text.y+text.h && row_ink(row))++row;
         std::array<bool,256> ink{};
-        for(int j=text.x;j<text.x+text.w;++j)for(int i=first;i<row;++i)
-            ink[j]=ink[j] || ledger_type_ink(lower[i*256+j]&0xffffffu);
+        for(int j=text.x;j<text.x+text.w;++j)for(int i=first-overhang;i<row+overhang;++i)
+            ink[j]=ink[j] || is_ink(lower[i*256+j]&0xffffffu);
         int j=text.x;
         while(j<text.x+text.w){
             while(j<text.x+text.w && !ink[j])++j;
             int left=j;
-            while(j<text.x+text.w && ink[j])++j;
+            // After the digit 1 there can be an empty column inside a word.
+            const auto in_word=[&](int column){
+                for(int next=column;next<std::min(column+word_space,text.x+text.w);++next)if(ink[next])return true;
+                return false;
+            };
+            while(j<text.x+text.w && in_word(j))++j;
             while(left<j){
                 const int length=std::min(available,j-left);
-                if(pen && pen+3+length>available){pen=0;++line;}
-                if(pen)pen+=3;
-                words.push_back({{left,first,length,row-first},pen,line});
+                const int centre=left<=128 && left+length>128;
+                if(pen && pen+word_space+length>limit+centre){
+                    pen=0;++line;limit=available;
+                    // A sign goes to the new line with its word.
+                    if(words.back().x>0 && is_sign(words.back().src)){
+                        words.back().x=0;words.back().line=line;
+                        pen=words.back().src.w;
+                    }
+                }
+                limit+=centre;
+                if(pen)pen+=word_space;
+                words.push_back({{left,first-overhang,length,row-first+2*overhang},pen,line,lower_by});
                 pen+=length;
                 left+=length;
             }
         }
     }
-    const int pitch=line?std::min(16,(181-y-12)/line):16;
-    for(const auto& word:words)ledger_ink(lower,word.src,x+word.x,y+pitch*word.line,canvas,ledger_type_ink);
+    const int pitch=line?std::min(16,(181-y-12-lowest)/line):16;
+    for(const auto& word:words){
+        ledger_ink(lower,word.src,x+word.x,y-overhang+pitch*word.line+word.lower_by,canvas,is_ink);
+    }
 }
 
 inline void draw_ledger(const uint32_t*,const uint32_t* lower,std::vector<uint32_t>& canvas,Layout& hits,const DrawData& data){
     const bool loot=loot_ledger(lower);
-    const char* title=loot?"Loot":data.home_row==5?"Clan Privileges":data.home_row==6?"Laws":"";
+    const char* title=loot?data.word(viewer_words::loot):data.home_row==5?data.word(viewer_words::privileges):
+                      data.home_row==6?data.word(viewer_words::laws):"";
     if(*title)label(canvas,data,21,23,title,0x532b23,0x8b4630,0xffdda2);
+    constexpr Rect law_text{8,117,241,46}; // inside the rim of its box
+    const auto draw_description=[&](int x,int y){
+        if(loot)ledger_description(lower,{6,129,244,48},loot_line_pitch,x,y,369-x,canvas,ledger_type_ink,0);
+        else ledger_description(lower,law_text,law_line_pitch,x,y,369-x,canvas,law_ink,law_sign_overhang);
+    };
+    // Laws and Clan Privileges: columns of the list, counted from its window.
+    const int list_x=data.laws.box.x;
+    const int mark_x=list_x+5,name_x_on_ds=list_x+15,bar_x=list_x+data.laws.box.w-13;
+    const int name_w=data.laws.has_bar()?bar_x-name_x_on_ds:data.laws.box.w-22;
     const auto on_list=[](uint32_t pix){return !ledger_ground(pix);};
     const auto list_type=[](uint32_t pix){return ledger_type_ink(pix) || ledger_selected_ink(pix);};
+    const auto on_name=[&](uint32_t pix){return list_type(pix) || (!loot && !ledger_ground(pix));};
     // Use the full width that an item name actually needs, while fitting the
     // original HELD/RANK glyphs and all quantities alongside it.
     int cut=112;
-    if(loot)for(int sy=37;sy<119;++sy)for(int sx=cut;sx<176;++sx)
+    if(loot)for(int sy=37;sy<119;++sy)for(int sx=cut;sx<177;++sx)
         if(ledger_type_ink(lower[sy*256+sx]&0xffffffu))cut=sx+1;
-    const int tail=loot?cut+11:0;
-    const int split=loot?tail+75:176;
+    // A name across the screen centre ends one column later than it did; the amounts stay put.
+    const int tail=loot?cut+11-(cut>128):0;
+    // The game makes the list as wide as its names need it: 168 columns without the bar, 178 with it, 194 in Spanish.
+    // Our card follows. With the bar it is two columns wider, and the names stand near its left side: the longest name
+    // ends two columns before the arrows of the bar.
+    // Loot's list keeps its place on the DS; its card is three columns wider with the bar, for the tips of the arrows.
+    constexpr Rect loot_bar{238,37,viewer_law_list::bar_columns,82};
+    constexpr int widest_row_of_arrow=43;
+    const bool loot_has_bar=viewer_law_list::is_bar_pixel(lower[widest_row_of_arrow*256+loot_bar.x]&0xffffffu);
+    const int split=loot?tail+(loot_has_bar?78:75):data.laws.box.w+(data.laws.has_bar()?12:10);
+    constexpr int law_mark_x=17,law_name_x=27;
     card(canvas,13,48,split-13,130);
     band(canvas,16,50,split-19,125,0xa15b3d);
     band(canvas,16,68,split-19,1,0xd09462);
@@ -108,47 +176,46 @@ inline void draw_ledger(const uint32_t*,const uint32_t* lower,std::vector<uint32
             canvas[(21+sy)*width+113+sx]=p;
         }
         // Selected material tiles protrude above the native tab strip.
-        for(int sx=20;sx<236;++sx)if((lower[4*256+sx]&0xffffffu)!=0)
+        for(int sx=20;sx<237;++sx)if((lower[4*256+sx]&0xffffffu)!=0)
             for(int sy=1;sy<=4;++sy)canvas[(21+sy)*width+113+sx]=lower[sy*256+sx];
         hits.map({0,0,256,22},113,21);
         const auto heading=[](uint32_t p){return p==0xc78665;};
         ledger_ink(lower,{15,25,36,10},21,54,canvas,heading);
-        ledger_ink(lower,{174,25,59,10},tail,54,canvas,heading);
+        ledger_ink(lower,{175,25,59,10},tail,54,canvas,heading);
     }else if(*title){
-        label(canvas,data,20,51,data.home_row==5?"Privilege":"Law",0x532b23,0x8b4630,0xffdda2);
+        label(canvas,data,20,51,data.home_row==5?data.word(viewer_words::privileges,"Privilege"):data.word(viewer_words::laws,"Law"),0x532b23,0x8b4630,0xffdda2);
     }
     for(int i=0;i<rows;++i){
         const int sy=first+i*step,dy=73+i*step;
-        const int bx=loot?8:49;
+        const int bx=loot?8:mark_x;
         bool active=false;
         for(int y=sy;y<sy+16 && !active;++y)for(int x=bx;x<bx+10;++x)
             if(ledger_selected_ink(lower[y*256+x]&0xffffffu) || (loot && (lower[y*256+x]&0xffffffu)==0xff7d4d)){active=true;break;}
         if(active){
-            band(canvas,18,dy+2,split-23,11,0xc66743);
-            band(canvas,20,dy+1,split-27,13,0xc66743);
-            selected=i; source_x=loot?36:59;source_y=sy;source_w=loot?cut-source_x:145;
+            const int left=loot?18:law_mark_x;
+            band(canvas,left,dy+2,split-5-left,11,0xc66743);
+            band(canvas,left+2,dy+1,split-9-left,13,0xc66743);
+            selected=i; source_x=loot?36:name_x_on_ds;source_y=sy;source_w=loot?cut-source_x:name_w;
         }
         if(loot){
             ledger_ink(lower,{6,sy,30,16},18,dy,canvas,on_list);
             ledger_ink(lower,{36,sy,cut-36,16},48,dy,canvas,list_type);
-            ledger_ink(lower,{174,sy,66,16},tail,dy,canvas,on_list);
+            ledger_ink(lower,{175,sy,66,16},tail,dy,canvas,on_list);
             hits.map({6,sy,cut-6,16},18,dy);
-            hits.map({174,sy,66,16},tail,dy);
+            hits.map({175,sy,66,16},tail,dy);
         }else{
-            ledger_ink(lower,{49,sy,10,16},19,dy,canvas,on_list);
-            ledger_ink(lower,{59,sy,145,16},29,dy,canvas,list_type);
-            hits.map({49,sy,155,16},19,dy);
+            ledger_ink(lower,{mark_x,sy,10,16},law_mark_x,dy,canvas,on_list);
+            ledger_ink(lower,{name_x_on_ds,sy,name_w,16},law_name_x,dy,canvas,on_list);
+            hits.map({mark_x,sy,10+name_w,16},law_mark_x,dy);
         }
     }
     // A live scrollbar can appear when more entries exist than fit the list.
-    if(loot){
-        ledger_ink(lower,{240,37,7,82},split-9,73,canvas,on_list);
-        hits.map({240,37,7,82},split-9,73);
-    }else{
-        ledger_ink(lower,{204,7,4,96},split-7,73,canvas,on_list);
-        hits.map({204,7,4,96},split-7,73);
+    if(loot?loot_has_bar:data.laws.has_bar()){
+        const Rect bar=loot?loot_bar:Rect{bar_x,first,viewer_law_list::bar_columns,viewer_law_list::bar_rows};
+        ledger_ink(lower,bar,split-15,73,canvas,viewer_law_list::is_bar_pixel);
+        hits.map(bar,split-15,73);
     }
-    const int right=split+9;
+    const int right=split+(loot?9:7);
     int name_x=right;
     if(!loot && data.assets && data.assets->judge.ok()){
         const auto& judge=data.assets->judge;
@@ -161,22 +228,22 @@ inline void draw_ledger(const uint32_t*,const uint32_t* lower,std::vector<uint32
     if(selected>=0){
         int extent=0;
         for(int y=source_y;y<source_y+16;++y)for(int x=0;x<source_w;++x)
-            if(list_type(lower[y*256+source_x+x]&0xffffffu))extent=std::max(extent,x+1);
+            if(on_name(lower[y*256+source_x+x]&0xffffffu))extent=std::max(extent,x+1);
         if(loot){
             ledger_ink(lower,{21,source_y,15,16},right,58,canvas,on_list);
             name_x+=19;
         }
-        const bool below=name_x+extent>369;
-        if(!*title)ledger_ink(lower,{source_x,source_y,extent,16},21,24,canvas,list_type);
+        const bool below=name_x+extent-(source_x+extent>128)>369;
+        if(!*title)ledger_ink(lower,{source_x,source_y,extent,16},21,24,canvas,on_name);
         const int tx=below?right:name_x;
         int top=below?(loot?76:89):60;
         for(int left=0;left<extent;){
-            int stop=std::min(extent,left+369-tx);
+            int stop=std::min(extent,left+centre_room(source_x+left,369-tx));
             if(stop<extent){
                 int cut_at=stop;
                 while(cut_at>left){
                     bool gap=true;
-                    for(int y=0;y<16 && gap;++y)gap=!list_type(lower[(source_y+y)*256+source_x+cut_at-1]&0xffffffu);
+                    for(int y=0;y<16 && gap;++y)gap=!on_name(lower[(source_y+y)*256+source_x+cut_at-1]&0xffffffu);
                     if(gap)break;
                     --cut_at;
                 }
@@ -184,15 +251,15 @@ inline void draw_ledger(const uint32_t*,const uint32_t* lower,std::vector<uint32
             }
             for(int y=0;y<16;++y)for(int x=left;x<stop;++x){
                 const uint32_t p=lower[(source_y+y)*256+source_x+x]&0xffffffu;
-                if(list_type(p))canvas[(top+y)*width+tx+x-left]=(p==0xdfd7cf || p==0xffcf6d)?0x315a50:0xf0dca4;
+                if(on_name(p))canvas[(top+y)*width+tx+x-left]=!list_type(p)?p:(p==0xdfd7cf || p==0xffcf6d)?0x315a50:0xf0dca4;
             }
             left=stop;top+=15;
         }
         const int rule=std::max(91,top+2);
         band(canvas,right,rule,369-right,1,0xc49d62);
-        ledger_description(lower,loot?Rect{6,129,243,48}:Rect{5,115,245,49},right,rule+7,369-right,canvas);
+        draw_description(right,rule+7);
     }else{
-        ledger_description(lower,loot?Rect{6,129,243,48}:Rect{5,115,245,49},right,62,369-right,canvas);
+        draw_description(right,62);
     }
     clan_back_pill(lower,canvas,hits);
 }

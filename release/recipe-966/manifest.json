@@ -3,10 +3,10 @@
  "rom_sha256": "3b5d469aae5d351de31a89cf2bf592c98cb5b68cb4efc30b34426a119fee2372",
  "rom_size": 134217728,
  "ndsrecomp_commit": "54967a4e26bcd6ad46445d51bab3214decc3fd59",
- "pre_package": "startup-20261123-901",
+ "pre_package": "startup-20261221-902",
  "package": "startup-20261128-966",
  "archive": "recipe-files.tar.xz",
- "archive_sha256": "eb6ec5ace6b9cf6d41748784176dd39b91e34e93bbabb13926deb70316afafdb",
+ "archive_sha256": "0883319431bb0149c62747b8720264f12d714151e36da13c50e1dd80dcf353c9",
  "stitch": {
   "counts": [
    "rowcounts-c952-battle.txt",
@@ -6551,6 +6551,35 @@
    "kind": "text",
    "sha256": "fc4f2264422491fe6d10b6a921df6961f7efd0c3510c47df96bc35c1d862b4b5"
   },
+  "copy_cpu0_356.bin": {
+   "kind": "rom",
+   "offset": 1467904,
+   "length": 68832,
+   "sha256": "1c3f3eba20b5f54d793afc85b929617636a1e3f34a7300418765f16675e5c764"
+  },
+  "copy_cpu0_356.c": {
+   "kind": "translate",
+   "bank": "copy_cpu0_356",
+   "sha256": "30bc680fdd3152b369d03dc8eadfdb97a2787013d4476314a2509aa4dff0f0a3"
+  },
+  "copy_cpu0_356.h": {
+   "kind": "translate",
+   "bank": "copy_cpu0_356",
+   "sha256": "ba6dec7e713d4578e99189be4910ab778c9b225e173ad469d9dfd1f5e93e6a36"
+  },
+  "copy_cpu0_356.toml": {
+   "kind": "text",
+   "sha256": "78b4060b2fd207bdd6427ec7e904e2fe91a4177cfe4956abae51c6a390123da4"
+  },
+  "copy_cpu0_356_dispatch.c": {
+   "kind": "translate",
+   "bank": "copy_cpu0_356",
+   "sha256": "41d7dd9278a22ba9394a333aa7d98be93e0f8bed4c5aeb6e14340510037a4c15"
+  },
+  "copy_cpu0_356_identity.c": {
+   "kind": "text",
+   "sha256": "9888d8872d57efde78d00e88471f28dde8680647f719db65cdfcf44c5ca2d114"
+  },
   "copy_cpu0_56.bin": {
    "kind": "rom",
    "offset": 1190112,
@@ -9962,7 +9991,7 @@
   },
   "extra_banks.inc": {
    "kind": "text",
-   "sha256": "bb40b1c4488ce1835031fb59ecc0f00fa1a98c67ed666d27c665ea21c6a22a42"
+   "sha256": "7a52a0ee915bcf284a4eed5614ffc7d437424dd1163f9f303420b947bc58f03d"
   },
   "image0.bin": {
    "kind": "rom",
@@ -10008,8 +10037,8 @@
   },
   "preparation.json": {
    "kind": "text",
-   "sha256": "982550b2b87a1114bdcd32b909bc28cec486210eb88b1998db4d772a13b19fff",
-   "template_sha256": "abbe188a70418b294d7f71f1b6b7abb8a58b4005f459081072eb09367036b477"
+   "sha256": "84808fecf9bb34ec23b008ebb1a707bc0de2c7d493a82b4cb629ae5522e8e5b2",
+   "template_sha256": "f3e3e9b76e1b625f10ed89cc64d5dc5c7bd331954eaf1987e0d129e8ac916f9c"
   },
   "private_main.c": {
    "kind": "text",
@@ -10018,7 +10047,7 @@
   },
   "profile.cmake": {
    "kind": "text",
-   "sha256": "ab343e311bc835803e1ae1abd33ba87ce754a5ef048eed045176261d0c7d1ea8"
+   "sha256": "0dce026b85a23eae6b596acfc031046eabd96786c3dca8d87d7b192f35d5dbd8"
   },
   "rowcounts-c952-battle-start.txt": {
    "kind": "text",
@@ -14840,6 +14869,26 @@
    }
   },
   {
+   "bank": "copy_cpu0_356",
+   "config": "copy_cpu0_356.toml",
+   "bin": "copy_cpu0_356.bin",
+   "files": {
+    "copy_cpu0_356.c": {
+     "restrict": false,
+     "newline": "lf"
+    },
+    "copy_cpu0_356.h": {
+     "restrict": false,
+     "newline": "lf"
+    },
+    "copy_cpu0_356_dispatch.c": {
+     "restrict": true,
+     "newline": "crlf",
+     "patch": "copy_cpu0_356_dispatch.c.patch.json"
+    }
+   }
+  },
+  {
    "bank": "copy_cpu0_56",
    "config": "copy_cpu0_56.toml",
    "bin": "copy_cpu0_56.bin",
@@ -17369,21 +17418,21 @@
  ],
  "stitched": {
   "preparation.json": {
-   "sha256": "e37a7642eda9775aad7b54b1f1181c99ebfbb047ba51b10cd9cadc6bf0d111c7",
+   "sha256": "a633ecf5d9690e1f5ca25c9bb29366238c43d861ac54b4ab45f70fc836c768ab",
    "metadata": true,
-   "template_sha256": "3339ecc70ee4186bf77a40e344aa8538187ec6337d76805f3caa768c98639e27"
+   "template_sha256": "024b08a1d4b4821beff0e9a413392b1924964a787bfae1660e7a266d1bfbe8de"
   },
   "private_main.c": {
    "sha256": "7081c6e97c2600c19c11ae8381d666842562a2fc205d29dfece70760edb4b92a",
    "template_sha256": "aa1177908bd332b60647607139bb5b9fd8ecb4814173c1c1df1a98b1155773a7"
   },
   "profile.cmake": {
-   "sha256": "77dca4c00bc62644cd8e7ddd9d7f52443835a5e0d8e02295056a7d79b2fac4fb"
+   "sha256": "f45352099d8c79acfa874c88213c9e2c9c98cf6eaca4022c7ebab4fc9e1a7954"
   },
   "region-bank.json": {
-   "sha256": "8f6683b12218bd890c80d35416364ee2115f613dae346ceb19607507b5b9b4b5",
+   "sha256": "9e529d7c44e5302fb5bb5187802dc2fdd0dfcc2f062a7e2b9c578d4efe6ee45d",
    "metadata": true,
-   "template_sha256": "db8e9d0915f4d7dc9bec8ef2d89d8ec97ce75e52c1a74d9ef7cebadd6f75cf31"
+   "template_sha256": "d1bb3daf0eab59d884ec08cea808bcac600c76cb1307f227b43c449492747c0c"
   },
   "regions_cpu0_00.c": {
    "sha256": "4bd5f43b0fcad47d7cad9650aa40dcdda4d3a4acc2d90905122b23fbef31bfd8"

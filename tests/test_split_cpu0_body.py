@@ -1,6 +1,7 @@
 """Splitting the generated ARM9 body into parts (tools/split_cpu0_body.py) and the matching
 build plan / recipe entries. Authored text only: no ROM, no generated game code."""
 import json
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -139,6 +140,34 @@ class Plan(unittest.TestCase):
         objs = [j['out'] for j in plan['compile'] if j['src'] in {'{package}/' + n for n in names}]
         rsp = plan['link']['rsp']
         self.assertEqual(rsp[rsp.index(objs[0]):rsp.index(objs[0]) + len(objs)], objs)
+
+    def test_checked_in_plan_builds_every_recipe_bank(self):
+        """A recipe bank without its compile and link steps would only fail at the player's PC."""
+        plan = json.loads((ROOT / 'release' / 'build-plan-966.json').read_text(encoding='utf-8'))
+        manifest = json.loads((ROOT / 'release' / 'recipe-966' / 'manifest.json').read_text(encoding='utf-8'))
+        copies = [b['bank'] for b in manifest['banks'] if not b['bank'].startswith('authored_')]
+        want = {'{package}/' + b + s for b in copies for s in ('.c', '_dispatch.c', '_identity.c')}
+        have = {j['src']: j['out'] for j in plan['compile']}
+        linked = plan['link']['rsp'] + [m for lib in plan['archive'] for m in lib['members']]
+        self.assertEqual({s for s in have if re.match(r'\{package\}/(copy|wram)_', s)}, want)
+        self.assertEqual([s for s in sorted(want) if linked.count(have[s]) != 1], [])
+
+    def test_add_bank(self):
+        job = lambda src, out: {'src': src, 'out': out, 'argv': ['{toolchain}/bin/clang.exe', '-o', out, '-c', src]}
+        jobs = [job('{package}/copy_cpu0_%d%s.c' % (n, s), '{build}/obj/dev_cpu0/copy_cpu0_%d%s.c.obj' % (n, s))
+                for n in (35, 355) for s in ('', '_dispatch', '_identity')]
+        jobs.append(job('{package}/regions_cpu0_00.c', '{build}/obj/dev_cpu0/regions_cpu0_00.c.obj'))
+        plan = {'compile': jobs, 'link': {'rsp': [j['out'] for j in jobs]}}
+        before = json.loads(json.dumps(plan))
+        P.add_bank(plan, 'copy_cpu0_356')
+        self.assertEqual([j['src'] for j in plan['compile'][6:9]],
+                         ['{package}/copy_cpu0_356%s.c' % s for s in ('', '_dispatch', '_identity')])
+        self.assertEqual(plan['link']['rsp'], [j['out'] for j in plan['compile']])
+        self.assertEqual(plan['compile'][7]['argv'][-1], '{package}/copy_cpu0_356_dispatch.c')
+        self.assertEqual(plan['compile'][:6] + plan['compile'][9:], before['compile'])
+        for name in ('copy_cpu0_356', 'regions_cpu0_01'):
+            with self.assertRaises(SystemExit):
+                P.add_bank(plan, name)
 
     def test_no_auto_import(self):
         """Every clang compile step of the checked-in plan has -fno-auto-import exactly once

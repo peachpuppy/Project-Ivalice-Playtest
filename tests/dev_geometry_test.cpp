@@ -6,6 +6,8 @@
 #include <cstdint>
 static unsigned checks;
 #define CHECK(x) do{++checks;if(!(x)){std::fprintf(stderr,"geometry check failed line%d\n",__LINE__);std::exit(1);}}while(0)
+// No game memory here, so the terrain preview finds no map.
+extern "C" const uint8_t* dev_terrain_memory(uint32_t,unsigned){return nullptr;}
 extern "C" void dev_fail(const char* reason){std::fprintf(stderr,"geometry host stop: %s\n",reason);std::exit(86);}
 static void write(uint32_t a,uint32_t value){dev_geometry_write(a,value,4);}
 static void command(unsigned cmd,uint32_t value=0){write(0x04000400+4*cmd,value);}

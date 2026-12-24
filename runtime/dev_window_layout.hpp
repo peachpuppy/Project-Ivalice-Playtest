@@ -145,12 +145,6 @@ inline Point to_stacked(const Plan& p,int px,int py){
     return {(px-p.main.x)*screen_w/p.main.w,screen_h+(py-p.main.y)*screen_h/p.main.h};
 }
 
-// Initial client size for the widescreen battle prototype: 16:9 (1280x720 when it fits).
-inline void initial_size_wide(int work_w,int work_h,int& w,int& h){
-    h=std::max(360,std::min(720,work_h-80));
-    w=h*16/9;
-    if(w>work_w-40 && work_w>640){w=work_w-40;h=w*9/16;}
-}
 // Initial client size for the single-screen layout (SDL viewer): 16:10, fitting the work area.
 inline void initial_size(int work_w,int work_h,int& w,int& h){
     h=std::max(400,std::min(800,work_h-80));

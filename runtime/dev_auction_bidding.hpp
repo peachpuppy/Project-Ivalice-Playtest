@@ -89,6 +89,19 @@ struct Paint {
             token(k,x+(pad?0:key.w+1),box.y+(box.h-coin.h)/2);
         }
     }
+    // The longest area name (114 pixels) needs the gap between ROUND and its number.
+    void header(){
+        bool wide=false;
+        for(int y=24;y<40 && !wide;++y)for(int x=110;x<128;++x)wide|=pixel(lower,x,y)==name_ink;
+        if(!wide){
+            type({12,11,76,12},8,4,0xffdb8b);
+            stamp({0,24,110,16},86,2,[&](uint32_t v){return v!=header_ground;});
+            return;
+        }
+        type({12,11,42,12},8,4,0xffdb8b);
+        type({60,11,28,12},48,4,0xffdb8b);
+        stamp({8,24,118,16},77,2,[&](uint32_t v){return v==name_ink || v==name_outline;});
+    }
     void ledger(){
         for(int row=0;row<6;++row){
             const int sy=81+row*16,y=32+row*26;
@@ -177,6 +190,31 @@ struct Card {
         paint(lot,board,16,board_light,token_keys,positional_pad,false,true);
         if(!canvas.empty() && board_light==16)hits.map({0,0,256,192},4,19);
     }
+    // v0.4.7: a round the player sits out. The DS upper screen (the other clans, "Waiting for
+    // other clans to finish...", the result) is live in the arena, the board beside it. A tap on
+    // a button of the board is passed on as the tap it is on the DS; the game decides about it.
+    // START / Retire is there exactly while the DS board shows it.
+    void draw_watch(Screen arena,Screen board,int light,
+                    const FaceKeys& token_keys=native_positions,bool positional_pad=false){
+        const bool retire=board && light>0 && retire_shown(board,light);
+        paint(arena,board,16,light,token_keys,positional_pad,false,!retire);
+        if(canvas.empty() || light!=16)return;
+        for(unsigned i=0;i<face_slots.size();++i){
+            const int k=drawing::token_index(token_keys[i]);
+            if(k<0)continue;
+            const auto box=face_slots[i],key=drawing::faces[k],coin=drawing::tokens[k];
+            const int width=positional_pad?coin.w:key.w+1+coin.w;
+            hits.map({key.x,key.y,width,key.h},box.x+(box.w-width)/2,box.y+(box.h-key.h)/2);
+        }
+        hits.map({212,19,25,25},pass_slot.x+(pass_slot.w-25)/2,pass_slot.y);
+        if(retire)hits.map({136,177,67,14},retire_slot.x,retire_slot.y+6);
+    }
+    static bool retire_shown(Screen board,int light){
+        const auto ground=drawing::shade(0x493879,light);
+        int ink=0;
+        for(int y=179;y<189;++y)for(int x=136;x<210;++x)ink+=drawing::pixel(board,x,y)!=ground;
+        return ink>=40;
+    }
 private:
     Canvas base,base_preview;
     FaceKeys keys{};
@@ -201,8 +239,7 @@ private:
         for(int y=0;y<192;++y)std::copy_n(upper+y*256,256,canvas.begin()+(19+y)*w+4);
         if(!lower_light)return;
         Paint p(canvas,lower,lower_light);
-        p.type({12,11,76,12},8,4,0xffdb8b);
-        p.stamp({0,24,110,16},86,2,[&](uint32_t v){return v!=p.header_ground;});
+        p.header();
         p.type({20,65,63,11},196,4,0xffdb8b);
         p.controls(token_keys,pad);p.ledger();
         p.button({216,20,17,11},275,190);

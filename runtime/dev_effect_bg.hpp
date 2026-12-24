@@ -2,6 +2,7 @@
 #pragma once
 #include "gpu2d.h"
 #include "vram.h"
+#include "dev_picture_width.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -48,7 +49,7 @@ struct SpellLight {
 };
 
 struct LightRow {
-    uint16_t color[448]{};
+    uint16_t color[picture_width::widest]{};
     uint32_t display=0;
     uint16_t blend=0,alpha=0,master=0,bg=0;
     int32_t ref_x=0,ref_y=0;
@@ -63,16 +64,24 @@ struct LightRow {
         return (display&layout_bits)==extended_bg3_over_3d && blend==0x0148u &&
                (bg&bitmap_bits)==indexed_128 && master==0 && ((alpha>>8)&31u)==16u;
     }
+    // In a summon over both screens the picture is kept while the screen shows the kept one (display mode 2). The light
+    // is mixed in before that, exactly as in display mode 1.
+    static uint32_t as_composed(uint32_t display_register) {
+        constexpr uint32_t mode_bits = 3u << 16, mode_composed = 1u << 16;
+        return (display_register & ~mode_bits) | mode_composed;
+    }
     bool supported() const { return layout(display,blend,alpha,master,bg); }
     // v0.4: the same light layout without the Gravity Flux quads (Sleep's tint, Veis
     // record 18900-19110: BG3 over 3D, BLDCNT 0x0148, EVA 0..16, EVB 16).
-    static bool layout_now(){
-        return layout(nds_gpu2d_read(0x04000000,4),static_cast<uint16_t>(nds_gpu2d_read(0x04000050,2)),
+    static bool layout_now(bool in_scene=false){
+        const uint32_t display_register=nds_gpu2d_read(0x04000000,4);
+        return layout(in_scene?as_composed(display_register):display_register,static_cast<uint16_t>(nds_gpu2d_read(0x04000050,2)),
                       static_cast<uint16_t>(nds_gpu2d_read(0x04000052,2)),static_cast<uint16_t>(nds_gpu2d_read(0x0400006c,2)),
                       static_cast<uint16_t>(nds_gpu2d_read(0x0400000e,2)));
     }
-    void capture(SpellLight& transform,unsigned width,bool trace){
+    void capture(SpellLight& transform,unsigned width,bool trace,bool in_scene=false){
         display=nds_gpu2d_read(0x04000000,4);
+        if(in_scene)display=as_composed(display);
         blend=static_cast<uint16_t>(nds_gpu2d_read(0x04000050,2));
         alpha=static_cast<uint16_t>(nds_gpu2d_read(0x04000052,2));
         master=static_cast<uint16_t>(nds_gpu2d_read(0x0400006c,2));

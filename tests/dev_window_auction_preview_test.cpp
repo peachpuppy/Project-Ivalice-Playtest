@@ -2,6 +2,7 @@
 // Authored memory and screens only (no game data): the layout of the game's widget list and its
 // auction task as measured on the spare laptop (report v043-gaps-678).
 #include "dev_auction_preview.hpp"
+#include "open_parts_fixture.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <vector>
@@ -27,7 +28,7 @@ int main(){
     CHECK(pre::decide(upper.data(),lower.data(),ram.data())==-1);
     // The lot preview as measured: four widgets (the preview's first) and the auction task inside
     // its lot-preview call (a nested helper has pushed its return address below the main depth).
-    put(0x021310a8,4);
+    set_open_part_count(put,4);
     put(0x02130fc8,0x02021000);put(0x02021000,0x020def9c);
     put(0x02130fcc,0x02022000);put(0x02022000,pre::preview_widget);
     put(0x02130fd0,0x02023000);put(0x02023000,0x02138288);
@@ -51,12 +52,16 @@ int main(){
     put(0x02022000,0x02135ca4);CHECK(!pre::guest_preview(ram.data()));  // the bidding widget instead
     CHECK(pre::decide(upper.data(),lower.data(),ram.data())==-1);
     put(0x02022000,pre::preview_widget);CHECK(pre::guest_preview(ram.data()));
+    // The preview is found wherever it stands in the game's list.
+    move_open_part(put, 0x02022000, 1, 9);
+    CHECK(pre::guest_preview(ram.data()));
+    move_open_part(put, 0x02022000, 9, 1);
     put(task+0x48,0x02136000);CHECK(!pre::guest_preview(ram.data()));    // not the auction task
     put(task+0x48,0x0213659c);put(0x02032014,0xffffffff);CHECK(!pre::guest_preview(ram.data()));
     put(0x02032014,task);CHECK(pre::guest_preview(ram.data()));
     put(0x021310a8,40);CHECK(!pre::guest_preview(ram.data()));           // a broken widget count
-    put(0x021310a8,1);CHECK(!pre::guest_preview(ram.data()));            // the preview widget not listed
-    put(0x021310a8,4);put(0x02130fcc,0x02022001);CHECK(!pre::guest_preview(ram.data())); // misaligned pointer
+    set_open_part_count(put,1);CHECK(!pre::guest_preview(ram.data()));            // the preview widget not listed
+    set_open_part_count(put,4);put(0x02130fcc,0x02022001);CHECK(!pre::guest_preview(ram.data())); // misaligned pointer
     // The bidding state itself never reports the preview (it stays the viewer's decision).
     put(0x02130fcc,0x02022000);
     bid::State state;

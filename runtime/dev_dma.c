@@ -82,6 +82,13 @@ DevDmaResult dev_dma_write(DevDma* s,unsigned cpu,uint32_t a,unsigned n,uint32_t
     if(!(next&0x80000000u)){set_running(s,cpu,channel,0);d->remaining=0;}
     d->control=next;return DEV_DMA_OK;
 }
+int dev_dma_unit_inert(unsigned cpu,const DevDmaUnit* unit){
+    if(!cpu)return unit->source<0x02000000u && unit->destination<0x02000000u;
+    /* ARM7: the 16 KiB boot ROM. Reads from outside it return FFh bytes and the ROM
+     * takes no writes (GBATEK, "DS Memory Control - BIOS"). A unit with only one end
+     * there is not covered: the runtime would have to supply or store a value. */
+    return (uint64_t)unit->source+unit->width<=0x4000u && (uint64_t)unit->destination+unit->width<=0x4000u;
+}
 int dev_dma_next(const DevDma* s,unsigned cpu,DevDmaUnit* unit){
     if(cpu>1 || !unit)return 0;
     for(unsigned ch=0;ch<4;++ch){const DevDmaChannel* d=&s->channel[cpu][ch];

@@ -120,4 +120,55 @@ int main(){
     CHECK(card.canvas[7*wide_w+200]==0 && card.canvas[19*wide_w+4]==lot.front());
     card.draw_preview(nullptr,board.data(),16);
     CHECK(card.canvas.empty() && card.hits.pieces.empty());
+
+    // v0.4.7: a round the player sits out. The DS upper screen in the arena, the board beside it.
+    std::fill(board.begin()+179*256,board.begin()+190*256,0x493879);
+    for(int row=4;row<6;++row){ // six clans
+        const int sy=81+row*16;
+        board[(sy+3)*256+17]=drawing::cream;board[(sy+4)*256+144]=drawing::orange;
+    }
+    board[(81+3)*256+15+100]=drawing::cream;                       // the end of the longest clan name
+    card.draw_watch(lot.data(),board.data(),16);
+    for(int y=0;y<192;++y)for(int x=0;x<256;++x)
+        CHECK(card.canvas[(19+y)*wide_w+4+x]==lot[y*256+x]);
+    for(int row=0;row<6;++row){
+        CHECK(card.canvas[(32+row*26-1+3)*wide_w+271]==drawing::cream);
+        CHECK(card.canvas[(32+row*26+11+2)*wide_w+274]==0xffdc9a);
+    }
+    CHECK(card.canvas[(32-1+3)*wide_w+269+100]==drawing::cream);
+    CHECK(card.canvas[(rs.y+rs.h/2)*wide_w+rs.x+rs.w/2]==0xe8cc90); // no Retire on the DS board either
+    CHECK(card.key_at(284,201)==0 && card.key_at(340,199)==0);
+    // Numbers are read from this picture's board, never kept.
+    board[(81+4)*256+144]=0x200830;board[(81+4)*256+146]=drawing::orange;
+    card.draw_watch(lot.data(),board.data(),16);
+    CHECK(card.canvas[(32+11+2)*wide_w+274]!=0xffdc9a && card.canvas[(32+11+2)*wide_w+276]==0xffdc9a);
+    // A tap reaches the same button on the DS board, and nothing else.
+    const auto at=[&](int x,int y){return viewer_clan::touch(card.hits,wide_w,viewer_clan::height,x,y);};
+    for(unsigned i=0;i<4;++i){
+        const auto t=at(face_slots[i].x+11,face_slots[i].y+8);
+        CHECK(drawing::faces[drawing::token_index(native_positions[i])].contains(t.x,t.y-192));
+    }
+    CHECK(at(pass_slot.x+pass_slot.w/2,pass_slot.y+12).x>=212 && at(pass_slot.x+pass_slot.w/2,pass_slot.y+12).y<192+44);
+    CHECK(at(120,100).x<0 && at(300,100).x<0 && at(340,201).x<0);
+    // Passed in the middle: Retire stays as long as the DS board has it.
+    for(int y=180;y<188;++y)for(int x=140;x<150;++x)board[y*256+x]=0xabcdef;
+    card.draw_watch(lot.data(),board.data(),16);
+    CHECK(std::count(card.canvas.begin(),card.canvas.end(),0xabcdefu)==80);
+    CHECK(at(340,201).x>=136 && at(340,201).y>=192+177);
+    // Fading: chrome and numbers at the game's light, no targets.
+    dim=board;for(auto& v:dim)v=drawing::shade(v,6);
+    card.draw_watch(lot.data(),dim.data(),6);
+    CHECK(card.hits.pieces.empty() && card.canvas[(32+26+11+2)*wide_w+274]==drawing::shade(0xffdc9a,6));
+    // The longest area name (114 pixels from x 8) is whole, beside ROUND n/3 and TOKEN LIST.
+    for(int y=11;y<23;++y)for(int x:{13,53,62,87})board[y*256+x]=drawing::orange;
+    for(int x=8;x<122;++x)board[30*256+x]=drawing::cream;
+    for(int x=20;x<83;++x)board[70*256+x]=drawing::orange;
+    card.draw(upper.data(),board.data());
+    int name=0,round=0,list=0;
+    for(int x=6;x<259;++x){
+        name+=card.canvas[8*wide_w+x]==drawing::cream;
+        round+=card.canvas[6*wide_w+x]==0xffdb8b && x<77;
+        list+=card.canvas[9*wide_w+x]==0xffdb8b && x>=196;
+    }
+    CHECK(name==114 && round==4 && list==63);
 }

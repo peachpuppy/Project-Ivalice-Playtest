@@ -6,7 +6,8 @@
  * This presenter records the same drawing steps as small rectangles, uploads only the unscaled
  * source pictures, and lets the graphics card do the enlargement with the same integer rules:
  *   mode 0 "crisp"   = EnlargedPixels / blend_rgb, bit for bit (horizontal pass, rounded, then vertical)
- *   mode 1 "keyed"   = 1:1 copy of pixels that carry the 0x01000000 marker (queue sprites)
+ *   mode 1 "keyed"   = 1:1 copy of pixels that carry the 0x01000000 marker (queue sprites); a top byte of
+ *                      2..254 is an opacity: such a pixel is blended over the canvas (fading figures)
  *   mode 2 "fill"    = solid colour (FillRect)
  *   mode 3 "resample"= linear copy of the previous canvas (only while a held picture is resized)
  *   mode 4 "nearest" = GDI COLORONCOLOR enlargement (pixel centre sampling, measured against GDI)
@@ -56,27 +57,30 @@ uint weight_of(uint i,uint s,uint t){
     uint overlap=end>edge?end-edge:0u;
     return (overlap*256u+s/2u)/s;
 }
+static uint through; // 0 solid ... 255 not there (crisp and fill only)
+float4 seen(float4 c){c.a=float(255u-through)/255.0;return c;}
 float4 rgb(uint c){return float4(float((c>>16)&255u),float((c>>8)&255u),float(c&255u),255.0)/255.0;}
 uint texel(int4 src,uint x,uint y){return atlas.Load(int3(src.x+int(x),src.y+int(y),0));}
 float4 ps_main(VOut v):SV_Target{
     uint mode=v.mode.x;
-    if(mode==2u)return rgb(v.mode.y);
+    through=v.mode.z;
+    if(mode==2u)return seen(rgb(v.mode.y));
     uint ix=uint(int(v.pos.x)-v.dst.x),iy=uint(int(v.pos.y)-v.dst.y);
     uint sw=uint(v.src.z),sh=uint(v.src.w),dw=uint(v.dst.z),dh=uint(v.dst.w);
     if(mode==3u){
         float2 uv=(float2(v.src.xy)+(float2(ix,iy)+0.5)*float2(sw,sh)/float2(dw,dh))/float2(v.mode.zw);
         return float4(previous.SampleLevel(linear_sampler,uv,0).rgb,1.0);
     }
-    if(mode==1u){uint t=texel(v.src,ix,iy);if((t>>24)==0u)discard;return rgb(t);}
+    if(mode==1u){uint t=texel(v.src,ix,iy);uint a=t>>24;if(a==0u)discard;float4 c=rgb(t);if(a>1u)c.a=float(a)/255.0;return c;}
     if(mode==4u)return rgb(texel(v.src,((2u*ix+1u)*sw)/(2u*dw),((2u*iy+1u)*sh)/(2u*dh)));
     uint fx=first_of(ix,sw,dw),wx=weight_of(ix,sw,dw);
     uint fy=first_of(iy,sh,dh),wy=weight_of(iy,sh,dh);
     uint a=texel(v.src,fx,fy);
     uint top=wx!=0u?blend(a,texel(v.src,fx+1u,fy),wx):a;
-    if(wy==0u)return rgb(top);
+    if(wy==0u)return seen(rgb(top));
     uint b=texel(v.src,fx,fy+1u);
     uint bottom=wx!=0u?blend(b,texel(v.src,fx+1u,fy+1u),wx):b;
-    return rgb(blend(top,bottom,wy));
+    return seen(rgb(blend(top,bottom,wy)));
 }
 )HLSL";
 }
@@ -123,7 +127,7 @@ public:
         release(previous_srv);release(previous_tex);release(staging);
         release(canvas_rtv);release(canvas_srv);release(canvas);
         release(atlas_srv);release(atlas);release(vertex_buffer);
-        release(sampler);release(layout);release(vs);release(ps);release(rasterizer);
+        release(sampler);release(layout);release(vs);release(ps);release(rasterizer);release(blend);
         release(swap);
         if(context){context->ClearState();context->Flush();}
         release(context);release(device);
@@ -157,20 +161,27 @@ public:
     void origin(int x,int y){origin_x=x;origin_y=y;}
     void clip(int x0,int y0,int x1,int y1){clip_rect={x0,y0,x1,y1};}
     void unclip(){clip_rect={0,0,canvas_w,canvas_h};}
+    RECT clipped_to() const { return clip_rect; }
+    // Counted from origin(), and never beyond the area that is set.
+    void clip_further(int x0, int y0, int x1, int y1) {
+        const RECT place{origin_x + x0, origin_y + y0, origin_x + x1, origin_y + y1};
+        clip_rect = {std::max(clip_rect.left, place.left), std::max(clip_rect.top, place.top),
+                     std::min(clip_rect.right, place.right), std::min(clip_rect.bottom, place.bottom)};
+    }
 
-    void fill(int x,int y,int w,int h,uint32_t rgb){
+    void fill(int x,int y,int w,int h,uint32_t rgb,int opacity=255){
         if(w<=0 || h<=0)return;
-        push(x+origin_x,y+origin_y,w,h,0,0,1,1,fill_mode,rgb&0xffffffu);
+        push(x+origin_x,y+origin_y,w,h,0,0,1,1,fill_mode,rgb&0xffffffu,static_cast<uint32_t>(255-opacity));
     }
     // Source pixels are 0x00RRGGBB, top-down, `stride` pixels per row. crisp needs dw>=sw and dh>=sh;
     // keyed needs dw==sw and dh==sh; nearest needs an enlargement.
-    bool image(int dx,int dy,int dw,int dh,const uint32_t* src,int stride,int sx,int sy,int sw,int sh,Mode mode=crisp){
+    bool image(int dx,int dy,int dw,int dh,const uint32_t* src,int stride,int sx,int sy,int sw,int sh,Mode mode=crisp,int opacity=255){ // opacity: crisp only
         if(dw<=0 || dh<=0 || sw<=0 || sh<=0 || !src)return true;
         int ax=0,ay=0;
         if(!place(sw,sh,ax,ay))return false;
         const D3D11_BOX box{static_cast<UINT>(ax),static_cast<UINT>(ay),0,static_cast<UINT>(ax+sw),static_cast<UINT>(ay+sh),1};
         context->UpdateSubresource(atlas,0,&box,src+static_cast<size_t>(sy)*stride+sx,static_cast<UINT>(stride)*4u,0);
-        push(dx+origin_x,dy+origin_y,dw,dh,ax,ay,sw,sh,mode,0);
+        push(dx+origin_x,dy+origin_y,dw,dh,ax,ay,sw,sh,mode,0,static_cast<uint32_t>(255-opacity));
         return true;
     }
     // Draw everything recorded so far into the canvas (also needed before reusing atlas space).
@@ -191,6 +202,7 @@ public:
         context->PSSetShaderResources(0,2,views);
         context->PSSetSamplers(0,1,&sampler);
         context->RSSetState(rasterizer);
+        context->OMSetBlendState(blend,nullptr,0xffffffffu); // every other mode returns opacity 1: a plain copy
         const D3D11_VIEWPORT viewport{0.f,0.f,static_cast<float>(canvas_w),static_cast<float>(canvas_h),0.f,1.f};
         context->RSSetViewports(1,&viewport);
         context->OMSetRenderTargets(1,&canvas_rtv,nullptr);
@@ -243,7 +255,7 @@ private:
     ID3D11Device* device=nullptr;ID3D11DeviceContext* context=nullptr;
     IDXGISwapChain1* swap=nullptr;const char* swap_effect="none";
     ID3D11VertexShader* vs=nullptr;ID3D11PixelShader* ps=nullptr;ID3D11InputLayout* layout=nullptr;
-    ID3D11SamplerState* sampler=nullptr;ID3D11RasterizerState* rasterizer=nullptr;
+    ID3D11SamplerState* sampler=nullptr;ID3D11RasterizerState* rasterizer=nullptr;ID3D11BlendState* blend=nullptr;
     ID3D11Texture2D* canvas=nullptr;ID3D11RenderTargetView* canvas_rtv=nullptr;ID3D11ShaderResourceView* canvas_srv=nullptr;
     ID3D11Texture2D* atlas=nullptr;ID3D11ShaderResourceView* atlas_srv=nullptr;
     ID3D11Texture2D* staging=nullptr;int staging_w=0,staging_h=0;
@@ -288,7 +300,10 @@ private:
         D3D11_SAMPLER_DESC s{};s.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;s.MaxLOD=D3D11_FLOAT32_MAX;
         D3D11_RASTERIZER_DESC r{};r.FillMode=D3D11_FILL_SOLID;r.CullMode=D3D11_CULL_NONE;r.DepthClipEnable=TRUE;
-        if(FAILED(device->CreateSamplerState(&s,&sampler)) || FAILED(device->CreateRasterizerState(&r,&rasterizer)))
+        D3D11_BLEND_DESC b{};auto& t=b.RenderTarget[0];t.BlendEnable=TRUE;t.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
+        t.SrcBlend=D3D11_BLEND_SRC_ALPHA;t.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;t.BlendOp=D3D11_BLEND_OP_ADD;
+        t.SrcBlendAlpha=D3D11_BLEND_ONE;t.DestBlendAlpha=D3D11_BLEND_INV_SRC_ALPHA;t.BlendOpAlpha=D3D11_BLEND_OP_ADD;
+        if(FAILED(device->CreateSamplerState(&s,&sampler)) || FAILED(device->CreateRasterizerState(&r,&rasterizer)) || FAILED(device->CreateBlendState(&b,&blend)))
             return fail("pipeline state failed");
         return true;
     }

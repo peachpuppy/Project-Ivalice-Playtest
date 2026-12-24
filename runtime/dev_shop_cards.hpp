@@ -1,10 +1,18 @@
 #pragma once
 #include "dev_window_clan.hpp"
+#include "dev_list_with_jobs.hpp"
+#include "dev_money_line.hpp"
+#include "dev_text_flow.hpp"
 #include "dev_window_shop.hpp"
 
 // The merchant still owns selection, inventory, prices, and all transactions.
 // These pieces use that frame's real text and icons in the common Clan frame.
 namespace viewer_shop_cards {
+// Lower-screen columns here are the game's own DS columns in the corrected 16:9 picture (runtime/
+// dev_wide_clip.hpp, tools/prepare_dev_soft3d_source.py). The shop's 3D-drawn panels, text and icons right
+// of the screen centre arrive one column further right than in the old picture these cards were first
+// measured on (PRICE label 146 -> 147, scroll bar 236 -> 237, Gil coin 162 -> 163); everything left of
+// the centre stays. A copy that spans the centre now shows the DS columns the old picture squeezed out.
 using Canvas=std::vector<uint32_t>;
 using viewer_clan::Layout;
 using viewer_clan::DrawData;
@@ -19,14 +27,48 @@ constexpr int stock_top=36, stock_body=stock_top+26;
 
 inline bool lettering(uint32_t v){return v==0x3c1c1c || v==0xdfd7cf;}
 inline bool number(uint32_t v){return v==0xffffe7 || v==0xaaa69e;}
+// An element's icon inside a text ("Absorb: Ice"), as on the law card, with a line round it.
+constexpr int icon_advance=11,icon_left=2;
 inline void text(Canvas& c,const DrawData& d,int x,int y,const std::string& s,bool on_paper=false){
-    if(on_paper)viewer_clan::label(c,d,x,y,s,0xe8cc90,0xb38c5f,0x492923);
-    else viewer_clan::label(c,d,x,y,s,0x502728,0x994e30,0xffebc2);
+    for(size_t at=0;at<s.size();){
+        if(viewer_law::is_icon(s[at])){
+            const auto& icon=viewer_shop::element_icon[s[at]-0x10];
+            const auto put=[&](int px,int py,uint32_t v){if(px>=0 && px<width && py>=0 && py<height)c[static_cast<size_t>(py*width+px)]=v;};
+            // A dark line round it first: ice and holy are nearly as light as the paper.
+            for(int pass=0;pass<2;++pass)for(int j=0;j<7;++j)for(int i=0;icon.row[j][i];++i){
+                const char p=icon.row[j][i];const int px=x+icon_left+i,py=y+5+j;
+                if(p=='.')continue;
+                if(pass){put(px,py,p=='a'?icon.a:p=='b'?icon.b:icon.c);continue;}
+                for(const auto& [dx,dy]:{std::pair{1,0},std::pair{-1,0},std::pair{0,1},std::pair{0,-1}})put(px+dx,py+dy,on_paper?0x492923:0x502728);
+            }
+            x+=icon_advance;++at;continue;
+        }
+        size_t end=at;
+        while(end<s.size() && !viewer_law::is_icon(s[end]))++end;
+        const std::string part=s.substr(at,end-at);
+        x=on_paper?viewer_clan::label(c,d,x,y,part,0xe8cc90,0xb38c5f,0x492923):
+                   viewer_clan::label(c,d,x,y,part,0x502728,0x994e30,0xffebc2);
+        at=end;
+    }
 }
 inline int advance(const DrawData& d,const std::string& s){
     int w=0;
-    if(d.assets)for(char k:s)w+=d.assets->font.advance(d.assets->font.index(viewer_law::codepoint(k)));
+    if(d.assets)for(char k:s)w+=viewer_law::is_icon(k)?icon_advance:d.assets->font.advance(d.assets->font.index(viewer_law::codepoint(k)));
     return w;
+}
+// "Teaches none" is ours: the DS leaves its list empty. In another language the game's own "None", behind the word
+// ABILITIES where that is not the heading over it already.
+inline std::string teaches_none(const DrawData& d,bool headed){
+    const std::string none=d.word(viewer_words::nothing,"");
+    if(none.empty())return "Teaches none";
+    if(headed)return none;
+    return std::string(d.word(viewer_words::abilities))+(d.language()==dev_game_language::Language::french?" : ":": ")+none;
+}
+// A stat's word in the game's language.
+inline const char* stat_word(const DrawData& d,int stat){
+    using namespace viewer_words;
+    constexpr Word words[viewer_shop::stat_count]={move,jump,evasion,speed,attack,defense,magick,resistance};
+    return d.word(words[stat],viewer_shop::stat_label[stat]);
 }
 template<class Accept>
 inline void ink(const uint32_t* src,Canvas& c,Rect r,int x,int y,Accept ok){
@@ -35,6 +77,14 @@ inline void ink(const uint32_t* src,Canvas& c,Rect r,int x,int y,Accept ok){
         const uint32_t v=px(src,r.x+i,r.y+j);
         if(ok(v))c[(y+j)*width+x+i]=v;
     }
+}
+// The columns of the DS picture that hold a word: from x, up to its last letter (a word space is at most 5 columns).
+// English copies fixed columns; French and Spanish words have other lengths.
+template<class Accept>
+inline int word_width(const uint32_t* src,int x,int y,int h,Accept letter){
+    int last=x-1;
+    for(int i=x;i<256 && i-last<=7;++i)for(int j=0;j<h;++j)if(letter(px(src,i,y+j))){last=i;break;}
+    return last+1-x;
 }
 // The game's category strip (Shop / Fitting Room lower screen): a textured brown ground on rows 5..19 (blue 0x24..0x30;
 // row 4 is a full-width black rule, row 20 the strip's black border) with the category name, the D-pad arrows and the
@@ -109,7 +159,7 @@ inline void category(const uint32_t* l,Canvas& c,Layout& h,int x,int y){
     constexpr int sprite_top=2,sprite_widest=16;
     int left=256,right=-1;
     const int s0=std::max(0,sprite_top+off),s1=category_top+off; // the sprite's rows this frame
-    for(int j=s0;j<s1;++j)for(int i=124;i<235;++i){
+    for(int j=s0;j<s1;++j)for(int i=124;i<236;++i){
         const uint32_t v=px(l,i,j);
         if((v>>16)>170 && ((v>>8)&255)>65 && (v&255)<110){left=std::min(left,i);right=std::max(right,i);}
     }
@@ -121,32 +171,27 @@ inline void category(const uint32_t* l,Canvas& c,Layout& h,int x,int y){
             return v==0x96451cu;});
     }
 }
-inline int gil_y(const uint32_t* l){
-    for(int y=89;y<=158;++y)
-        if(px(l,200,y)==0xcf6d55 && px(l,254,y)==0xcf6d55 && px(l,253,y+1)==0x9e3424)return y;
-    return -1;
-}
-inline void balance(const uint32_t* l,Canvas& c,int right,int y){
-    const int gy=gil_y(l);if(gy<0)return;
-    int first=242;
-    for(int i=177;i<242;++i)for(int j=1;j<=10;++j)
-        if(px(l,i,gy+j)==0xffe7a6)first=std::min(first,i);
-    const int start=right-(256-first);
-    const auto glyph=[](uint32_t v){return v!=0x9e3424 && v!=0xcf6d55 && v!=0;};
-    ink(l,c,{first,gy+1,256-first,10},start,y+3,glyph);
-    ink(l,c,{162,gy+1,11,10},start-14,y+3,glyph);
-}
+using viewer_money::coin_left;
+using viewer_money::currency_at;
+using viewer_money::gil_y;
 inline void button_body(Canvas& c,int x,int y,int w){
     rounded(c,x,y,w,16,6,0x652c0c);rounded(c,x+1,y+1,w-2,14,5,0xffcf55);
     rounded(c,x+2,y+2,w-4,12,4,0xe7a634);
 }
 inline void action(Canvas& c,const DrawData& d,int x,int y,const char* title){
     button_body(c,x,y,23+advance(d,title));
-    rounded(c,x+5,y+2,12,12,4,0x201c18);rounded(c,x+6,y+3,10,10,3,0xffffef);
-    viewer_clan::label(c,d,x+7,y,"A",0xffffef,0xbbb8a0,0x201c18);
+    viewer_clan::draw_badge(c,d,x+5,y+2,"A");
     viewer_clan::label(c,d,x+20,y,title,0xe7a634,0xcf8e3c,0x382818);
 }
-inline void shoulders(const uint32_t* l,Canvas& c,Layout& h,int x,int y){
+inline void shoulders(const uint32_t* l,Canvas& c,Layout& h,int x,int y,bool english=true){
+    const int word=english?0:word_width(l,34,178,12,lettering);
+    if(word>8){
+        button_body(c,x,y,word+45);
+        ink(l,c,{2,178,32,12},x+4,y+2,[](uint32_t v){return v==0xffffef || v==0 || v==0x6d6d5d;});
+        ink(l,c,{34,178,word,12},x+37,y+2,lettering);
+        h.map({0,177,word+41,14},x+2,y+1);
+        return;
+    }
     button_body(c,x,y,94);
     // Original white shoulder caps and lettering. Original panel edges and
     // shadows outside those glyphs must not appear in the new rounded pill.
@@ -156,10 +201,10 @@ inline void shoulders(const uint32_t* l,Canvas& c,Layout& h,int x,int y){
 }
 inline void back(const uint32_t* l,Canvas& c,Layout& h,int x,int y){
     button_body(c,x,y,38);
-    int sy=168;while(sy<187 && px(l,250,sy)!=0x652c0c)++sy;
+    int sy=168;while(sy<187 && px(l,251,sy)!=0x652c0c)++sy;
     if(sy+15>192)return;
-    int first=250;while(first>216 && px(l,first-1,sy)==0x652c0c)--first;
-    if(first<227 || first>233)return;
+    int first=251;while(first>217 && px(l,first-1,sy)==0x652c0c)--first;
+    if(first<228 || first>234)return;
     // Use only the interior B medallion and return arrow. The source meets the
     // screen edge; it cannot provide a complete rim for a floating control.
     ink(l,c,{first-4,sy+3,256-(first-4),12},x+4,y+2,[](uint32_t v){
@@ -174,8 +219,48 @@ inline bool palette_pixel(const viewer_law::Assets& a,uint32_t v){
         if(n%16 && !((a.icons.rgb[n]^v)&0xf8f8f8u))return true;
     return false;
 }
-inline bool row_selected(const uint32_t* l,int sy){
-    for(int y=sy+2;y<sy+14;++y)if(px(l,110,y)==0xff7d4d)return true;
+// The game's "!" before a row of Buy and of the Fitting Room: the bazaar made this item, and none was bought since. The game
+// keeps one bit for each item, bit (id & 7) of byte 0x0212DA35 + id / 8, and draws the sign when it is set (0x02107E14;
+// never in Sell). The sign is copied with its row: memory has the next rows before the screen does.
+struct NewItemSign {
+    static constexpr int ds_x = 6; // seven columns before the picture, and its shadow on the first of the picture's
+    static constexpr int columns_before_picture = 7;
+    static constexpr Rect place{ds_x, 1, 8, 13}; // from the first row of the picture
+
+    static bool is_before(const uint32_t* list, int ds_y) {
+        constexpr uint32_t yellow = 0xffbe3c;
+        return px(list, 10, ds_y + 4) == yellow;
+    }
+    static bool is_sign_pixel(uint32_t pixel) {
+        return pixel == 0x14140c || pixel == 0xffbe3c || pixel == 0xa62c24 || pixel == 0xff7d34 || pixel == 0xd7553c;
+    }
+    static void draw(const uint32_t* list, Canvas& canvas, int ds_y, int picture_x, int y) {
+        if (is_before(list, ds_y)) {
+            ink(list, canvas, {place.x, ds_y + place.y, place.w, place.h}, picture_x - columns_before_picture,
+                y + place.y, is_sign_pixel);
+        }
+    }
+};
+// The picture of the item in a row of a stock list, without the "!" before it.
+inline void stock_icon(const uint32_t* list, Canvas& canvas, const viewer_law::Assets& assets, int ds_y, int to_x,
+                       int to_y) {
+    const int covered = NewItemSign::is_before(list, ds_y) ? 1 : 0; // by the shadow of the sign
+    ink(list, canvas, {viewer_shop::list_icon_x + covered, ds_y, 16 - covered, 16}, to_x + covered, to_y,
+        [&](uint32_t pixel) { return palette_pixel(assets, pixel); });
+}
+// The chosen row has a light ground. All of the row is searched: a letter can cover a whole column of it, as the "p" of
+// the French "Crosse de purification" does.
+inline bool row_selected(const uint32_t* lower, int row_y) {
+    constexpr uint32_t light_ground = 0xff7d4d;
+    constexpr int left = 29; // right of the item's picture
+    constexpr int right = 200;
+    for (int y = row_y + 2; y < row_y + 14; ++y) {
+        for (int x = left; x < right; ++x) {
+            if (px(lower, x, y) == light_ground) {
+                return true;
+            }
+        }
+    }
     return false;
 }
 inline bool row_present(const uint32_t* l,int sy){
@@ -184,28 +269,24 @@ inline bool row_present(const uint32_t* l,int sy){
     return false;
 }
 inline bool stock_letter(uint32_t v){return lettering(v) || v==0x6d6965 || v==0x1c0c0c;}
-inline void stock_row(const uint32_t* l,Canvas& c,Layout& h,const viewer_law::Assets& a,int sy,int dy,bool selected){
-    if(selected)rounded(c,12,dy,194,16,4,0xd47a4a);
-    ink(l,c,{13,sy,16,16},14,dy,[&](uint32_t v){return palette_pixel(a,v);});
+// The name in a row of a stock list: the DS columns before `end`. A longer name stops between two letters, with two dots.
+inline void stock_name(const uint32_t* l,Canvas& c,int sy,int x0,int dy,int end){
+    constexpr int price_begin=137,first_letter=29;
     // Long stock names get the full space before the first price digit.
-    int last=107;
+    int last=end;
     bool overflow=false;
-    for(int j=0;j<16;++j)for(int x=107;x<136;++x)overflow|=stock_letter(px(l,x,sy+j));
+    for(int j=0;j<16;++j)for(int x=end;x<price_begin;++x)overflow|=stock_letter(px(l,x,sy+j));
     if(overflow){
         // Stop between letters. The detail pane shows the entire selected name.
-        last=101;
-        for(int x=101;x>92;--x){
+        last=end-6;
+        for(int x=end-6;x>end-15;--x){
             bool blank=true;
             for(int j=0;j<16;++j)blank&=!stock_letter(px(l,x,sy+j));
             if(blank){last=x;break;}
         }
-        for(int x=last+2;x<last+7;x+=2)c[(dy+11)*width+x]=0xdfd7cf;
+        for(int x=last+2;x<last+7;x+=2)c[(dy+11)*width+x0+x-first_letter-1]=0xdfd7cf;
     }
-    ink(l,c,{29,sy,last-29,16},30,dy,stock_letter);
-    ink(l,c,{136,sy,40,16},106,dy,number);
-    ink(l,c,{182,sy,27,16},145,dy,number);
-    ink(l,c,{213,sy,28,16},172,dy,number);
-    h.map({13,sy,196,16},12,dy);
+    ink(l,c,{first_letter,sy,last-first_letter,16},x0,dy,stock_letter);
 }
 inline bool quantity(const uint32_t* l){
     return px(l,0,66)==0xe7a655 && px(l,250,66)==0xe7a655 &&
@@ -215,85 +296,87 @@ inline bool quantity_sliding(const uint32_t* l){
     for(int y=68;y<101;y+=2)if(px(l,6,y)==0xe7a655 && px(l,248,y)==0xe7a655)return true;
     return false;
 }
-constexpr int quantity_total_right=202; // last TOTAL ink column; the card's inner border is x 206
-inline void quantity_card(const uint32_t* l,Canvas& c,Layout& h,const DrawData& d,int y){
-    rounded(c,11,y,197,41,4,0xf2d394);rounded(c,12,y+1,195,39,3,0xa6623e);
-    band(c,15,y+3,189,13,0x75412f);
-    text(c,d,17,y+1,"ITEM");text(c,d,100,y+1,"PRICE");text(c,d,164,y+1,"TOTAL");
-    ink(l,c,{5,77,96,16},14,y+18,[&](uint32_t v){return lettering(v) || palette_pixel(*d.assets,v);});
-    ink(l,c,{112,79,44,13},80,y+17,[](uint32_t v){return v==0xf7b665 || v==0x4d140c;});
-    ink(l,c,{156,68,17,33},127,y+6,[](uint32_t v){return v==0 || v==0xd76d14 ||
-        v==0xffffef || v==0xffefae || v==0x5d1c14 || v==0x96342c;});
-    // TOTAL: the game right-aligns the amount near its own box edge, which lands on the card's border here
-    // (Codex Dec 10: "80" touched the outline). Keep it right-aligned, ending 4 pixels inside the inner border.
-    const auto total_ink=[](uint32_t v){return v==0x4d140c || v==0x5d1c14 || v==0xffefae;};
-    int total_right=-1;
-    for(int x=237;x>=174 && total_right<0;--x)
-        for(int sy=79;sy<92;++sy)if(total_ink(px(l,x,sy))){total_right=x;break;}
-    ink(l,c,{174,79,64,13},total_right<0?147:std::min(147,quantity_total_right-(total_right-174)),y+17,total_ink);
-    h.map({156,68,17,33},127,y+6);
+constexpr int quantity_equals_x=175;     // the "=" on the lower screen: four columns, then the box of the total from 180 on
+constexpr int quantity_total_x=180;
+inline bool is_quantity_arrow(uint32_t pixel) { // or the number between the two arrows
+    return pixel == 0 || pixel == 0xd76d14 || pixel == 0xffffef || pixel == 0xffefae || pixel == 0x5d1c14 ||
+           pixel == 0x96342c;
 }
+constexpr int quantity_total_right=202; // last TOTAL ink column; the card's inner border is x 206
+// The box that asks how many covers the last two rows, as on the DS screen. The table leaves it half the width: the
+// total stands under the price.
+inline void quantity_beside_jobs(const uint32_t* lower, Canvas& canvas, Layout& hits, const DrawData& draw) {
+    constexpr Rect box{9, 96, 109, 55};
+    constexpr int word_x = 14;
+    constexpr int number_end_x = 98;
+    constexpr int price_y = box.y + 9;
+    constexpr int total_y = box.y + 27;
+    constexpr Rect ds_price{113, 79, 44, 13};
+    constexpr Rect ds_arrows{157, 68, 17, 33};
+    constexpr Rect ds_total{quantity_total_x, 79, 59, 13}; // without the "=": the word stands before the total here
+    rounded(canvas, box.x, box.y, box.w, box.h, 4, 0xf2d394);
+    rounded(canvas, box.x + 1, box.y + 1, box.w - 2, box.h - 2, 3, 0xa6623e);
+    text(canvas, draw, word_x, price_y, draw.word(viewer_words::price));
+    text(canvas, draw, word_x, total_y, draw.word(viewer_words::total));
+    ink(lower, canvas, ds_price, number_end_x - ds_price.w, price_y,
+        [](uint32_t pixel) { return pixel == 0xf7b665 || pixel == 0x4d140c; });
+    const auto is_total = [](uint32_t pixel) { return pixel == 0x4d140c || pixel == 0x5d1c14 || pixel == 0xffefae; };
+    ink(lower, canvas, ds_total, number_end_x - ds_total.w, total_y, is_total);
+    ink(lower, canvas, ds_arrows, number_end_x + 1, box.y + 11, is_quantity_arrow);
+    hits.pieces.clear();
+    hits.map(ds_arrows, number_end_x + 1, box.y + 11);
+}
+// lift: how many rows a line starts above the usual capital letter. Accents, brackets and quotes begin one or two rows
+// higher, a line without tall letters one row lower; the row the letters stand on is what lines are set by.
 struct Description {
     std::array<Rect,5> lines{};
+    std::array<int,5> lift{};
     int count=0;
+    int lift_of(const viewer_text_flow::Piece& piece) const { return lift[static_cast<size_t>(piece.ds_line)]; }
 };
-inline Description find_description(const uint32_t* l,int gy){
+// `end`: the first row that cannot be seen. `follows`: the page's rows are known (15 after the first line, then 13), so
+// a line still cut by that end can be placed by the line above it.
+inline Description find_description(const uint32_t* l,int gy,int end=175,bool follows=false){
     Description result;
-    int first=-1;
+    int first=-1,base=-1,drop=0,above=0;
+    std::array<int,192> ink{};
     for(int y=gy+12;y<=175;++y){
-        bool has_ink=false;
-        if(y<175)for(int x=4;x<249 && !has_ink;++x)has_ink=px(l,x,y)==0xdfd7cf;
-        if(has_ink && first<0)first=y;
-        if(!has_ink && first>=0){
-            if(result.count<static_cast<int>(result.lines.size()))
-                result.lines[result.count++]={4,first-1,245,y-first+2};
+        if(y<175)for(int x=4;x<249;++x)ink[static_cast<size_t>(y)]+=px(l,x,y)==0xdfd7cf;
+        const int now=ink[static_cast<size_t>(y)];
+        if(now && first<0){first=y;drop=above=0;}
+        if(first>=0){
+            if(y>first && above-now>drop){drop=above-now;base=y-1;} // most letters end here
+            above=now;
+        }
+        if(!now && first>=0){
+            if(result.count<static_cast<int>(result.lines.size())){
+                const size_t n=static_cast<size_t>(result.count++);
+                const bool whole=y<end;
+                if(!whole)base=follows && n?result.lines[n-1].y+1+result.lift[n-1]+8+(n==1?15:13):first+8;
+                result.lift[n]=std::clamp(base-first-8,-2,3);
+                result.lines[n]={4,first-1,245,y-first+2};
+            }
             first=-1;
         }
     }
     return result;
 }
-struct FooterLines {
-    std::array<Rect,10> lines{};
-    int count=0;
-    void append(const uint32_t* lower,Rect r,bool narrow){
-        constexpr int column_width=190;
-        auto column_has_ink=[&](int x){
-            for(int j=0;j<r.h;++j)if(lettering(px(lower,x,r.y+j)))return true;
-            return false;
-        };
-        while(r.w && !column_has_ink(r.x+r.w-1))--r.w;
-        if(narrow && r.w>column_width){
-            // Break at a word space if possible. A native line is at most 245
-            // pixels, so the remainder always fits the second line.
-            int gap=0,split=column_width,between_letters=column_width;
-            bool word=false;
-            for(int i=0;i<column_width;++i){
-                if(column_has_ink(r.x+i))gap=0;
-                else{
-                    ++gap;between_letters=i+1;
-                    if(gap>=3 && i>=r.w-column_width){word=true;split=i+1;}
-                }
-            }
-            if(!word)split=std::max(r.w-column_width,between_letters);
-            lines[count++]={r.x,r.y,split,r.h};
-            r.x+=split;r.w-=split;
-            while(r.w && !column_has_ink(r.x)){++r.x;--r.w;}
-        }
-        if(r.w)lines[count++]=r;
-    }
-};
 inline bool affinity_ink(uint32_t v){
     const int r=v>>16,g=v>>8&255,b=v&255;
     return b>r+8 || g>r+16 || (r>178 && (g>112 || b>92)) || v==0x4d1c3c || v==0x14140c;
 }
-inline void paper_line(const uint32_t* l,Canvas& c,Rect r,int dx,int dy,bool element=false){
+inline void paper_line(const uint32_t* l,Canvas& c,Rect r,int dx,int dy,bool element=false,bool effect=false,int lift=0){
+    dy-=lift;
     // The elemental symbol has a shorter or taller ascent than adjacent letters.
-    // Only this first line has artwork; the remaining description is plain text.
-    if(element){--r.y;++r.h;}
-    for(int j=0;j<r.h && j+dy<height;++j)for(int i=0;i<r.w && dx+i<width;++i){
+    // Only this first line has artwork, and in French the line of the effect ("Absorption: * Element"); the remaining
+    // description is plain text.
+    if(element || effect)for(int j=-1;j<r.h;++j)for(int i=0;i<std::min(r.w,145);++i){
+        const auto v=px(l,r.x+i,r.y+j);
+        if(j+dy>=0 && j+dy<height && dx+i<width && !lettering(v) && affinity_ink(v))c[(dy+j)*width+dx+i]=v;
+    }
+    for(int j=std::max(0,-dy);j<r.h && j+dy<height;++j)for(int i=0;i<r.w && dx+i<width;++i){
         const auto v=px(l,r.x+i,r.y+j);
         if(lettering(v))c[(dy+j)*width+dx+i]=v==0xdfd7cf?0x492923:0xe8cc90;
-        else if(element && i<145 && affinity_ink(v))c[(dy+j)*width+dx+i]=v;
     }
 }
 inline int stat_count(const viewer_shop::Item& it){
@@ -309,6 +392,14 @@ inline int detail_height(const DrawData& d,const viewer_shop::Item& it,bool comp
     h+=compact?13:15;
     for(int j=0;j<it.ability_count;++j)h+=compact?13*(1+separate_job(d,it,j)):24;
     return h;
+}
+// Two columns of stats side by side in `w` pixels: a clear gap between the first column's numbers and the second one's
+// words. Halves when they fit; the wider column (what its longest word and number need) takes room from the other.
+struct StatColumns {int first=0,second=0;}; // width of the first column, start of the second
+constexpr int stat_gap=10,stat_word_gap=4;
+constexpr StatColumns stat_columns(int w,int need_first,int need_second){
+    const int half=(w-stat_gap)/2,first=std::max(std::min(half,w-stat_gap-need_second),need_first);
+    return {first,std::max(first+stat_word_gap,std::min(first+stat_gap,w-need_second))};
 }
 // The ability page prints AP with the small value sprites from the player's
 // own page art. Match the complete ink mask before using the card text font.
@@ -349,30 +440,36 @@ inline void paper_ap(const uint32_t* u,Canvas& c,const DrawData& d,int sy,int x,
 }
 inline void details(const uint32_t* u,const uint32_t* rows,const uint32_t* l,Canvas& c,const DrawData& d,
                     const viewer_shop::Item& it,int row,int y,const Description& desc,bool info=false,bool compact=false){
-    if(row>=0)ink(rows,c,{13,37+17*row,16,16},215,y,[&](uint32_t v){return palette_pixel(*d.assets,v);});
+    if(row>=0)stock_icon(rows,c,*d.assets,37+17*row,215,y);
     if(it.name[0])text(c,d,row>=0?234:216,y,it.name,true);
     else if(row>=0)ink(rows,c,{29,37+17*row,117,16},234,y,lettering);
     band(c,216,y+17,154,1,0xc39f66);y+=19;
     const int stats=stat_count(it),columns=compact || stats>3?2:1,stat_step=compact?12:13;
-    int n=0;
+    int n=0,need[2]={0,0};
     for(int k=0;k<viewer_shop::stat_count;++k)if(it.stat[k]){
-        const int col=n%columns,yy=y+stat_step*(n/columns),x=216+col*78;
+        int& widest=need[n++%columns];
+        widest=std::max(widest,advance(d,stat_word(d,k))+stat_word_gap+advance(d,"+"+std::to_string(it.stat[k])));
+    }
+    const StatColumns split=stat_columns(154,need[0],need[1]);
+    n=0;
+    for(int k=0;k<viewer_shop::stat_count;++k)if(it.stat[k]){
+        const int col=n%columns,yy=y+stat_step*(n/columns);
         const std::string val="+"+std::to_string(it.stat[k]);
-        text(c,d,x,yy,viewer_shop::stat_label[k],true);
-        text(c,d,(columns==1?370:x+77)-advance(d,val),yy,val,true);++n;
+        text(c,d,216+col*split.second,yy,stat_word(d,k),true);
+        text(c,d,(columns==1 || col?370:216+split.first)-advance(d,val),yy,val,true);++n;
     }
     y+=stat_step*((n+columns-1)/columns);
     if(it.element && desc.count){
-        paper_line(l,c,desc.lines[0],216,y+1,true);y+=14;
+        paper_line(l,c,desc.lines[0],216,y+1,true,false,desc.lift[0]);y+=14;
     }
     if(it.effect && desc.count>1){
-        paper_line(l,c,desc.lines[1],216,y+1);y+=14;
+        paper_line(l,c,desc.lines[1],216,y+1,false,true,desc.lift[1]);y+=14;
     }
     if(!it.ability_count){
-        if(it.ok && !it.plain && !info)text(c,d,216,y,"Teaches none",true);
+        if(it.ok && !it.plain && !info)text(c,d,216,y,teaches_none(d,false),true);
         return;
     }
-    text(c,d,216,y,"ABILITIES",true);text(c,d,356,y,"AP",true);y+=compact?13:15;
+    text(c,d,216,y,d.word(viewer_words::abilities),true);text(c,d,356,y,d.word(viewer_words::ap),true);y+=compact?13:15;
     for(int j=0;j<it.ability_count;++j){
         const int sy=96+32*j;
         if(!viewer_shop::item_top(u))return;
@@ -392,36 +489,178 @@ inline int info_left(const uint32_t* l){
             px(l,x+4,82)==0x2496a6)return x;
     return -1;
 }
+constexpr int settled_info_left=113; // where that page comes to rest
 inline bool help_box(const uint32_t* l){
     return px(l,8,8)==0x963c2c && px(l,245,45)==0x963c2c;
 }
-inline void help_button(const uint32_t* lower,Canvas& c,Layout& hits){
+inline void help_button(const uint32_t* lower,Canvas& c,Layout& hits,bool english=true){
     // The Y control slides independently of the blue card: its first two
     // bright pixels at y=178 lie eight pixels inside the native medallion.
     int first=145;
     while(first<247 && !(px(lower,first,178)==0xffffef && px(lower,first+1,178)==0xffffef))++first;
     if(first>=247)return;
     const int x=first-8;
+    const int word=english?0:word_width(lower,x+13,176,13,lettering);
+    if(word>4 && x+13+word<255){ // the whole word is on the screen
+        const int w=std::max(60,word+29);
+        button_body(c,369-w,195,w);
+        ink(lower,c,{x,176,13+word,13},377-w,196,[](uint32_t v){return lettering(v) || v==0xffffef || v==0 || v==0x6d6d5d;});
+        hits.map({x,176,std::min(w-10,256-x),16},373-w,195);
+        return;
+    }
     button_body(c,309,195,60);
     ink(lower,c,{x,176,40,13},317,196,[](uint32_t v){return lettering(v) || v==0xffffef || v==0 || v==0x6d6d5d;});
     hits.map({x,176,std::min(50,256-x),16},313,195);
 }
-inline void stock_heading(const uint32_t* l,Canvas& c,int y){
-    const auto label=[](uint32_t v){return v==0xc78665;};
-    ink(l,c,{6,25,48,10},12,y,label);
-    ink(l,c,{146,25,22,10},110,y,label);
-    ink(l,c,{174,25,37,10},140,y,label);
-    ink(l,c,{216,25,17,10},185,y,label);
-}
-inline void scroll(const uint32_t* l,Canvas& c,Layout& h,int y,int count){
-    if(!count)return;
-    for(int n=0;n<count*17;++n)for(int i=0;i<14;++i){
-        const uint32_t v=px(l,236+i,37+n);
-        if(v==0xf7961c || v==0xffef6d || v==0x552424)
-            c[(y+n*16/17)*width+196+i]=v;
+// The four words over a stock list (name, price, equipped, held), as the DS picture has them. In French and Spanish they
+// have other places and lengths: found by the free columns between them, and set to end over their numbers.
+struct StockWords {
+    static constexpr int top=22,rows=13;
+    int count=0;
+    std::array<Rect,5> word{};
+    explicit StockWords(const uint32_t* l){
+        int first=-1,last=-1;
+        for(int x=4;x<=250;++x){
+            bool used=false;
+            for(int j=0;j<rows && x<243;++j)used|=px(l,x,top+j)==0xc78665;
+            if(used){if(first<0)first=x;last=x;}
+            else if(first>=0 && x-last>5){
+                if(count<static_cast<int>(word.size()))word[count++]={first,top,last+1-first,rows};
+                first=-1;
+            }
+        }
     }
-    for(int n=0;n<count;++n)h.map({236,37+n*17,14,16},196,y+n*16);
+    bool ok()const{return count==4;}
+};
+// Where the four words begin: the first at `left`, the others end over their numbers.
+inline std::array<int,4> stock_word_places(const StockWords& found,int left,int price_end,int worn_end,int held_end,int gap){
+    const auto& w=found.word;
+    const int held=held_end-w[3].w,worn=std::min(worn_end,held-gap)-w[2].w,price=std::min(price_end,worn-gap)-w[1].w;
+    return {left,price,worn,held};
 }
+// The same for the narrow list beside the jobs table. Where the words are too long to end over their numbers (Spanish),
+// they share the free columns of the band: "Nombre" and "Precio" lay on each other (Dec 23).
+inline std::array<int, 4> stock_word_places_beside_jobs(const StockWords& found) {
+    constexpr int left = 13, price_end = 59, worn_end = 88, held_end = 116, gap = 3;
+    const std::array<int, 4> places = stock_word_places(found, left, price_end, worn_end, held_end, gap);
+    const auto& words = found.word;
+    if (left + words[0].w + gap <= places[1]) {
+        return places;
+    }
+    const Rect& band = viewer_list_with_jobs::open.heading_band;
+    constexpr int gap_count = 3;
+    const int free_columns = std::max(0, band.w - words[0].w - words[1].w - words[2].w - words[3].w);
+    std::array<int, 4> shared{band.x};
+    for (size_t i = 1; i < shared.size(); ++i) {
+        const int one_more = static_cast<int>(i) <= free_columns % gap_count ? 1 : 0;
+        shared[i] = shared[i - 1] + words[i - 1].w + free_columns / gap_count + one_more;
+    }
+    return shared;
+}
+inline void stock_words(const uint32_t* l,Canvas& c,int left,int y,int price_end,int worn_end,int held_end){
+    const StockWords found(l);
+    if(!found.ok())return;
+    const auto at=stock_word_places(found,left,price_end,worn_end,held_end,5);
+    for(size_t i=0;i<4;++i)ink(l,c,found.word[i],at[i],y-3,[](uint32_t v){return v==0xc78665;});
+}
+// The game's window that asks how many, on the page of the Shop and of the Fitting Room. On the DS the row of the item
+// stays above it. We often have no room for that row, so the card has all of it: the name on a line of its own, and the
+// numbers for EQUIPPED and HELD under their small words. Columns count from the Shop's place, `shift` moves the card.
+struct PurchaseCard {
+    static constexpr int height = 52;
+    const uint32_t* lower; // the window itself, and the heading of the list above it
+    const uint32_t* list;  // the list from before the window; `lower` where no picture of it is known
+    const DrawData& draw;
+    int shift = 0;
+    bool (*is_name)(uint32_t) = lettering; // the colours of the item's name differ in the Fitting Room
+
+    void draw_at(Canvas& canvas, Layout& hits, int y) const {
+        rounded(canvas, 11 + shift, y, 197, height, 4, 0xf2d394);
+        rounded(canvas, 12 + shift, y + 1, 195, height - 2, 3, 0xa6623e);
+        band(canvas, 15 + shift, y + 3, 189, 13, 0x75412f);
+        text(canvas, draw, 17 + shift, y + 1, draw.word(viewer_words::name));
+        text(canvas, draw, 100 + shift, y + 1, draw.word(viewer_words::price));
+        text(canvas, draw, 164 + shift, y + 1, draw.word(viewer_words::total));
+        draw_sum(canvas, y + 17);
+        draw_name(canvas, y + 28);
+        draw_equipped_and_held(canvas, y + 30);
+        constexpr Rect arrows{157, 68, 17, 33}; // and the number between them
+        ink(lower, canvas, arrows, 127 + shift, y + 6, is_quantity_arrow);
+        hits.map(arrows, 127 + shift, y + 6);
+    }
+
+private:
+    void draw_sum(Canvas& canvas, int y) const {
+        ink(lower, canvas, {113, 79, 44, 13}, 80 + shift, y, [](uint32_t v) { return v == 0xf7b665 || v == 0x4d140c; });
+        // The game right-aligns the total to its own box, which ends farther right than our card.
+        const auto is_total = [](uint32_t v) { return v == 0x4d140c || v == 0x5d1c14 || v == 0xffefae; };
+        int total_right = -1;
+        for (int x = 238; x >= 175 && total_right < 0; --x) {
+            for (int ds_y = 79; ds_y < 92; ++ds_y) {
+                if (is_total(px(lower, x, ds_y))) {
+                    total_right = x;
+                    break;
+                }
+            }
+        }
+        // The "=" stays behind the number, wherever the total ends.
+        ink(lower, canvas, {quantity_equals_x, 79, 4, 13}, 127 + quantity_equals_x - 157 + shift, y, is_total);
+        constexpr int most_x = 152;
+        const int fitting_x = quantity_total_right - (total_right - quantity_total_x);
+        const int total_x = total_right < 0 ? most_x : std::min(most_x, fitting_x);
+        ink(lower, canvas, {quantity_total_x, 79, 59, 13}, total_x + shift, y, is_total);
+    }
+    // In the DS window long names run under a price of five digits ("Corsage of Corruption"). In the list it is whole.
+    void draw_name(Canvas& canvas, int y) const {
+        const int picture_x = 13 + shift;
+        const int ds_y = chosen_row();
+        if (ds_y < 0) {
+            ink(lower, canvas, {5, 77, 96, 16}, picture_x, y,
+                [&](uint32_t v) { return is_name(v) || palette_pixel(*draw.assets, v); });
+            return;
+        }
+        constexpr int name_x = 29, name_columns = 107;
+        stock_icon(list, canvas, *draw.assets, ds_y, picture_x, y);
+        ink(list, canvas, {name_x, ds_y, name_columns, 16}, picture_x + name_x - viewer_shop::list_icon_x, y, is_name);
+        if (NewItemSign::is_before(list, ds_y)) {
+            // Over the picture, for beside it there is no room; so without its last column, the shadow on the picture.
+            constexpr Rect sign = NewItemSign::place;
+            constexpr int rows_up = 13;
+            ink(list, canvas, {sign.x, ds_y + sign.y, sign.w - 1, sign.h}, picture_x, y - rows_up + sign.y,
+                NewItemSign::is_sign_pixel);
+        }
+    }
+    void draw_equipped_and_held(Canvas& canvas, int y) const {
+        const int ds_y = chosen_row();
+        if (ds_y < 0) {
+            return;
+        }
+        const auto is_label = [](uint32_t v) { return v == 0xc78665; };
+        const int equipped_x = 146 + shift, end_x = 204 + shift;
+        band(canvas, 145 + shift, y, 60, 9, 0x75412f);
+        if (draw.language() == dev_game_language::Language::english) {
+            ink(lower, canvas, {174, 25, 38, 10}, equipped_x, y, is_label);
+            ink(lower, canvas, {216, 25, 18, 10}, 186 + shift, y, is_label);
+        } else if (const StockWords words(lower); words.ok()) {
+            constexpr int rows_up = 3; // for the accents
+            ink(lower, canvas, words.word[2], equipped_x, y - rows_up, is_label);
+            ink(lower, canvas, words.word[3], end_x - words.word[3].w, y - rows_up, is_label);
+        }
+        constexpr int number_rows_down = 6;
+        ink(list, canvas, {180, ds_y, 32, 14}, 153 + shift, y + number_rows_down, number);
+        ink(list, canvas, {212, ds_y, 25, 14}, 181 + shift, y + number_rows_down, number);
+    }
+    // The first DS row of the chosen item in the list, -1: no row is marked.
+    int chosen_row() const {
+        for (int row = 0; row < viewer_shop::list_rows; ++row) {
+            const int ds_y = viewer_shop::list_icon_y + viewer_shop::list_row_h * row;
+            if (row_selected(list, ds_y)) {
+                return ds_y;
+            }
+        }
+        return -1;
+    }
+};
 inline int moving_list_top(const uint32_t* l){
     // The opaque text bar moves with the native list. The rim immediately
     // above it is translucent and varies with the room behind the panel.
@@ -442,220 +681,119 @@ inline void frame_room(Canvas& dest,const Canvas& scene,int card_offset){
     const int shift=(travel/2*progress)/(travel-2*margin);
     if(shift>0)std::copy(scene.begin()+shift*width,scene.end(),dest.begin());
 }
-struct State {
-    bool visible=false;
-    Canvas canvas;
-    Layout hits;
-    bool confirm_at(int x,int y)const {
-        return confirm_width && x>=267 && x<267+confirm_width && y>=195 && y<211;
-    }
-    void reset(){
-        visible=false;canvas.clear();hits.pieces.clear();visit={};room.clear();stock.clear();
-        background.clear();sheet.clear();stock_face.clear();opening=true;sliding=false;confirm_width=0;
-    }
-    void update(const uint32_t* upper,const uint32_t* lower,const uint32_t* wide,int stride,
-                const viewer_shop::Tracker& shop,const viewer_law::Assets& assets){
-        if(!upper || !lower || !assets.font.ok() || shop.unit_list || !shop.visit.list){
-            if(visible)reset();
-            return;
-        }
-        const bool list=viewer_shop::buy_list(lower);
-        const bool changed=shop.visit.list!=visit.list || shop.visit.mode!=visit.mode;
-        if(changed){
-            opening=true;sliding=false;sheet.clear();stock_face.clear();
-            background.assign(width*height,0x162334);
-            if(!list && !viewer_shop::item_info(lower)){
-                const bool is_wide=wide && stride>=256;
-                const uint32_t* scene=is_wide?wide:lower;
-                const int sw=is_wide?stride:256;
-                // Preserve the room's original proportions on the first and last frames.
-                const int scene_w=std::min(width,(sw*height+96)/192);
-                const int margin=(width-scene_w)/2;
-                for(int y=0;y<height;++y)for(int x=0;x<scene_w;++x)
-                    background[y*width+margin+x]=scene[(y*192/height)*sw+x*sw/scene_w];
-            }
-        }
-        const int blue=info_left(lower);
-        if(blue>0 && stock_face.empty() && !stock.empty())stock_face=sheet;
-        if(blue<0 && !stock_face.empty()){
-            sheet.swap(stock_face);
-            stock_face.clear();
-        }
-        canvas.swap(sheet);
-        draw_card(upper,lower,shop,assets,blue);
-        canvas.swap(sheet);
-        const int list_top=list?24:moving_list_top(lower);
-        if(list || blue>0){opening=false;sliding=false;}
-        if(!opening && !list && !stock.empty() && shop.stock_info_open){
-            // This is a page change inside one merchant card. Keep the stock
-            // underneath while the native side panel enters or leaves. The
-            // game also keeps this control alive while neither page is drawn.
-            canvas=sheet;
-            constexpr int settled_left=113;
-            if(blue>settled_left && !stock_face.empty()){
-                // Slide both page interiors across the same stationary frame.
-                // Moving the source origin keeps letters intact at the join.
-                constexpr int left=8,inside=width-2*left;
-                const int incoming=(256-blue)*inside/(256-settled_left);
-                const int outgoing=inside-incoming;
-                for(int y=stock_top+4;y<height-4;++y){
-                    const int row=y*width+left;
-                    std::copy_n(stock_face.data()+row+incoming,outgoing,canvas.data()+row);
-                    std::copy_n(sheet.data()+row,incoming,canvas.data()+row+outgoing);
-                }
-            }
-            if(blue<0 || blue>settled_left){hits.pieces.clear();confirm_width=0;}
-            return;
-        }
-        if(list_top>24){sliding=true;}
-        if(!opening && !sliding){canvas=sheet;return;}
-        // Both the room and the merchant list remain lit while the separate
-        // upper item screen changes. Follow the lower list's actual travel.
-        canvas=background;hits.pieces.clear();confirm_width=0;
-        if(list_top<0)return;
-        const int offset=(list_top-24)*height/192;
-        frame_room(canvas,background,offset);
-        if(opening){
-            // The first visit has no old stock to display. Use only the complete
-            // item rows that have actually arrived on the moving lower screen.
-            const int shift=list_top-24;
-            card(sheet,8,stock_body,204,80);
-            rounded(sheet,10,stock_body+2,200,76,4,0xa25e41);
-            Layout inactive;
-            for(int n=0;n<4;++n){
-                const int sy=37+shift+17*n;
-                if(sy+16>192)break;
-                if(row_present(lower,sy))stock_row(lower,sheet,inactive,assets,sy,stock_body+17+16*n,row_selected(lower,sy));
-            }
-        }
-        for(int y=0;y+offset<height;++y)for(int x=0;x<width;++x){
-            const int src=y*width+x;
-            if(sheet[src]!=room[src])canvas[src+offset*width]=sheet[src];
+constexpr int action_x=267; // Buy or Sell
+// The picture of the chosen item, from the stock list as it was before Item Info covered it.
+inline void copy_chosen_icon(const Canvas& stock, Canvas& canvas, const DrawData& draw, int to_x, int to_y) {
+    for (int row = 0; !stock.empty() && row < viewer_shop::list_rows; ++row) {
+        const int ds_y = viewer_shop::list_icon_y + viewer_shop::list_row_h * row;
+        if (row_selected(stock.data(), ds_y)) {
+            stock_icon(stock.data(), canvas, *draw.assets, ds_y, to_x, to_y);
         }
     }
-private:
-    void draw_card(const uint32_t* upper,const uint32_t* lower,
-                   const viewer_shop::Tracker& shop,const viewer_law::Assets& assets,int blue){
-        const bool list=viewer_shop::buy_list(lower);
-        const DrawData draw{&assets};
-        const char* verb=shop.visit.mode==viewer_shop::Mode::sell?"Sell":"Buy";
-        if(shop.visit.list!=visit.list || shop.visit.mode!=visit.mode){
-            visible=true;visit=shop.visit;stock.clear();
-            room=background;
-            frame_room(room,background,0);
-            canvas=room;card(canvas,3,stock_top,378,214-stock_top);
-            rounded(canvas,7,stock_top+4,370,21,4,0x813e2c);text(canvas,draw,12,stock_top+6,verb);
-        }
-        // A held page never enables touch controls from the preceding layout.
-        hits.pieces.clear();confirm_width=0;
-        if(blue>0){
-            if(!shop.detail_ready || !viewer_shop::item_top(upper))return;
-            canvas=room;card(canvas,3,stock_top,378,214-stock_top);
-            rounded(canvas,7,stock_top+4,370,21,4,0x813e2c);text(canvas,draw,12,stock_top+6,"Item Info");
-            card(canvas,9,stock_body,198,190-stock_body);text(canvas,draw,16,stock_body+4,"ABILITIES",true);
-            if(!shop.item.ability_count && shop.item.ok)text(canvas,draw,17,stock_body+23,"Teaches none",true);
-            // Keep each real Info row's selection, sprites and lettering from
-            // the lower page at the original pixel size and touch coordinates.
-            else for(int n=0;n<3;++n){
-                const Rect r{blue,63+n*35,std::min(188,256-blue),32};
-                if(n<shop.item.ability_count){
-                    band(canvas,14,stock_body+21+n*35,188,32,0x2496a6);
-                    ink(lower,canvas,r,14,stock_body+21+n*35,[](uint32_t v){return v!=0x2496a6;});
-                }
-                hits.map(r,14,stock_body+21+n*35);
-            }
-            const auto* item_screen=stock.empty()?lower:stock.data();
-            const int gy=gil_y(item_screen);
-            const auto desc=gy>=0?find_description(item_screen,gy):Description{};
-            details(upper,item_screen,item_screen,canvas,draw,shop.item,-1,stock_body,desc,true,
-                    detail_height(draw,shop.item,false)>192-stock_body);
-            shoulders(lower,canvas,hits,10,195);
-            help_button(lower,canvas,hits);
-            if(help_box(lower)){
-                rounded(canvas,60,73,264,58,5,0x653425);rounded(canvas,61,74,262,56,4,0x963c2c);
-                ink(lower,canvas,{7,8,242,45},70,80,lettering);
-                hits.pieces.clear();hits.map({6,6,244,49},69,79);
-            }
-            return;
-        }
-        const int gy=gil_y(lower);
-        const bool qty=quantity(lower);
-        if(!list || gy<0 || (quantity_sliding(lower) && !qty))return;
-        // The thin red strip travels independently from the list. Wait for its
-        // coin and the right-hand currency lettering to reach their normal positions.
-        const bool wallet_ready=px(lower,166,gy+5)==0xffcf55 && px(lower,250,gy+5)==0x551400;
-        if(!wallet_ready && !stock.empty())return;
-        const Description desc=find_description(lower,gy);
-        int foot_lines=0;
-        for(int n=0;n<desc.count;++n)if(!moves_to_detail(n,shop.item))++foot_lines;
-        constexpr int top=stock_top,body=stock_body;
-        const int available=192-13*foot_lines-body-3;
-        const bool compact=detail_height(draw,shop.item,false)>available;
-        const bool narrow=compact && detail_height(draw,shop.item,true)>available;
-        FooterLines footer;
-        for(int n=0;n<desc.count;++n)
-            if(!moves_to_detail(n,shop.item))footer.append(lower,desc.lines[n],narrow);
-        const int desc_top=192-13*footer.count;
-        const int stock_rows=std::clamp((gy-viewer_shop::list_icon_y)/viewer_shop::list_row_h,0,viewer_shop::list_rows);
-        const int capacity=std::max(0,(desc_top-body-20)/16);
-        const uint32_t* stock_pixels=qty && !stock.empty()?stock.data():lower;
-        if(!qty)stock.assign(lower,lower+256*192);
-        canvas=room;
-        card(canvas,3,top,378,214-top);rounded(canvas,7,top+4,370,21,4,0x813e2c);
-        text(canvas,draw,12,top+6,verb);
-        category(lower,canvas,hits,44,top+6);balance(lower,canvas,370,top+6);
-        card(canvas,8,body,204,desc_top-body-2);
-        rounded(canvas,10,body+2,200,desc_top-body-6,4,0xa25e41);
-        band(canvas,13,body+3,194,13,0x75412f);
-        stock_heading(lower,canvas,body+5);
-        int selected=-1;
-        for(int n=0;n<stock_rows;++n)if(row_selected(stock_pixels,37+17*n))selected=n;
-        // On the first frame after loading straight into a quantity dialog the
-        // second native row may already be covered. Show only intact pixels.
-        const int max_qty_rows=stock.empty()?1:2;
-        const int shown=std::min(stock_rows,qty?std::min(max_qty_rows,std::max(0,(desc_top-body-64)/16)):capacity);
-        const int first=std::clamp(selected-shown+1,0,std::max(0,stock_rows-shown));
-        for(int n=first;n<first+shown;++n){
-            const int sy=37+17*n;
-            if(row_present(stock_pixels,sy))
-                stock_row(stock_pixels,canvas,hits,assets,sy,body+17+16*(n-first),n==selected);
-        }
-        if(qty){
-            hits.pieces.clear();quantity_card(lower,canvas,hits,draw,body+18+16*shown);
-        }else scroll(lower,canvas,hits,body+17,shown);
-        if(shop.detail_ready && (shop.item.ok || selected>=0)){
-            const int light=viewer_shop::item_top_light(upper);
-            if(light>=248)details(upper,stock_pixels,lower,canvas,draw,shop.item,selected,body,desc,false,compact);
-            else if(light>0){
-                const Canvas paper=canvas;
-                details(upper,stock_pixels,lower,canvas,draw,shop.item,selected,body,desc,false,compact);
-                for(int y=body;y<(narrow?195:desc_top);++y)for(int x=215;x<375;++x){
-                    const int i=y*width+x;
-                    if(canvas[i]==paper[i])continue;
-                    uint32_t mixed=0;
-                    for(int shift=0;shift<24;shift+=8)
-                        mixed|=(((canvas[i]>>shift&255)*light+(paper[i]>>shift&255)*(256-light)+128)>>8)<<shift;
-                    canvas[i]=mixed;
+}
+// The rows of a stock list in the narrow panel of dev_list_with_jobs.hpp. The Shop's page has that panel all the time; the
+// Fitting Room only beside its jobs table, and says itself where its rows stand without it (`places`, closed_...).
+class StockRows {
+public:
+    // `stock_screen` has the list, also while the quantity box covers it on `lower`.
+    StockRows(const uint32_t* stock_screen, const uint32_t* lower, const DrawData& draw_data,
+              const viewer_list_with_jobs::Motion& card_motion)
+        : screen(stock_screen), heading_screen(lower), draw(draw_data), motion(card_motion),
+          is_english(draw_data.language() == dev_game_language::Language::english) {
+        place_headings();
+        open_number_x = {35, is_english ? 74 : 68, 91};
+    }
+
+    // `count` rows stand on the DS screen. Beside the table there is room for four: the chosen one is among them.
+    void set_rows(int count, int chosen) {
+        constexpr int rows_shown = viewer_list_with_jobs::list_rows;
+        row_count = count;
+        ds_scroll_bar.h = viewer_shop::list_row_h * count;
+        open_first_row = std::clamp(chosen - rows_shown + 1, 0, std::max(0, count - rows_shown));
+    }
+
+    // The box of quantity_beside_jobs covers the last two of the four rows.
+    void keep_chosen_row_above_quantity(int count, int chosen) {
+        open_first_row = std::clamp(chosen - 1, 0, std::max(0, count - 2));
+    }
+
+    bool has_row(int row) const { return row < row_count && row_present(screen, ds_row_y(row)); }
+    bool is_chosen(int row) const { return row_selected(screen, ds_row_y(row)); }
+    Rect ds_row(int row) const { return {13, ds_row_y(row), 196, 16}; }
+
+    void draw_name(Canvas& canvas, int row, int x, int y) const {
+        constexpr int room_end = 107; // before the price, which stands on the same line without the table
+        constexpr int name_end = 137;
+        stock_name(screen, canvas, ds_row_y(row), x, y, motion.late(room_end, name_end));
+    }
+    void draw_picture(Canvas& canvas, int row, int x, int y) const {
+        stock_icon(screen, canvas, *draw.assets, ds_row_y(row), x, y);
+        constexpr int below_name = 2; // beside the table the name stands above the picture and its edge would cover the sign
+        NewItemSign::draw(screen, canvas, ds_row_y(row), x, y + motion.late(0, below_name));
+    }
+    void draw_number(Canvas& canvas, int row, int column, int x, int y) const {
+        constexpr std::array<Rect, 3> ds_numbers{{{137, 0, 40, 16}, {183, 0, 27, 16}, {214, 0, 28, 16}}};
+        Rect area = ds_numbers[static_cast<size_t>(column)];
+        area.y = ds_row_y(row);
+        ink(screen, canvas, area, x, y, number);
+    }
+    void draw_heading(Canvas& canvas, int heading, int x, int y) const {
+        constexpr uint32_t ds_letter = 0xc78665;
+        constexpr uint32_t open_letter = 0xe0a883; // clearer on the darker band
+        const Rect& word = ds_headings[static_cast<size_t>(heading)];
+        for (int row = 0; row < word.h; ++row) {
+            for (int column = 0; column < word.w; ++column) {
+                if (px(heading_screen, word.x + column, word.y + row) == ds_letter) {
+                    canvas[static_cast<size_t>((y + row) * width + x + column)] =
+                        motion.late_colour(ds_letter, open_letter);
                 }
             }
         }
-        band(canvas,13,desc_top-1,narrow?195:358,1,0xc39f66);
-        int dy=desc_top;
-        for(int n=0;n<footer.count;++n){
-            paper_line(lower,canvas,footer.lines[n],15,dy);dy+=13;
+    }
+
+    const uint32_t* screen;
+    viewer_list_with_jobs::Places places;
+    int row_count = 0;
+    int first_row = 0;
+    int open_first_row = 0;
+    static constexpr viewer_list_with_jobs::Colours colours{
+        .panel = 0xa25e41,
+        .heading_band = 0x75412f,
+        .mark = 0xd47a4a,
+        .scroll_thumb = 0xffef6d,
+        .scroll_track = 0x552424,
+    };
+    Rect ds_scroll_bar{238, viewer_shop::list_icon_y, 12, 0};
+    std::array<int, 4> closed_heading_x{};
+    std::array<int, 4> open_heading_x{};
+    int closed_heading_y = 0;
+    int open_heading_y = 0;
+    std::array<int, 3> closed_number_x{};
+    std::array<int, 3> open_number_x{};
+
+protected:
+    static int ds_row_y(int row) { return viewer_shop::list_icon_y + viewer_shop::list_row_h * row; }
+
+    void place_headings() {
+        if (is_english) {
+            ds_headings = {{{17, 25, 37, 10}, {147, 25, 22, 10}, {175, 25, 37, 10}, {217, 25, 17, 10}}};
+            open_heading_x = {11, 34, 59, 99};
+            open_heading_y = 31;
+            return;
         }
-        if(!qty)shoulders(lower,canvas,hits,10,195);
-        action(canvas,draw,267,195,verb);
-        if(shop.detail_ready && (selected>=0 || qty))confirm_width=23+advance(draw,verb);
-        back(lower,canvas,hits,332,195);
+        const StockWords found(heading_screen);
+        if (!found.ok()) {
+            return;
+        }
+        std::copy_n(found.word.begin(), ds_headings.size(), ds_headings.begin());
+        open_heading_x = stock_word_places_beside_jobs(found);
+        open_heading_y = 28;
     }
-private:
-    static bool moves_to_detail(int line,const viewer_shop::Item& it){
-        return (it.element && line==0) || (it.effect && line==1);
-    }
-    viewer_shop::Visit visit{};
-    int confirm_width=0;
-    Canvas room,stock,background,sheet,stock_face;
-    bool opening=true,sliding=false;
+
+    const uint32_t* heading_screen;
+    const DrawData draw;
+    const viewer_list_with_jobs::Motion& motion;
+    const bool is_english;
+    std::array<Rect, 4> ds_headings{};
 };
 } // namespace viewer_shop_cards

@@ -40,6 +40,17 @@ def _recognized_directories(data):
                for entry in range(ENTRY_SIZE, DIRECTORY_SIZE, ENTRY_SIZE))
 
 
+# Both directories of a chip that the game has formatted but never saved to (measured with the real
+# game): checksum, zeros where the signature goes later, and four entries that list nothing.
+EMPTY_DIRECTORY = bytes.fromhex('46630000') + bytes(ENTRY_SIZE - 4) + (
+    bytes.fromhex('78563412') + bytes(ENTRY_SIZE - 4)) * 4
+
+
+def holds_no_save(data):
+    """True for the chip the game leaves when it is closed before the first save of a new game."""
+    return len(data) == EEPROM_SIZE and data[:REGULAR_BASE] == 2 * EMPTY_DIRECTORY
+
+
 def only_uncommitted_changes(before, after):
     """True only when the game has no newly committed slot state to promote.
 
@@ -51,6 +62,9 @@ def only_uncommitted_changes(before, after):
     """
     if len(before) != EEPROM_SIZE or len(after) != EEPROM_SIZE or before == after:
         return False
+    if holds_no_save(before):
+        # The first save of a new game counts once one of the directories lists it.
+        return not any(_directory_valid(after[base:base + DIRECTORY_SIZE]) for base in (0, DIRECTORY_SIZE))
     if not _recognized_directories(before):
         return False
     first = unpack_from('<I', before, 4)[0]

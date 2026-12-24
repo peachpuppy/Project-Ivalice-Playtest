@@ -1,0 +1,515 @@
+"""Exercise the staged player launcher with isolated files and a fake runner."""
+import contextlib
+import io
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+import play
+from test_ffta2_save_commit import authored, formatted, REGULAR
+
+
+class PlayerHandoff(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.saves = self.base / 'save folder'
+        self.saves.mkdir()
+        self.current = self.saves / 'current.bin'
+        self.current.write_bytes(authored())
+        self.build = self.base / 'build'
+        self.package = self.build / 'DevBoot/startup-20260101-001'
+        native = self.package / 'native-build-01'
+        native.mkdir(parents=True)
+        (native / ('ivalice_dev_boot.exe' if os.name == 'nt' else 'ivalice_dev_boot')).touch()
+        self.args = ['--build', str(self.build), '--saves', str(self.saves)]
+        self.new = bytes(authored(seq1=12))
+        self.before = self.current.read_bytes()
+        self.paths = []
+
+    def fake(self, argv, **options):
+        out = Path(argv[argv.index('--out') + 1])
+        source = Path(argv[argv.index('--save-source') + 1])
+        self.assertNotEqual(source, self.current)
+        self.assertTrue(play.marker_path(self.package, out).is_file())
+        self.assertEqual(source.read_bytes(), self.current.read_bytes())
+        out.mkdir()
+        self.paths.append(out)
+        (out / 'save-memory.bin').write_bytes(self.new)
+        return subprocess.CompletedProcess(argv, 0)
+
+    def start(self, runner):
+        with patch.object(play, 'data_home', return_value=self.base), \
+             patch.object(play.subprocess, 'run', side_effect=runner), \
+             contextlib.redirect_stdout(io.StringIO()):
+            return play.main(self.args)
+
+    def test_two_opens_same_second_stale_progress_goes_to_review(self):
+        def stale(argv, **kw):
+            result = self.fake(argv, **kw)
+            self.current.write_bytes(authored(seq1=14))
+            return result
+        with patch.object(play.time, 'strftime', return_value='20261220-123000'):
+            self.assertEqual(self.start(stale), play.REVIEW_EXIT)
+            self.assertEqual(self.current.read_bytes(), authored(seq1=14))
+            self.assertEqual([p.read_bytes() for p in (self.saves/'review').iterdir()], [self.new])
+            self.new = bytes(authored(seq1=15))
+            self.assertEqual(self.start(self.fake), 0)
+        self.assertEqual(self.current.read_bytes(), self.new)
+        self.assertEqual(len(set(self.paths)), 2)
+        self.assertFalse(list(self.package.glob('session-*')))
+        self.assertFalse(list(self.package.glob('save-in-*')))
+
+    def test_recovery_is_profile_scoped_and_check_is_read_only(self):
+        def crash(argv, **kw):
+            self.fake(argv, **kw)
+            raise InterruptedError('synthetic loss of launcher')
+        with self.assertRaises(InterruptedError):
+            self.start(crash)
+        self.assertEqual(self.current.read_bytes(), self.before)
+        other = self.base / 'another profile'
+        other.mkdir()
+        (other/'current.bin').write_bytes(self.before)
+        self.assertIsNone(play.recover(self.package, other, other/'current.bin'))
+        self.args.append('--check')
+        self.assertEqual(self.start(lambda *a, **kw: self.fail('launched in check mode')), 0)
+        self.assertEqual(self.current.read_bytes(), self.before)
+        self.assertTrue(list(self.package.glob('session-*')))
+        self.assertTrue(play.recover(self.package, self.saves, self.current))
+        self.assertEqual(self.current.read_bytes(), self.new)
+        self.assertIsNone(play.recover(self.package, self.saves, self.current))
+
+    def test_uncommitted_or_blank_writes_never_replace_save(self):
+        partial = authored()
+        partial[REGULAR + 2 * 0x3408] ^= 1
+        for candidate in [partial, bytes(65536), bytes([255])*65536, bytes(12)]:
+            self.new = candidate
+            self.assertEqual(self.start(self.fake), 0)
+            self.assertEqual(self.current.read_bytes(), self.before)
+        self.assertFalse((self.saves/'backups').exists())
+
+    def test_two_process_exclusion(self):
+        # One helper only. It must see the parent's pending commit after release.
+        script = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import play
+folder = Path(sys.argv[2])
+print('ready', flush=True)
+with play.save_transaction(folder):
+    print((folder/'current.bin').read_bytes()[0], flush=True)
+"""
+        with play.save_transaction(self.saves):
+            proc = subprocess.Popen([sys.executable, '-B', '-c', script,
+                                     str(Path(play.__file__).parent), str(self.saves)],
+                                    stdout=subprocess.PIPE, text=True)
+            self.addCleanup(proc.stdout.close)
+            self.assertEqual(proc.stdout.readline().strip(), 'ready')
+            with self.assertRaises(subprocess.TimeoutExpired):
+                proc.wait(timeout=0.25)
+            self.current.write_bytes(b'K' * 65536)
+        self.assertEqual(proc.wait(timeout=12), 0)
+        self.assertEqual(proc.stdout.readline().strip(), '75')
+
+    def test_replace_failure_keeps_old_save_and_recovers_after_retry(self):
+        replace = os.replace
+        def deny_current(src, dst):
+            if Path(dst) == self.current:
+                raise PermissionError('synthetic sharing violation')
+            return replace(src, dst)
+        with patch.object(play.os, 'replace', side_effect=deny_current):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.start(self.fake), play.BLOCKED_EXIT)
+        self.assertEqual(self.current.read_bytes(), self.before)
+        self.assertFalse(list(self.saves.glob('.saving-*')))
+        self.assertTrue(play.recover(self.package, self.saves, self.current))
+        self.assertEqual(self.current.read_bytes(), self.new)
+
+    def test_repeated_failures_do_not_push_out_older_backups(self):
+        # Found with the real game: every start with a read-only current.bin added one more
+        # identical backup, and only the newest 20 are kept.
+        backups = self.saves / 'backups'
+        backups.mkdir()
+        (backups / 'save-20250101-120000.bin').write_bytes(b'O' * 65536)
+        with patch.object(play.os, 'replace', side_effect=PermissionError('read-only')):
+            for _ in range(25):
+                with self.assertRaises(PermissionError):
+                    play.replace_current(self.saves, self.current, self.new)
+        self.assertEqual(len(list(backups.iterdir())), 2)
+        play.replace_current(self.saves, self.current, self.new)
+        self.assertEqual(self.current.read_bytes(), self.new)
+        self.assertEqual(len(list(backups.iterdir())), 2)
+
+    def test_legacy_recovery_keeps_an_older_release_compatible(self):
+        import json
+        folder = self.package / 'run-20261220-120000'
+        folder.mkdir()
+        (folder / 'save-memory.bin').write_bytes(self.new)
+        play.marker_path(self.package, folder).write_text(json.dumps({
+            'run': folder.name, 'pid': 0, 'source_sha256': play.digest(self.current)
+        }), encoding='utf-8')
+        self.assertTrue(play.recover(self.package, self.saves, self.current))
+        self.assertEqual(self.current.read_bytes(), self.new)
+
+    def dead_session(self, name, start, output):
+        """What a session leaves behind when it dies: its run folder and its marker."""
+        import json
+        folder = self.package / name
+        folder.mkdir()
+        (folder / 'save-source.bin').write_bytes(start)
+        (folder / 'save-memory.bin').write_bytes(output)
+        play.marker_path(self.package, folder).write_text(json.dumps({
+            'run': name, 'pid': 0, 'source_sha256': play.hashlib.sha256(start).hexdigest(),
+            'profile': play.profile_key(self.current)}), encoding='utf-8')
+
+    def review(self):
+        folder = self.saves / 'review'
+        return sorted(p.read_bytes() for p in folder.iterdir()) if folder.is_dir() else []
+
+    def test_dead_session_behind_a_newer_save_goes_to_review(self):
+        # Found with the real game: A saved and was ended by force while B was open; B saved
+        # and closed. The next start said nothing about A and left it in the build folder.
+        self.dead_session('run-20261221-120000-' + 'a' * 32, self.before, self.new)
+        newer = bytes(authored(seq1=20))
+        self.current.write_bytes(newer)
+        self.assertIn('review', str(play.recover(self.package, self.saves, self.current, apply=False)))
+        self.assertEqual(self.review(), [])
+        self.assertIn('review', str(play.recover(self.package, self.saves, self.current)))
+        self.assertEqual(self.current.read_bytes(), newer)
+        self.assertEqual(self.review(), [self.new])
+        self.assertFalse(list(self.package.glob('session-*')))
+        self.assertIsNone(play.recover(self.package, self.saves, self.current))
+        self.assertEqual(self.review(), [self.new])
+
+    def test_two_dead_sessions_from_one_save_are_both_kept(self):
+        older = bytes(authored(seq1=16))
+        self.dead_session('run-20261221-120000-' + 'a' * 32, self.before, older)
+        self.dead_session('run-20261221-130000-' + 'b' * 32, self.before, self.new)
+        self.assertTrue(play.recover(self.package, self.saves, self.current))
+        self.assertEqual(self.current.read_bytes(), self.new)
+        self.assertEqual(self.review(), [older])
+        self.assertFalse(list(self.package.glob('session-*')))
+
+    def test_scratch_copy_of_a_dead_session_is_removed(self):
+        name = 'run-20261221-120000-' + 'a' * 32
+        self.dead_session(name, self.before, self.new)
+        staged = self.package / ('save-in-' + name[len('run-'):] + '.bin')
+        staged.write_bytes(self.before)
+        other = self.package / 'save-in-20261221-120001.bin'  # no record of its own: not touched
+        other.write_bytes(b'x')
+        self.assertTrue(play.recover(self.package, self.saves, self.current))
+        self.assertFalse(staged.exists())
+        self.assertTrue(other.exists())
+
+    def test_messages_reach_the_log_with_any_folder_name(self):
+        # The launcher sends the messages to a file; a user name outside the Windows code page
+        # must not stop the game from starting.
+        saves = self.base / 'Jos\u00e9 \u30a4\u30f4\u30a1\u30ea\u30fc\u30b9'
+        saves.mkdir()
+        (saves / 'current.bin').write_bytes(self.before)
+        log = self.base / 'last-session.txt'
+        with log.open('wb') as out:
+            done = subprocess.run([sys.executable, '-B', str(Path(play.__file__)), '--build', str(self.build),
+                                   '--saves', str(saves), '--check'], stdout=out, stderr=subprocess.STDOUT,
+                                  env=dict(os.environ, PYTHONIOENCODING='cp1252'))
+        self.assertEqual(done.returncode, 0, log.read_bytes()[-300:])
+        self.assertIn(b'Check only', log.read_bytes())
+
+    def test_a_session_kept_in_review_has_its_own_exit_code(self):
+        def stale(argv, **kw):
+            result = self.fake(argv, **kw)
+            self.current.write_bytes(authored(seq1=14))
+            return result
+        self.assertEqual(self.start(stale), play.REVIEW_EXIT)
+        self.assertNotIn(play.REVIEW_EXIT, (0, 1, 2, play.BLOCKED_EXIT))
+        c = (Path(play.__file__).parent / 'launcher/ivalice_launcher.c').read_text(encoding='utf-8')
+        self.assertIn('code == %d) { /* play.py REVIEW_EXIT */' % play.REVIEW_EXIT, c)
+        for name in ('BLOCKED_EXIT', 'KEPT_EXIT', 'DAMAGED_EXIT'):
+            self.assertIn('code == %d) { /* play.py %s */' % (getattr(play, name), name), c)
+
+    def test_blocked_save_folder_is_explained_and_picked_up_later(self):
+        # Found with the real game: a read-only current.bin gave a Python traceback.
+        for error in (PermissionError(13, 'Permission denied'), OSError(28, 'No space left on device')):
+            with self.subTest(error=error):
+                self.current.write_bytes(self.before)
+                text = io.StringIO()
+                with patch.object(play, 'replace_current', side_effect=error), \
+                     contextlib.redirect_stderr(text):
+                    self.assertEqual(self.start(self.fake), play.BLOCKED_EXIT)
+                    self.assertEqual(self.current.read_bytes(), self.before)
+                    self.assertIn('start the game again', text.getvalue())
+                    self.assertTrue(list(self.package.glob('session-*')))
+                    # Still blocked at the next start: the game must not open and hide the problem.
+                    never = lambda *a, **k: self.fail('the game was started')
+                    self.assertEqual(self.start(never), play.BLOCKED_EXIT)
+                self.assertTrue(play.recover(self.package, self.saves, self.current))
+                self.assertEqual(self.current.read_bytes(), self.new)
+                self.assertFalse(list(self.package.glob('session-*')))
+
+    def test_blank_save_left_by_an_older_version_does_not_block_progress(self):
+        # v0.4.6 stored the untouched save chip as current.bin when it was closed at the title.
+        for blank in (b'\xff' * 65536, bytes(65536)):
+            with self.subTest(blank=blank[:1]):
+                self.current.write_bytes(blank)
+                self.assertEqual(self.start(self.fake), 0)
+                self.assertEqual(self.current.read_bytes(), self.new)
+                self.assertEqual(self.review(), [])
+                self.current.write_bytes(blank)
+                self.dead_session('run-20261221-12000%d-' % blank[0].__and__(1) + 'a' * 32, blank, self.new)
+                self.assertTrue(play.recover(self.package, self.saves, self.current))
+                self.assertEqual(self.current.read_bytes(), self.new)
+
+    def test_window_without_any_save_is_not_other_progress(self):
+        # Measured with the real game: a window closed at the title leaves a formatted chip.
+        empty = bytes(formatted())
+        played, self.new = self.new, empty
+        self.assertEqual(self.start(self.fake), 0)                 # over a real save: nothing to keep
+        self.assertEqual(self.current.read_bytes(), self.before)
+        self.dead_session('run-20261221-120000-' + 'a' * 32, self.new, empty)
+        self.current.write_bytes(bytes(authored(seq1=20)))
+        self.assertIsNone(play.recover(self.package, self.saves, self.current))
+        self.assertEqual(self.review(), [])
+        # The other way round: the first real save of a new game may replace an empty chip.
+        self.new = played
+        def other_window_closed_at_title(argv, **kw):
+            result = self.fake(argv, **kw)
+            self.current.write_bytes(empty)
+            return result
+        self.assertEqual(self.start(other_window_closed_at_title), 0)
+        self.assertEqual(self.current.read_bytes(), played)
+        self.assertEqual(self.review(), [])
+
+    def test_missing_save_at_close_is_filled_but_a_dead_session_does_not_undo_it(self):
+        def removed(argv, **kw):
+            result = self.fake(argv, **kw)
+            self.current.unlink()
+            return result
+        self.assertEqual(self.start(removed), 0)
+        self.assertEqual(self.current.read_bytes(), self.new)
+        self.dead_session('run-20261221-120000-' + 'a' * 32, self.before, bytes(authored(seq1=16)))
+        self.current.unlink()
+        self.assertIn('review', str(play.recover(self.package, self.saves, self.current)))
+        self.assertFalse(self.current.exists())
+        self.assertEqual(self.review(), [bytes(authored(seq1=16))])
+
+    def test_helper_error_keeps_the_progress_and_is_still_reported(self):
+        def failed(argv, **kw):
+            self.fake(argv, **kw)
+            return subprocess.CompletedProcess(argv, 1)
+        self.assertEqual(self.start(failed), play.KEPT_EXIT)
+        self.assertEqual(self.current.read_bytes(), self.new)
+        self.assertEqual(self.review(), [])
+        def failed_unsaved(argv, **kw):
+            self.fake(argv, **kw)
+            return subprocess.CompletedProcess(argv, play.REVIEW_EXIT)
+        self.assertEqual(self.start(failed_unsaved), 1)  # nothing new, and not mistaken for a review copy
+
+    def test_failed_helper_never_replaces_a_newer_save(self):
+        newer = bytes(authored(seq1=20))
+        def failed(argv, **kw):
+            self.fake(argv, **kw)
+            self.current.write_bytes(newer)
+            return subprocess.CompletedProcess(argv, 1)
+        self.assertEqual(self.start(failed), play.REVIEW_EXIT)
+        self.assertEqual(self.current.read_bytes(), newer)
+        self.assertEqual(self.review(), [self.new])
+
+    def test_backup_that_cannot_be_deleted_does_not_block_saving(self):
+        backups = self.saves / 'backups'
+        backups.mkdir()
+        for n in range(play.KEEP_BACKUPS):
+            (backups / ('save-20250101-1200%02d.bin' % n)).write_bytes(bytes([n + 1]) * 65536)
+        unlink = Path.unlink
+        def held(path, *a, **k):
+            if path.name == 'save-20250101-120000.bin':
+                raise PermissionError('held by another program')
+            return unlink(path, *a, **k)
+        with patch.object(play.Path, 'unlink', held):
+            self.assertEqual(self.start(self.fake), 0)
+        self.assertEqual(self.current.read_bytes(), self.new)
+        self.assertIn(self.before, [p.read_bytes() for p in backups.iterdir()])
+
+    def test_new_backup_survives_a_clock_set_back(self):
+        backups = self.saves / 'backups'
+        backups.mkdir()
+        for n in range(play.KEEP_BACKUPS):
+            (backups / ('save-20990101-1200%02d.bin' % n)).write_bytes(bytes([n + 1]) * 65536)
+        self.assertEqual(self.start(self.fake), 0)
+        kept = [p.read_bytes() for p in backups.iterdir()]
+        self.assertIn(self.before, kept)
+        self.assertEqual(len(kept), play.KEEP_BACKUPS)
+
+    def test_old_run_folder_in_use_does_not_stop_the_game(self):
+        for n in range(play.KEEP_RUNS + 2):
+            (self.package / ('run-2025010%d-120000' % (n + 1))).mkdir()
+        with patch.object(play.shutil, 'rmtree', side_effect=PermissionError('log file open')):
+            self.assertEqual(self.start(self.fake), 0)
+        self.assertEqual(self.current.read_bytes(), self.new)
+
+    def test_read_only_save_is_replaced(self):
+        os.chmod(self.current, 0o444)
+        self.assertEqual(self.start(self.fake), 0)
+        self.assertEqual(self.current.read_bytes(), self.new)
+        self.assertFalse(list(self.package.glob('save-in-*')))
+
+    def test_cut_off_copy_never_keeps_a_normal_name(self):
+        with patch.object(play.os, 'fsync', side_effect=OSError(28, 'No space left on device')):
+            with self.assertRaises(OSError):
+                play.preserve_copy(self.saves / 'review', self.new, 'review-')
+        self.assertEqual(list((self.saves / 'review').iterdir()), [])
+
+    def test_restored_backup_stays_restored(self):
+        # The session's save was already made current, but its record could not be removed.
+        self.dead_session('run-20261221-120000-' + 'a' * 32, self.before, self.new)
+        self.current.write_bytes(self.new)
+        self.assertIsNone(play.recover(self.package, self.saves, self.current))
+        self.assertFalse(list(self.package.glob('session-*')))
+        self.current.write_bytes(self.before)  # the player restores the older backup
+        self.assertIsNone(play.recover(self.package, self.saves, self.current))
+        self.assertEqual(self.current.read_bytes(), self.before)
+
+    def test_progress_that_is_already_in_backups_or_review_is_not_copied_again(self):
+        newer = bytes(authored(seq1=20))
+        self.current.write_bytes(newer)
+        for place, prefix in (('backups', 'save-'), ('review', 'review-')):
+            play.preserve_copy(self.saves / place, self.new, prefix)
+            self.dead_session('run-20261221-12000%d-' % len(place) + 'a' * 32, self.before, self.new)
+            play.recover(self.package, self.saves, self.current)
+            self.assertFalse(list(self.package.glob('session-*')))
+            self.assertLessEqual(len(self.review()), 1)
+            for p in (self.saves / 'backups').iterdir():
+                p.unlink()
+        self.assertEqual(self.review(), [self.new])
+
+    def test_reused_process_number_does_not_hide_a_dead_session(self):
+        import json
+        name = 'run-20261221-120000-' + 'a' * 32
+        self.dead_session(name, self.before, self.new)
+        marker = play.marker_path(self.package, self.package / name)
+        data = json.loads(marker.read_text())
+        data['pid'] = os.getppid()  # some other program that is running now
+        marker.write_text(json.dumps(data))
+        self.assertIsNone(play.recover(self.package, self.saves, self.current))  # older record: the number is all there is
+        marker.with_suffix('.lock').touch()  # records of this version also have a lock, and nobody holds it
+        self.assertTrue(play.recover(self.package, self.saves, self.current))
+        self.assertEqual(self.current.read_bytes(), self.new)
+        self.assertFalse(list(self.package.glob('session-*')))
+
+    def test_game_that_outlives_its_launcher_is_not_taken_over(self):
+        # Real processes: a launcher that is ended, and a "game" two levels down that stays open.
+        import time
+        name = 'run-20261221-120000-' + 'a' * 32
+        self.dead_session(name, self.before, self.new)
+        lock = play.marker_path(self.package, self.package / name).with_suffix('.lock')
+        tools = str(Path(play.__file__).parent)
+        game = "import sys,time; print('open', flush=True); sys.stdin.close(); time.sleep(60)"
+        helper = ("import sys,subprocess; sys.path.insert(0, %r); import run_dev_boot as r\n"
+                  "p = subprocess.Popen([sys.executable, '-c', %r], stdout=open(sys.argv[1], 'wb'), "
+                  "stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, **r.session_lock_options())\n"
+                  "open(sys.argv[1] + '.pid', 'w').write(str(p.pid)); p.wait()" % (tools, "import time; time.sleep(60)"))
+        launcher = ("import sys,subprocess,os; sys.path.insert(0, %r); import play; from pathlib import Path\n"
+                    "held = play.hold_session(Path(sys.argv[1]))\n"
+                    "subprocess.run([sys.executable, '-c', %r, sys.argv[2]], env=play.lock_environment(os.environ, held), "
+                    "**play.lock_options(held))" % (tools, helper))
+        note = self.base / 'game.txt'
+        proc = subprocess.Popen([sys.executable, '-c', launcher, str(lock), str(note)])
+        pidfile = Path(str(note) + '.pid')
+        game_pid = None
+        try:
+            until = time.time() + 20
+            while not (pidfile.is_file() and pidfile.read_text()) and time.time() < until:
+                time.sleep(0.05)
+            game_pid = int(pidfile.read_text())
+            self.assertIsNone(play.recover(self.package, self.saves, self.current))
+            proc.kill()
+            proc.wait()
+            helper_gone = time.time() + 0.5
+            while time.time() < helper_gone:
+                self.assertIsNone(play.recover(self.package, self.saves, self.current))
+            self.assertEqual(self.current.read_bytes(), self.before)
+        finally:
+            proc.kill()
+            proc.wait()
+            if game_pid:
+                import signal
+                os.kill(game_pid, signal.SIGTERM)
+        until = time.time() + 10
+        while self.current.read_bytes() == self.before and time.time() < until:
+            play.recover(self.package, self.saves, self.current)
+            time.sleep(0.05)
+        self.assertEqual(self.current.read_bytes(), self.new)
+        self.assertFalse(list(self.package.glob('session-*')))
+
+    def test_later_starts_mention_the_review_folder(self):
+        out = io.StringIO()
+        def run():
+            with patch.object(play, 'data_home', return_value=self.base), \
+                 patch.object(play.subprocess, 'run', side_effect=self.fake), contextlib.redirect_stdout(out):
+                return play.main(self.args)
+        run()
+        self.assertNotIn('review', out.getvalue())
+        play.preserve_copy(self.saves / 'review', self.before, 'review-')
+        run()
+        self.assertIn(str(self.saves / 'review'), out.getvalue())
+
+    def test_damaged_save_names_the_backups_folder(self):
+        self.current.write_bytes(b'short')
+        text = io.StringIO()
+        with contextlib.redirect_stderr(text):
+            self.assertEqual(self.start(self.fake), play.DAMAGED_EXIT)
+        self.assertIn(str(self.saves / 'backups'), text.getvalue())
+        self.assertEqual(self.current.read_bytes(), b'short')
+
+    def test_four_launchers_at_once_keep_one_save_and_three_review_copies(self):
+        # Real launcher processes; the "game" waits until all four are open, then saves something different.
+        script = """
+import sys, time, subprocess
+from pathlib import Path
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+import play
+from test_ffta2_save_commit import authored
+n, meet = int(sys.argv[3]), Path(sys.argv[4])
+def game(argv, **options):
+    out = Path(argv[argv.index('--out') + 1]); out.mkdir()
+    (out / 'save-memory.bin').write_bytes(authored(seq1=30 + n))
+    (meet / str(n)).touch()
+    until = time.time() + 30
+    while len(list(meet.iterdir())) < 4 and time.time() < until: time.sleep(0.02)
+    return subprocess.CompletedProcess(argv, 0)
+play.subprocess.run = game
+play.data_home = lambda: meet.parent
+sys.exit(play.main(sys.argv[5:]))
+"""
+        meet = self.base / 'meet'
+        meet.mkdir()
+        here = Path(__file__).resolve().parent
+        procs = [subprocess.Popen([sys.executable, '-B', '-c', script, str(here), str(here.parent / 'tools'), str(n),
+                                   str(meet)] + self.args, stdout=subprocess.DEVNULL) for n in range(4)]
+        codes = sorted(p.wait(timeout=60) for p in procs)
+        self.assertEqual(codes, [0] + [play.REVIEW_EXIT] * 3)
+        made = {bytes(authored(seq1=30 + n)) for n in range(4)}
+        self.assertEqual(len(self.review()), 3)
+        self.assertTrue(set(self.review()) | {self.current.read_bytes()} == made)
+        self.assertTrue([p.read_bytes() for p in (self.saves / 'backups').iterdir()] == [self.before])
+        self.assertFalse(list(self.package.glob('session-*')))
+
+    def test_dead_session_without_new_progress_is_not_offered(self):
+        partial = bytearray(self.before)
+        partial[REGULAR + 2 * 0x3408] ^= 1
+        for n, output in enumerate((self.before, bytes(partial), bytes(65536), b'short')):
+            self.dead_session('run-20261221-12000%d-' % n + 'a' * 32, self.before, output)
+        self.current.write_bytes(authored(seq1=20))
+        self.assertIsNone(play.recover(self.package, self.saves, self.current))
+        self.assertEqual(self.review(), [])
+        self.assertFalse(list(self.package.glob('session-*')))
+
+
+if __name__ == '__main__':
+    unittest.main()

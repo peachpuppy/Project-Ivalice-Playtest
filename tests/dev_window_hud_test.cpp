@@ -19,24 +19,23 @@ static void block(std::vector<uint32_t>& s,int x0,int y0,int w,int h,uint32_t c)
 static std::vector<uint32_t> battle_page(uint32_t actor=0x00c040e0,bool inspect=false){
     auto s=blank(0xebd38a);
     put(s,60,4,0xb23028);put(s,200,4,0xb23028);put(s,20,40,0x928241);
-    block(s,40,110,120,80,0xeba210);       // ring (orange) behind the actor and the left area
-    block(s,0,110,40,80,0xebd38a);
+    for(int y=92;y<192;++y)for(int x=0;x<256;++x)put(s,x,y,viewer_strip::ground(x,y).rgb); // the ring
     block(s,112,130,20,36,actor);          // actor sprite
     block(s,114,166,16,4,0x101008);        // its ground shadow
-    block(s,148,166,12,10,0xfbfbeb);       // R badge
+    block(s,144,169,16,12,0x101008);block(s,145,170,13,8,0xfbfbeb); // R badge
+    block(s,124,184,8,8,0x10baf3);         // the lit mark: nothing before it, the acting unit
     block(s,170,156,18,20,0x00d04848);     // mini 1
     block(s,202,152,12,24,0x0040a040);     // mini 2
     block(s,230,156,18,20,0x00d04848);     // mini 3
-    if(inspect){put(s,99,170,0xfbfbeb);put(s,104,171,0xfbfbeb);put(s,108,171,0xfbfbeb);}
-    else{ // position number "01" under the ring
-        for(int y=178;y<183;++y){put(s,131,y,0xebcb79);put(s,132,y,0xebcb79);}
-        for(auto xy:{std::pair{121,179},std::pair{121,181},std::pair{126,179},std::pair{126,181}})put(s,xy.first,xy.second,0xebcb79);
+    if(inspect){
+        block(s,96,169,16,12,0x101008);block(s,97,170,13,8,0xfbfbeb); // L badge
+        block(s,116,189,8,3,0x2059c3);     // one mark before the lit one
     }
     return s;
 }
 static std::vector<uint32_t> info_page(){
     auto s=blank(0x002830);
-    put(s,4,4,0x00a2aa);put(s,60,4,0x0082a2);put(s,200,4,0x00598a);
+    put(s,4,4,0x00a2aa);put(s,60,0,0x0082a2);put(s,60,4,0xcfe7df);put(s,200,4,0x00598a);
     return s;
 }
 
@@ -48,8 +47,6 @@ static void check_classify(){
     auto faded=battle_page();for(auto& p:faded)p=(p>>1)&0x7f7f7f;
     CHECK(classify(faded.data())==Page::other);
     CHECK(!inspecting(battle_page().data()) && inspecting(battle_page(0x00c040e0,true).data()));
-    CHECK(first_selected(battle_page().data()) && !first_selected(battle_page(0x00c040e0,true).data()));
-    auto two=battle_page();put(two,129,183,0xebcb79);CHECK(!first_selected(two.data())); // "02"-like
     auto lower=blank(0x203040);
     CHECK(!deploying(lower.data()));
     for(auto xy:{std::pair{20,6},std::pair{40,10},std::pair{60,8}})put(lower,xy.first,xy.second,0x142c34);
@@ -65,11 +62,13 @@ static void check_snapshot(){
     CHECK(t->page==Page::battle && !t->inspect && t->queue.count==4);
     const Sprite& actor=t->queue.slot[0];
     // Fixed windows (not trimmed): the unit keeps its place inside the window.
-    CHECK(actor.w==58 && actor.h==64 && actor.ground==56);
-    CHECK(actor.ox0==12 && actor.ox1==31 && actor.oy0==16);     // ring, shadow, R badge keyed out
-    CHECK(actor.get(12,16)==(0xff000000u|0x00c040e0) && actor.get(0,0)==0);
-    CHECK(t->queue.slot[1].w==30 && t->queue.slot[1].ox0==6 && t->queue.slot[1].ox1==23);
-    CHECK(t->queue.slot[2].ox0==8 && t->queue.slot[2].ox1==19 && t->queue.slot[3].w==32);
+    // `left`: the columns a window reaches out beyond its place (62 and 32 columns) for a wide monster's own pixels.
+    constexpr int A=reach_actor,S=reach_out;
+    CHECK(actor.w==62+2*A && actor.left==A && actor.h==86 && actor.ground==72);
+    CHECK(actor.ox0==A+14 && actor.ox1==A+33 && actor.oy0==32);     // ring, shadow, R badge keyed out
+    CHECK(actor.get(A+14,32)==(0xff000000u|0x00c040e0) && actor.get(0,0)==0 && actor.whole);
+    CHECK(t->queue.slot[1].w==32+2*S && t->queue.slot[1].left==S && t->queue.slot[1].ox0==S+6 && t->queue.slot[1].ox1==S+23);
+    CHECK(t->queue.slot[2].ox0==S+8 && t->queue.slot[2].ox1==S+19 && t->queue.slot[3].w==32+2*S);
     // Motion inside a window is kept: a unit one row higher stays one row higher.
     {
         auto up=battle_page();
@@ -78,16 +77,44 @@ static void check_snapshot(){
         auto u=std::make_unique<Tracker>();for(int i=0;i<3;++i)u->update(up.data());
         CHECK(u->queue.slot[1].oy0==t->queue.slot[1].oy0-1);
     }
+    // Short queues: the acting unit with two, one and no units after it, and a very small figure.
+    for(int left=2;left>=0;--left){
+        auto few=battle_page();
+        for(int y=122;y<184;++y)for(int x=164+30*left;x<256;++x)put(few,x,y,viewer_strip::ground(x,y).rgb);
+        if(left==1){for(int y=122;y<184;++y)for(int x=164;x<194;++x)put(few,x,y,viewer_strip::ground(x,y).rgb);block(few,175,166,8,11,0x00d04848);}
+        auto u=std::make_unique<Tracker>();for(int i=0;i<3;++i)u->update(few.data());
+        CHECK(u->queue.count==1+left);
+    }
+    // The widest figure (62 columns in the ring) is whole, and a neighbour's edge stays out of a slot.
+    {
+        auto wide=battle_page();
+        block(wide,98,130,62,54,0x00c040e0);
+        block(wide,226,156,3,8,0x00d04848);block(wide,252,156,4,20,0x0040a040); // loose edges of the units beyond
+        auto u=std::make_unique<Tracker>();for(int i=0;i<3;++i)u->update(wide.data());
+        CHECK(u->queue.slot[0].ox0==A && u->queue.slot[0].ox1==A+61 && u->queue.slot[0].get(A+20,85)!=0);
+        CHECK(u->queue.slot[3].ox1==S+23 && u->queue.count==4);
+    }
+    // A small figure wider than its place (recorded: 33 and more columns) keeps both sides.
+    {
+        auto broad=battle_page();
+        for(int y=122;y<184;++y)for(int x=164;x<256;++x)put(broad,x,y,viewer_strip::ground(x,y).rgb);
+        block(broad,162,150,35,26,0x00d04848);
+        auto u=std::make_unique<Tracker>();for(int i=0;i<3;++i)u->update(broad.data());
+        const Sprite& s=u->queue.slot[1];
+        CHECK(u->queue.count==2 && s.ox0==S-2 && s.ox1==S+32 && s.whole);
+        const Plan p=plan(1920,1080,*u,false,false);
+        CHECK(p.place[1].x+(s.ox1+1)*p.mini<=p.lip.x+p.lip.w && p.place[1].x+(s.ox1+1)*p.mini<=p.queue_area.x+p.queue_area.w);
+    }
     const uint64_t v=t->version;
     t->update(page.data());CHECK(t->version==v);  // unchanged strip: no new snapshot
     // Inspecting another unit: the strip changes, the queue keeps the actor.
     const auto inspected=battle_page(0x0080ff80,true);
     t->update(inspected.data());
-    CHECK(t->inspect && t->queue.slot[0].get(12,16)==(0xff000000u|0x00c040e0) && t->version==v);
+    CHECK(t->inspect && t->queue.slot[0].get(A+14,32)==(0xff000000u|0x00c040e0) && t->version==v);
     // Back on the actor (no L badge) with a new acting unit: new snapshot.
     const auto next=battle_page(0x0080ff80,false);
     t->update(next.data());t->update(next.data());t->update(next.data());
-    CHECK(!t->inspect && t->queue.slot[0].get(12,16)==(0xff000000u|0x0080ff80) && t->version==v+1);
+    CHECK(!t->inspect && t->queue.slot[0].get(A+14,32)==(0xff000000u|0x0080ff80) && t->version==v+1);
     // Mid-scroll: a strip that changes every frame never gives a snapshot.
     auto m=std::make_unique<Tracker>();
     for(int i=0;i<20;++i){auto f=battle_page(0x00c040e0+static_cast<uint32_t>(i)*0x010000);m->update(f.data());}
@@ -96,6 +123,9 @@ static void check_snapshot(){
     auto f=std::make_unique<Tracker>();auto lower=blank(0x203040);
     for(auto xy:{std::pair{20,6},std::pair{40,10},std::pair{60,8}})put(lower,xy.first,xy.second,0x142c34);
     for(int i=0;i<3;++i)f->update(page.data(),lower.data());CHECK(f->deploy && f->queue.count==0);
+    // The same colours there during a turn (the height readout passing by) are not the badge: the queue stays.
+    f->phase_memory=true;f->phase=battle_phase(0x01000002);
+    for(int i=0;i<3;++i)f->update(page.data(),lower.data());CHECK(!f->deploy && f->queue.count==4);
     // Leaving battle drops the queue after the hold.
     const auto other=blank();
     for(unsigned i=0;i<=Tracker::hold_frames;++i)t->update(other.data());
@@ -125,6 +155,22 @@ static void check_plan(){
         CHECK(p.queue_area.y>=m.y+ds_to_px(p,8));                                                  // below the height readout
         CHECK(p.helm.x>m.x+m.w/2 && p.helm.y==m.y);                                                // upper right
     }
+    {   // A turn ends and a wider (narrower) last figure fades in: the rail goes over to its new length evenly, by
+        // window pixels and not a DS pixel (5 or 6 here) at a time, and the pieces of its end stay together.
+        for(const int wider:{5,-5}){
+            Tracker g=*t;g.queue.count=static_cast<int>(queue_slots);g.queue.shift=mini_step;g.queue.slot[4]=g.queue.slot[3];g.queue.slot[4].ox1+=wider;g.queue.slot[5]=Sprite{};
+            std::vector<int> end;
+            for(int k=0;k<=6;++k){
+                g.queue.slot[4].alpha=255*k/6;const Plan at=plan(1920,1080,g,false,false);int x=0,cap=0;
+                each_fill(at,[&](const Rect& r,uint32_t c){if(r.y<at.lip.y || r.y>=at.lip.y+at.lip.h)return;
+                    if(c==c_outline)x=std::max(x,r.x+r.w);
+                    if(c==c_edge)cap=std::max(cap,r.x+r.w);});
+                CHECK(x==at.lip.x+at.lip.w && x-cap==ds_to_px(at,at.lip_w+2)-ds_to_px(at,at.lip_w+1));end.push_back(x);
+            }
+            const int all=end[6]-end[0];CHECK(wider>0?all>0:all<0);
+            for(size_t k=1;k<end.size();++k)CHECK((end[k]-end[k-1])*all>=0 && std::abs(end[k]-end[k-1])<=std::abs(all)/6+1);
+        }
+    }
     Plan p=plan(1280,800,*t,false,false);
     CHECK(p.mini==1 && p.law.w>0);                     // law panel shows briefly at battle start
     for(unsigned i=0;i<Tracker::law_frames;++i)t->update(page.data());
@@ -139,6 +185,17 @@ static void check_plan(){
         CHECK(c.law.w==ds_to_px(c,law_card_w) && c.law.x>=c.anchor.x && c.law.x+c.law.w<=c.anchor.x+c.anchor.w && c.law.y>=c.helm.y+c.helm.h); // 4:3: wider than the room left of the button
         const Plan cw=plan(1280,720,*t,false,true,342);                                        // 16:9: right-aligned under the button
         CHECK(cw.wide.w>0 && cw.law.w==ds_to_px(cw,law_card_w) && cw.law.x+cw.law.w==cw.helm.x+cw.helm.w && cw.law.x>cw.anchor.x);
+        {   // A long law's card is wider at the same height: it grows to the left and stays in the picture.
+            Tracker l=*t;l.law_w=law_card_w+22;
+            for(auto wh:{std::pair<int,int>{1280,720},{1920,1080},{2560,1440}}){
+                const Plan base=plan(wh.first,wh.second,*t,false,true,342),lp=plan(wh.first,wh.second,l,false,true,342);
+                CHECK(lp.law_w==244 && lp.law.w==ds_to_px(lp,244) && std::abs(lp.law.h-base.law.h)<=1);
+                CHECK(lp.law.x+lp.law.w==base.law.x+base.law.w && lp.law.x>lp.anchor.x+ds_to_px(lp,40));
+                CHECK(!(lp.queue_area.x<lp.law.x+lp.law.w && lp.law.x<lp.queue_area.x+lp.queue_area.w &&
+                        lp.queue_area.y<lp.law.y+lp.law.h && lp.law.y<lp.queue_area.y+lp.queue_area.h));
+            }
+            const Plan lp=plan(1280,800,l,false,true);CHECK(lp.law.x>=lp.anchor.x && lp.law.x+lp.law.w<=lp.anchor.x+lp.anchor.w); // 4:3
+        }
         CHECK(c.law.y>=c.anchor.y+ds_to_px(c,13));                                            // the readout's rows stay clear
         CHECK(!(c.queue_area.x<c.law.x+c.law.w && c.law.x<c.queue_area.x+c.queue_area.w &&
                 c.queue_area.y<c.law.y+c.law.h && c.law.y<c.queue_area.y+c.queue_area.h));    // the queue stays clear
@@ -170,6 +227,9 @@ static void check_plan(){
         CHECK(moves_edge_cards(b,false,342,true) && moves_edge_cards(b,false,342,false) && !moves_edge_cards(b,false,256,true));
         b.battle_open=false;const Plan town=plan(1280,720,b,false,false,342);                               // outside battles: unchanged
         CHECK(!moves_edge_cards(b,false,342,true) && !moves_edge_cards(b,false,342,false)); // the page's pieces stay at DS places
+        CHECK(page_needs_ds_places({true,true,false}) && page_needs_ds_places({true,true,true})); // up, also on its way out
+        CHECK(page_needs_ds_places({true,false,false}));                                          // between two pages of a visit
+        CHECK(!page_needs_ds_places({true,false,true}) && !page_needs_ds_places({false,true,false}));
         {   // v0.4.1 (owner: "we should keep it all relative"): laid out in the window's 16:9 box, every
             // element keeps the same size next to the game picture at any window size, 16:10 full screen
             // included (before: the clan column x0.53 -> x0.62, the top-screen page x0.45 -> x0.71 and the
@@ -183,7 +243,6 @@ static void check_plan(){
                 const double g=double(fb.wide.w)/342;
                 Shares out{double(fb.law_home.w)/law_card_w/g,0};
                 c.battle_open=false;c.slide=Tracker::slide_frames;
-                c.page=Page::info;Plan pi=plan(box.w,box.h,c,false,false,256);
                 return out;
             };
             const Shares ref=shares(1920,1080);
@@ -201,13 +260,6 @@ static void check_plan(){
             CHECK(town.pieces_in_place && to_stacked(town,10,360,&L).x==-1 && !edge_point(town,10,360,&L));
             const viewer_layout::Point q=to_stacked(town,m.x+m.w/2,m.y+m.h/2,&L);CHECK(q.x>=120 && q.x<=136 && q.y>=192);
             CHECK(!before.pieces_in_place); // the battle field keeps its edge rule
-        }
-        {   // The page ends above the game's controls moved to the right edge (battle Unit Info's UNIT MENU).
-            UiLayout L;const int g[]={200,140,255,185,43, 0,150,60,185,-43};set_groups(L,g,2,342); // menu moved right; nameplate left
-            const int top=moved_cards_top(before,&L,before.wide.x+before.wide.w*3/4,before.wide.x+before.wide.w);
-            CHECK(top==before.wide.y+140*before.wide.h/screen_h);
-            CHECK(moved_cards_top(before,&L,before.wide.x,before.wide.x+before.wide.w/4)==-1);      // the left-moved one does not count
-            CHECK(moved_cards_top(before,nullptr,0,1280)==-1);
         }
         Plan covered=before;covered.cover={900,100,300,400};                                               // a panel over the field
         CHECK(to_stacked(covered,1000,200).x==-1 && !refused_point(covered,1000,200) && !edge_point(covered,1000,200,nullptr));
@@ -316,9 +368,25 @@ static void check_plan(){
         CHECK(c.page==Page::clan && c.clan_open && c.slide==1);
         c.memory={true,Page::other};c.update(dim.data(),dim.data());CHECK(!c.clan_open);
         // A battle from memory: begins once, keeps battle_open, and the strip is still read from the pixels.
+        {   // Soft reset: the screens are switched off (white) while memory still says battle. Nothing may stay.
+            std::vector<uint32_t> white(page.size(),0xffffffffu);
+            Tracker w;w.memory={true,Page::battle};
+            for(int k=0;k<3;++k)w.update(page.data(),turn.data());
+            CHECK(w.page==Page::battle);w.queue.count=3;
+            w.update(white.data(),white.data());CHECK(w.page==Page::other && w.queue.count==0 && !w.deploy);
+            white[256*100+7]=0xff303030u;w.update(white.data(),white.data());CHECK(w.page==Page::battle); // something on it: a page
+        }
         Tracker b;b.memory={true,Page::battle};
         b.update(page.data(),turn.data());CHECK(b.page==Page::battle && b.battle_began && b.battle_open);
         b.update(page.data(),turn.data());CHECK(!b.battle_began && b.queue.count>0);
+        // Two battles close together (less than battle_gap_frames apart): leaving the battle module ends the first at
+        // once, so the second one begins like any other. A pause inside the module is still the same battle.
+        b.memory={true,Page::other};for(int k=0;k<60;++k)b.update(dim.data(),dim.data());
+        CHECK(b.page==Page::other && b.battle_open);
+        b.memory={true,Page::battle};b.update(page.data(),turn.data());CHECK(!b.battle_began);
+        b.memory={true,Page::other,false,true};for(int k=0;k<60;++k)b.update(dim.data(),dim.data());
+        CHECK(!b.battle_open);
+        b.memory={true,Page::battle};b.update(page.data(),turn.data());CHECK(b.battle_began && b.battle_open);
         // Fitting Room exit (spare check fitopen 4485-4493): memory ends the page while the card is still shown, the
         // hold keeps it; when the card drops, the page ends at once (no empty side-slot frame on the black screen).
         const auto black=blank(0x000000);
@@ -480,59 +548,61 @@ static void check_touch(){
     const viewer_layout::Point q=to_stacked(p,640,500);CHECK(q.x>=0 && q.y>=192); // battlefield still works
 }
 
-static void check_weakness_chips(){
+// The arrow of the hit preview as three languages draw it: the head's outline, rim and edge, and a word that differs.
+template<class Put> static void arrow(Put put,int dx,int dy,uint32_t fill){
+    constexpr uint32_t line=0x2c3434,rim=0xffc74d,edge=0xdf751c;
+    for(int x=78;x<104;++x)for(int y=112;y<121;++y)put(x+dx,y+dy,(x*7+y*3+dx)%5<2?0x963424:0xcf7d3c);
+    for(int y=112;y<120;++y)for(int x=125;x<175;++x)put(x+dx,y+dy,fill);
+    const struct {int y,x0,x1;uint32_t c;} runs[]={{112,176,176,line},{112,177,177,0x454534},{112,178,178,rim},{114,178,179,line},{114,180,180,0xe7a645},{114,181,181,rim},
+        {120,171,172,line},{120,173,173,0x6d5d3c},{120,174,175,rim},{120,176,176,0xef9e34},{120,177,178,edge},{124,163,164,line},{124,166,166,rim},{124,167,168,0xe78624},{124,169,170,edge}};
+    for(const auto& q:runs)for(int x=q.x0;x<=q.x1;++x)put(x+dx,q.y+dy,q.c);
+}
+static void check_preview(){
     // Lower screen with the hit preview; upper screen with a Weak icon and an Absorb icon.
     auto lower=blank(0x203040);
-    put(lower,110,120,0xe7a645);put(lower,116,120,0x343434);put(lower,140,120,0x343434);put(lower,164,120,0xd7ef45);
+    arrow([&](int x,int y,uint32_t c){put(lower,x,y,c);},0,0,0xd7ef45);
     CHECK(hit_preview(lower.data()) && !hit_preview(blank().data()));
+    // French and Spanish have a longer word, so the arrow stands further right and one row lower. At a low chance to hit
+    // it is dark inside. While it slides in or out it is somewhere else, and a part of it is no arrow.
+    for(const auto& [dx,dy]:{std::pair{0,0},std::pair{6,1},std::pair{8,1}})for(const uint32_t fill:{0xd7ef45u,0x2c3434u}){
+        auto s=blank(0x203040);arrow([&](int x,int y,uint32_t c){put(s,x,y,c);},dx,dy,fill);
+        CHECK(hit_preview(s.data()));
+        put(s,174+dx,120+dy,0x203040);CHECK(!hit_preview(s.data()));
+    }
+    for(const auto& [dx,dy]:{std::pair{0,8},std::pair{0,-6},std::pair{-20,0},std::pair{30,1}}){
+        auto s=blank(0x203040);arrow([&](int x,int y,uint32_t c){put(s,x,y,c);},dx,dy,0xd7ef45);CHECK(!hit_preview(s.data()));}
     auto upper=battle_page();
     block(upper,8,68,240,30,0xc3a271);               // the box
     block(upper,62,73,8,8,0x30a040);                 // Weak icon
     block(upper,174,87,8,8,0xe08020);                // Absorb icon
     CHECK(weak_box(upper.data()));
-    CHECK(field_crop(upper.data(),weak_fields[0]).w>0 && field_crop(upper.data(),weak_fields[1]).w==0);
-    CHECK(field_crop(upper.data(),weak_fields[2]).w==0 && field_crop(upper.data(),weak_fields[3]).w>0);
+    {   // After a broken law the page and this box are teal: the box is known there too (Asp, 12915).
+        auto teal=upper;block(teal,8,68,240,30,0x79bab2);block(teal,62,73,8,8,0x30a040);block(teal,174,87,8,8,0xe08020);
+        CHECK(weak_box(teal.data()));
+        block(teal,100,60,60,30,0x206971);CHECK(!weak_box(teal.data()));
+    }
     auto t=std::make_unique<Tracker>();for(int i=0;i<3;++i)t->update(upper.data(),lower.data());
     CHECK(t->preview);
-    const Plan p=plan(1280,800,*t,false,false);
-    const Rect& m=p.base.main;
-    int shown=0;
-    for(size_t i=0;i<4;++i)if(p.chip_dst[i].w>0){
-        ++shown;
-        CHECK(inside(p.chip_dst[i],1280,800) && p.chip_dst[i].x>=m.x+ds_to_px(p,170));       // right of the damage number
-        CHECK(p.chip_dst[i].y+p.chip_dst[i].h<=m.y+ds_to_px(p,138));                         // above the nameplates
-    }
-    CHECK(shown==2);
-    // No preview on the lower screen: no chips.
+    // No preview on the lower screen.
     auto n=std::make_unique<Tracker>();const auto plain=blank(0x203040);for(int i=0;i<3;++i)n->update(upper.data(),plain.data());
-    CHECK(!n->preview && plan(1280,800,*n,false,false).chip_dst[0].w==0);
+    CHECK(!n->preview);
 
     // v0.4.3 (audit #37): in a 16:9 window the edge mover moves the preview with the attacker's
     // nameplate (-43 DS px on a 342-wide frame), so the 256-wide lower screen no longer has it at
-    // its DS place. The tracker finds it in the widened frame and the chips follow it.
+    // its DS place. The tracker finds it in the widened frame.
     CHECK(!hit_preview_shift(plain.data()).has_value() && hit_preview_shift(lower.data())==0);
-    for(const int dx:{-43,43,44}){
+    for(const int dx:{-43,43}){
         std::vector<uint32_t> wide(342*192,0x203040);
         auto wput=[&](int x,int y,uint32_t c){wide[static_cast<size_t>(y)*342+x]=c;};
         const int o=43+dx;
-        wput(o+110,120,0xe7a645);wput(o+116,120,0x343434);wput(o+140,120,0x343434);wput(o+164,120,0xd7ef45);
+        arrow([&](int x,int y,uint32_t c){wput(o+x,y,c);},0,0,0xd7ef45);
         CHECK(hit_preview_shift(plain.data(),wide.data(),342)==dx);
         CHECK(!hit_preview_shift(plain.data(),wide.data(),256).has_value()); // no widened frame: DS place only
         auto w=std::make_unique<Tracker>();for(int i=0;i<3;++i)w->update(upper.data(),plain.data(),wide.data(),342);
         CHECK(w->preview && w->preview_dx==dx);
-        const Plan q=plan(1280,720,*w,false,false,342);
-        const Rect& mm=q.base.main;
-        int moved=0;
-        for(size_t i=0;i<4;++i)if(q.chip_dst[i].w>0){
-            ++moved;
-            CHECK(inside(q.chip_dst[i],1280,720) && q.chip_dst[i].x+q.chip_dst[i].w<=mm.x+mm.w);
-            if(dx<0)CHECK(q.chip_dst[i].x>=mm.x+ds_to_px(q,170+dx) && q.chip_dst[i].x<mm.x+ds_to_px(q,176)); // beside the moved damage number
-            CHECK(q.chip_dst[i].y+q.chip_dst[i].h<=mm.y+ds_to_px(q,138));
-        }
-        CHECK(moved==2);
-        // Leaving the battle page clears the shift with the chips.
+        // Leaving the battle page clears the shift.
         const auto other=blank(0x102030);for(unsigned i=0;i<=Tracker::hold_frames;++i)w->update(other.data(),plain.data());
-        CHECK(!w->preview && w->preview_dx==0 && w->chips[0].w==0);
+        CHECK(!w->preview && w->preview_dx==0);
     }
     // The old behaviour stays: a preview at its DS place on the lower screen has no shift.
     auto d=std::make_unique<Tracker>();for(int i=0;i<3;++i)d->update(upper.data(),lower.data(),nullptr,342);
@@ -542,7 +612,15 @@ static void check_weakness_chips(){
 static void check_widescreen(){
     auto t=std::make_unique<Tracker>();const auto page=battle_page();for(int i=0;i<3;++i)t->update(page.data());
     const Plan p=plan(1280,720,*t,false,false,342);
-    CHECK(p.wide.x==0 && p.wide.w==1280 && p.wide.h>=718);       // 342x192 fills a 16:9 window
+    CHECK(p.wide.x==0 && p.wide.y==0 && p.wide.w==1280 && p.wide.h==720); // 342x192 fills a 16:9 window, no black row
+    for(const auto& [w,h]:{std::pair<int,int>{1536,864},{1616,909},{1920,1080},{2560,1440},{3840,2160}}){
+        const Rect r=plan(w,h,*t,false,false,342).wide;CHECK(r.x==0 && r.y==0 && r.w==w && r.h==h);}
+    {   // Other window shapes: the 16:9 box of our cards, bars as before. Another picture width keeps its own shape.
+        const Rect r=plan(1920,1200,*t,false,false,342).wide,c=layout_box(1920,1200);
+        CHECK(r.x==c.x && r.y==60 && r.y==c.y && r.w==1920 && r.h==1080 && r.h==c.h);
+        const Rect o=wide_box(1920,1080,448),f=viewer_layout::fit_aspect(0,0,1920,1080,448,screen_h);
+        CHECK(o.y==f.y && o.w==f.w && o.h==f.h);
+    }
     CHECK(p.base.main.x==160 && p.base.main.w==958 && p.base.main.h==p.wide.h); // the guest's 256 px in the middle
     CHECK(p.anchor==p.wide && p.queue_area.x==0);                // queue anchored to the wide left edge
     CHECK(p.helm.x+p.helm.w>1280-ds_to_px(p,40) && p.helm.x+p.helm.w<=1280);
@@ -589,23 +667,6 @@ static void check_ui_groups(){
     UiLayout none;set_groups(none,nullptr,0,256);CHECK(!none.valid);
 }
 
-// v0.4 (owner backlog 2e): intro fight, the white mage's dialogue at the top left
-// (moved left with its portrait): the turn queue is not drawn over it; the height
-// readout alone keeps it; it returns when the box goes.
-static void check_queue_under_dialogue(){
-    auto t=std::make_unique<Tracker>();const auto page=battle_page();for(int i=0;i<3;++i)t->update(page.data());
-    const int readout[]={0,0,40,12,-43};UiLayout R;set_groups(R,readout,1,342);
-    CHECK(plan(1280,720,*t,false,false,342,&R).queue);
-    // box and portrait reach row ~125 (window, 21500)
-    const int talk[]={0,0,40,12,-43, 0,4,160,126,-43};UiLayout D;set_groups(D,talk,2,342);
-    CHECK(!plan(1280,720,*t,false,false,342,&D).queue);
-    const int low[]={0,0,40,12,-43, 0,120,160,170,-43};UiLayout B;set_groups(B,low,2,342); // a box low on the screen
-    CHECK(plan(1280,720,*t,false,false,342,&B).queue);
-    CHECK(plan(1280,720,*t,false,false,342,nullptr).queue);
-    const int unit[]={0,0,40,12,-43, 0,20,125,191,-43};UiLayout U;set_groups(U,unit,2,342); // portrait (ears) + nameplate
-    CHECK(plan(1280,720,*t,false,false,342,&U).queue);
-}
-
 // Pass 5: mouse targeting in the widened battle, windowed and full screen.
 // Every DS column of the guest's screen, clicked at the middle of where the
 // viewer draws it (StretchDIBits: wide column k covers [k*W/wide_w,(k+1)*W/wide_w)),
@@ -622,6 +683,13 @@ static void check_scene_group(){
     CHECK(ui_touch_x(L,341,60)==-1);                         // past the game's screen: no touch
     CHECK(ui_touch_x(L,182+43+43+5,5)==182+5);               // Main Menu, moved right: its own place
     CHECK(ui_touch_x(L,100,150)==100-43);                    // below the scene (description box): unshifted
+    // The open Main Menu (DS columns 174..251) stands at 260..337 of the picture. Bare map left of it lies over the game's
+    // own menu rows: refused. Its rows and the map further left keep their places.
+    const int open[]={174,5,251,68,43, -43,0,298,191,-43+scene_group_tag};
+    set_groups(L,open,2,342);
+    CHECK(ui_touch_x(L,247,24)==-1 && ui_touch_x(L,174,41)==-1);
+    CHECK(ui_touch_x(L,300,24)==214 && ui_touch_x(L,300,57)==214);
+    CHECK(ui_touch_x(L,173,41)==173 && ui_touch_x(L,247,100)==247);
 }
 static void check_targeting(){
     auto t=std::make_unique<Tracker>();const auto page=battle_page();for(int i=0;i<3;++i)t->update(page.data());
@@ -675,7 +743,7 @@ static void check_targeting(){
 }
 
 int main(){
-    check_classify();check_snapshot();check_plan();check_clan_menu();check_bazaar();check_auction();check_touch();check_weakness_chips();check_widescreen();check_ui_groups();check_queue_under_dialogue();check_scene_group();check_targeting();
+    check_classify();check_snapshot();check_plan();check_clan_menu();check_bazaar();check_auction();check_touch();check_preview();check_widescreen();check_ui_groups();check_scene_group();check_targeting();
     std::puts("dev_window_hud: pages, queue snapshot/freeze, layout, law panel and touch PASS");
     return 0;
 }

@@ -1,9 +1,20 @@
 #pragma once
 #include "dev_fitting_cards.hpp"
+#include "dev_game_language.hpp"
 #include "dev_jobs_backdrop.hpp"
+#include "dev_jobs_list_place.hpp"
+#include "dev_message_text.hpp"
+#include "dev_message_layer.hpp"
+#include "dev_message_windows.hpp"
+#include "dev_question_rows.hpp"
 #include <cstdio>
 
 namespace viewer_jobs_cards {
+// Lower-screen columns here are the game's own DS columns in the corrected 16:9 picture (runtime/
+// dev_wide_clip.hpp, tools/prepare_dev_soft3d_source.py). The 3D-drawn list, bars and pills right of the
+// screen centre arrive one column further right than in the old picture these cards were first
+// measured on (mastery bars 175 -> 176, Help pill medallion 166 -> 167); left of the centre nothing
+// moved. A copy that spans the centre (job names) now shows the DS columns the old picture had squeezed out.
 using viewer_shop_cards::Canvas;
 using viewer_clan::DrawData;
 using viewer_clan::Layout;
@@ -15,10 +26,22 @@ constexpr int width=viewer_clan::width,height=viewer_clan::height;
 // v0.4.3 B + rework: Help and Back left of the JOBS list, above the game's portrait, clear of the units (owner, Dec 12: avoid
 // covering units where it is easy).
 constexpr Rect back_button{69,96,49,16},help_button{42,77,76,16};
+// The game's word for Back is wider in French and Spanish: the button grows to the left.
+constexpr int back_wider=3;
+constexpr Rect back_place(dev_game_language::Language l){
+    return l==dev_game_language::Language::english?back_button:Rect{back_button.x-back_wider,back_button.y,back_button.w+back_wider,back_button.h};
+}
 // The JOBS list below the band, right of the game's portrait (it may cover units: Back leads to the Unit Menu and from
 // there to the roster card, which shows them all). The Help box opens over it, from help_top.
 constexpr Rect jobs_list{122,50,143,103};
 constexpr int help_top=50;
+// The open Help box covers the list from the word JOBS to the foot of its third row and ends left of the scroll bar:
+// nothing beside it is cut. Its middle, and the frame above and below the words of the game's box.
+constexpr int help_middle = 129;
+constexpr int help_frame_above = 3;
+constexpr int help_frame_below = 4;
+// Spanish: the band above has a third row of stats here (accept::stat_places), so the list and Help begin lower.
+constexpr int lower_by(dev_game_language::Language l){return l==dev_game_language::Language::spanish?11:0;}
 
 inline void box(Canvas& c,int x,int y,int w,int h,uint32_t rim,uint32_t light,uint32_t fill){
     viewer_clan::rounded(c,x+1,y+2,w,h,3,0x0c1826);
@@ -109,104 +132,36 @@ inline void emblem(Canvas& c,const DrawData& d,int race,int x,int y){
     background(c,d.assets->page_bg,disc_src,x,y,{0,0,width,height},[](int sx,int sy,int k){return disc_ink(sx,sy,k);});
     viewer_fitting_cards::page_sprite(c,d.assets->page_art,viewer_shop::race_silhouette(race),x,y+head_dy);
 }
-inline void diamond(Canvas& c,const DrawData& d,int panel_x,int panel_y){
-    if(on(d))viewer_fitting_cards::page_sprite(c,d.assets->page_art,viewer_shop::sprite_ornament_equipment,panel_x+diamond_dx,panel_y+ornament_dy);
-}
-inline void dot(Canvas& c,const DrawData& d,int panel_x,int panel_y){
-    if(on(d))viewer_fitting_cards::page_sprite(c,d.assets->page_art,viewer_shop::sprite_ornament_abilities,panel_x+dot_dx,panel_y+ornament_dy);
-}
-} // namespace decor
-// Jobs card emblem place (owner: decorations in the Jobs card and the accept card alike): in the HP/MP box, left of
-// HP/MP, as the DS page draws HP/MP beside its emblem.
-constexpr int jobs_emblem_x=48,jobs_emblem_y=160;
-inline void details(Canvas& c,const DrawData& d,const Tracker& t,const uint32_t* upper,
-                    const viewer_shop::IconMemory& icons,bool job_preview=true,bool decorations=false){
-    const auto& unit=t.unit;
-    box(c,151,5,228,204,0x073455,0x55bfdb,0x004979);
-    viewer_clan::rounded(c,155,9,220,24,2,0x003051);
-    // The faint figure right of the value column, under the header strip and above the ABILITIES box (DS: from 8
-    // rows above the Move lettering; here from the first row below the strip, so it is whole).
-    if(decorations)decor::figure(c,d,222,33,{151,33,103,104});
-    std::string numbered=(unit.unit_number<10?"0":"")+std::to_string(unit.unit_number)+" "+t.name;
-    std::string level="Lv. "+std::to_string(unit.level),exp="EXP. "+std::to_string(unit.exp);
-    // The second line is available for unusually long names or jobs.
-    int job_x=std::max(216,163+viewer_shop_cards::advance(d,numbered));
-    bool wrap=job_x+viewer_shop_cards::advance(d,t.job_name)>270;
-    if(viewer_shop_cards::advance(d,numbered)<=111)text(c,d,159,wrap?6:9,numbered);
-    else viewer_shop_cards::ink(upper,c,{0,0,118,13},159,8,[](uint32_t p){
-        return p==0x28b2e3 || p==0xcbe3db || p==0x182038;
-    });
-    page_name(c,d,upper,{18,16,103,12},wrap?159:job_x,wrap?18:9,272,t.job_name);
-    text(c,d,275,9,level,0xf3c773);right(c,d,370,9,exp,0xf3c773);
-    meter(c,324,25,44,unit.exp,100,0xf3aa32);
-    for(int i=0;i<8;++i){
-        auto stat=viewer_fitting_room::page_stats[i];int y=35+12*i;
-        text(c,d,159,y,viewer_shop::stat_label[stat]);
-        int native=t.digits.read(upper,i),value=native>=0?native:t.value(stat);
-        if(value>=0)right(c,d,227,y,std::to_string(value),0x61fbfb);
-        int change=job_preview?t.job_change.of(stat):0;
-        if(change)text(c,d,231,y,(change>0?"+":"")+std::to_string(change),change>0?0x28d3e3:0xeb8271,0x081828);
-    }
-    const auto& a=*d.assets;
-    // With the decorations the panel takes the DS page's border and spacing beside the ornament (decor::...).
-    const bool ornaments=decorations && decor::on(d);
-    if(ornaments)box(c,254,35,121,99,decor::border_dark,decor::equipment_light,0x3071db);
-    else box(c,254,35,121,99,0x0c3469,0x557de7,0x3071db);
-    if(ornaments)decor::diamond(c,d,254,35);
-    auto sprite=[&](const viewer_shop::PageSprite& s,int x,int y){viewer_fitting_cards::page_sprite(c,a.page_art,s,x,y);};
-    const int heading_x=ornaments?254+decor::equipment_heading:257,icon_x=ornaments?254+decor::row_icon:256,name_x=ornaments?254+decor::row_name:274;
-    sprite(viewer_shop::sprite_equipment_1,heading_x,37);sprite(viewer_shop::sprite_equipment_2,heading_x+32,37);
-    for(int i=0;i<viewer_fitting_room::equipment_slots;++i){
-        const auto& it=t.equipment[i];int sy=15+i*16,y=48+i*16;
-        if(!it.ok){sprite(viewer_shop::sprite_empty_slot,icon_x,y);continue;}
-        int pal=icons.known(it.id)?icons.get(it.id):viewer_shop::nearest_palette(upper,a.icons,it.id,138,sy);
-        if(pal>=0 && a.icons.ok())viewer_shop::Canvas{c.data(),width,height}.item_icon(icon_x,y,a.icons,it.id,pal);
-        else viewer_shop_cards::ink(upper,c,{138,sy+(i==0?3:0),16,i==0?13:16},icon_x,y+(i==0?3:0),
-                                   [](uint32_t v){return v!=0x3071db && v!=0x1859ba;});
-        page_name(c,d,upper,{154,sy,100,14},name_x,y-1,374,it.name);
-    }
-    if(!job_preview)return; // The parent has its own ability, effect and footer layout.
-    const viewer_shop::PageSprite* tags[]={&viewer_shop::sprite_tag_a,&viewer_shop::sprite_tag_a,
-                                           &viewer_shop::sprite_tag_r,&viewer_shop::sprite_tag_p};
-    std::array<int,4> compact_width{};
-    for(int i=0;i<4;++i)if(t.ability_line[i][0]){
-        for(int x=0;x<100;++x)for(int j=0;j<12;++j){
-            auto p=px(upper,154+x,105+16*i+j);
-            if(p==0xcbe3db || p==0x182038)compact_width[i]=std::max(compact_width[i],x+1);
+// The lower half of an ornament's picture ends in a piece of the panel's border, its stem. `rim` is the column that
+// border stands in: a panel that begins further left than its ornament (accept::grown) has the stem there, and the
+// picture's own piece would be a second line inside the panel.
+inline void ornament(Canvas& c,const DrawData& d,const viewer_shop::PageSprite& s,int x,int y,int rim){
+    if(!on(d) || c.size()<static_cast<size_t>(width)*height)return;
+    const auto& art=d.assets->page_art;
+    for(int j=0;j<s.h;++j){
+        int first=0;while(first<s.w && !art.at(s.tile,s.w,first,j))++first;
+        if(j>=s.h/2 && x+first>rim)continue;
+        for(int i=first;i<s.w;++i){
+            const int index=art.at(s.tile,s.w,i,j);
+            if(index && x+i>=0 && x+i<width && y+j>=0 && y+j<height)c[static_cast<size_t>(y+j)*width+static_cast<size_t>(x+i)]=art.rgb[s.pal*16+index];
         }
     }
-    bool stacked=compact_width[0]+compact_width[2]>181 || compact_width[1]+compact_width[3]>181;
-    if(ornaments)box(c,155,137,220,(t.effect_lines || stacked)?70:56,decor::border_dark,decor::abilities_light,0x08b2b2);
-    else box(c,155,137,220,(t.effect_lines || stacked)?70:56,0x00656d,0x53cecb,0x08b2b2);
-    if(ornaments)decor::dot(c,d,155,137);
-    const int abilities_x=ornaments?155+decor::abilities_heading:159,tag_x=ornaments?155+decor::row_icon:159;
-    sprite(viewer_shop::sprite_abilities_1,abilities_x,139);sprite(viewer_shop::sprite_abilities_2,abilities_x+32,139);
-    for(int i=0;i<4;++i){
-        int line=i%2;
-        int split=std::clamp(271,tag_x+17+compact_width[line],std::max(tag_x+17+compact_width[line],357-compact_width[line+2]));
-        // When two native names together exceed a single row, use the original
-        // page's four rows; each gets the full native text width and its own tag.
-        int x=stacked?189:i<2?tag_x:split,y=stacked?148+14*i:152+17*line;
-        sprite(*tags[i],x,y);
-        page_name(c,d,upper,{154,105+16*i,100,12},x+17,y-1,stacked?320:i>=2?374:split,t.ability_line[i].data());
-    }
-    // Equipped effects occupy the last lines below P on the native page.
-    // Keep their full native wording and inline symbols. MVP moves beside the roster when needed.
-    if(t.effect_lines)
-        viewer_shop_cards::ink(upper,c,{137,169,117,22},stacked?8:162,stacked?109:184,[](uint32_t v){return v!=0x08b2b2;});
-    viewer_shop_cards::ink(upper,c,{98,176,26,8},t.effect_lines?8:159,t.effect_lines?114:197,
-                           [&](uint32_t v){return v!=px(upper,94,175);});
 }
-inline void vitals(Canvas& c,const DrawData& d,const viewer_fitting_room::Unit& u,int end=146){
-    box(c,46,153,end-46,51,0x112738,0x32698a,0x144d7d);
-    text(c,d,77,156,"HP",0x96cdf3);
-    right(c,d,end-3,156,viewer_fitting_cards::health(u.hp,u.max_hp),0xffffef);
-    meter(c,81,171,end-87,u.hp,u.max_hp,0x3ccad9);
-    text(c,d,77,177,"MP",0xf39c8d);
-    right(c,d,end-3,177,viewer_fitting_cards::health(u.mp,u.max_mp),0xffffef);
-    meter(c,81,192,end-87,u.mp,u.max_mp,0xef8445);
+inline void diamond(Canvas& c,const DrawData& d,int panel_x,int panel_y,int rim){
+    ornament(c,d,viewer_shop::sprite_ornament_equipment,panel_x+diamond_dx,panel_y+ornament_dy,rim);
 }
-
+inline void dot(Canvas& c,const DrawData& d,int panel_x,int panel_y,int rim){
+    ornament(c,d,viewer_shop::sprite_ornament_abilities,panel_x+dot_dx,panel_y+ornament_dy,rim);
+}
+} // namespace decor
+// The eight stats' words in the page's order, in the game's language.
+using StatWords=std::array<const char*,8>;
+using viewer_shop_cards::stat_word;
+inline StatWords stat_words(const DrawData& d){
+    StatWords words{};
+    for(size_t i=0;i<words.size();++i)words[i]=stat_word(d,viewer_fitting_room::page_stats[i]);
+    return words;
+}
 inline bool list_ink(uint32_t v){
     return v==0xcfe7df || v==0x1c243c || v==0x65716d || v==0x0c101c || v==0xcfe700 || v==0x1c2400;
 }
@@ -214,13 +169,23 @@ inline bool cursor_ink(uint32_t v){
     return v==0xdf4500 || v==0xff8600 || v==0xffcf55 || v==0xffffa6 ||
            v==0x002445 || v==0x00456d || v==0x00345d;
 }
+// Where the game's Jobs list stands on the DS screen. Recorded Dec 22: in Spanish the whole list is 4 columns further
+// right, and in French and Spanish the mastery bars begin 2 columns further left.
+struct ListColumns {int cursor=71,name=82,bar=176;};
+inline ListColumns list_columns(dev_game_language::Language language){
+    using Language=dev_game_language::Language;
+    if(language==Language::french)return {71,82,174};
+    if(language==Language::spanish)return {75,86,174};
+    return {};
+}
 inline void list(Canvas& c,const DrawData& d,Layout& hits,const uint32_t* lower,
-                 const viewer_jobs::UnitMenuState& page,bool input){
-    const int ox=jobs_list.x-4,oy=jobs_list.y-8; // the layout below was drawn for a list at 4,8
-    box(c,jobs_list.x,jobs_list.y,jobs_list.w,jobs_list.h,0x123449,0x68c3ce,0x2486a6);
+                 const viewer_jobs::UnitMenuState& page,bool input,const ListColumns& at={}){
+    const int top=jobs_list.y+lower_by(d.language());
+    const int ox=jobs_list.x-4,oy=top-8; // the layout below was drawn for a list at 4,8
+    box(c,jobs_list.x,top,jobs_list.w,jobs_list.h,0x123449,0x68c3ce,0x2486a6);
     viewer_clan::rounded(c,8+ox,12+oy,10,10,5,0x0c3445);
     viewer_clan::rounded(c,9+ox,13+oy,8,8,4,0x5edbd3);viewer_clan::rounded(c,10+ox,14+oy,6,6,3,0x2cefb6);
-    text(c,d,22+ox,9+oy,"JOBS",0x9affdf,0x123449);
+    text(c,d,22+ox,9+oy,d.word(viewer_words::jobs),0x9affdf,0x123449);
     int rows=std::clamp(page.length-page.first,0,5);
     for(int i=0;i<rows;++i){
         int y=28+15*i+oy,sy=54+16*i;
@@ -228,16 +193,17 @@ inline void list(Canvas& c,const DrawData& d,Layout& hits,const uint32_t* lower,
             viewer_clan::rounded(c,9+ox,y+1,127,14,4,0x0cc7b6);
             viewer_clan::rounded(c,10+ox,y+2,125,12,3,0x2cefb6);
         }
-        viewer_shop_cards::ink(lower,c,{71,sy+4,10,9},12+ox,y+3,cursor_ink);
-        int end=82;
-        for(int x=82;x<174;++x)for(int j=0;j<15;++j)
+        // The dot is 8 x 8 and begins one row above the dark square.
+        viewer_shop_cards::ink(lower,c,{at.cursor,sy+3,10,10},12+ox,y+2,cursor_ink);
+        int end=at.name;
+        for(int x=at.name;x<at.bar-1;++x)for(int j=0;j<15;++j)
             if(list_ink(px(lower,x,sy+j)))end=std::max(end,x+1);
-        viewer_shop_cards::ink(lower,c,{82,sy,end-82,15},24+ox,y,list_ink);
+        viewer_shop_cards::ink(lower,c,{at.name,sy,end-at.name,15},24+ox,y,list_ink);
         int filled=0;
-        for(int x=175;x<237;++x){
+        for(int x=at.bar;x<at.bar+62;++x){
             auto p=px(lower,x,sy+6);filled+=p==0x2cb696 || p==0xfff7b6;
         }
-        int bar_x=std::max(91,27+end-82)+ox;meter(c,bar_x,y+5,132+ox-bar_x,filled,62,0x2cb696);
+        int bar_x=std::max(91,27+end-at.name)+ox;meter(c,bar_x,y+5,132+ox-bar_x,filled,62,0x2cb696);
         if(input)hits.map({83,sy,127,15},9+ox,y);
     }
     viewer_clan::band(c,139+ox,32+oy,3,63,0x003451);
@@ -250,121 +216,172 @@ inline void list(Canvas& c,const DrawData& d,Layout& hits,const uint32_t* lower,
     }
     if(input){hits.map({246,51,10,10},135+ox,24+oy);hits.map({246,122,10,10},135+ox,94+oy);}
 }
-// The owner is established from the unit and Jobs step. This checks only that the
-// visible rows have landed before sampling their names, mastery bars and cursor.
-inline bool list_landed(const uint32_t* lower){
-    // The right rim is already present one frame before landing, when the job
-    // labels and cursor are still ten pixels to the right. Check both edges;
-    // this part of the left rim remains exposed under the native Help window.
-    return px(lower,66,128)==0x0c1424 && px(lower,67,128)==0x55c7d7 &&
-           px(lower,245,135)==0x2486a6 && px(lower,245,136)==0x14559e;
-}
-inline bool list_sliding(const uint32_t* lower){
-    for(int x=65;x<256;x+=2)
-        if(px(lower,x,38)==0x0c1424 && px(lower,x,39)==0x55c7d7 && px(lower,x,40)==0x2486a6)return true;
-    return false;
+// One question needs a third row here in French and Spanish. This has to be known before its words are on the screen: the
+// box opens without them, and must not grow once they appear.
+constexpr int question_group = 52;
+constexpr int cannot_change_back = 9; // "The unit will not be able to change back to this job ..."
+constexpr int rows_of_cannot_change_back(dev_game_language::Language language) {
+    return language == dev_game_language::Language::english ? 2 : 3;
 }
 
-enum class Overlay {none,help,confirm};
-// closing_last: the Change Jobs question's last two closing frames (its +0x1A8 scale counts 4096 down by 768 a frame
-// while it closes, phase 4; jobsaccept 21301-21306: 3328 ... 256, gone at 21307). A screen-piece move the window asks
-// for after showing frame N reaches picture N+2 (polygon dump, main PC build 62: asked at 21306, moved from 21308),
-// so asking from 21305 (scale 1024) moves the pieces in 21307, the first picture without the box.
-struct Dialog {Overlay kind=Overlay::none;bool ready=false;bool closing_last=false;};
+// other: a message of the game that these pages do not know. The layer over all pages shows it (dev_message_layer.hpp).
+// On the DS it lies over the rows that a page reads, so the page keeps its last picture until it is gone.
+enum class Overlay {none,help,confirm,other};
+// rows: how many rows the words of a question need (draw_question); 0: not known, the usual two are expected.
+// whole_height: how high the inside of the game's own box is once it is whole.
+// window: its address in memory, for a help or a question.
+struct Dialog {Overlay kind=Overlay::none;bool ready=false;int rows=0;int whole_height=0;uint32_t window=0;};
+
+// Is any part of this message window on the screen? What its mode and size say: dev_message_windows.hpp.
+inline bool is_message_on_screen(const viewer_shop::Ram& memory, uint32_t window) {
+    const uint32_t mode = memory.u32(window + viewer_message_windows::mode_offset) &
+                          viewer_message_windows::low_bits_of_mode;
+    const bool is_in_use = mode == viewer_message_windows::window_in_use ||
+                           mode == viewer_message_windows::help_is_closing;
+    return is_in_use && viewer_prompt::scale(memory, window) > 0;
+}
+
 inline Dialog dialog(const viewer_shop::Ram& r){
     const auto manager=r.u32(0x021299ec),active=r.u32(0x021299f0);
     if(manager%4 || !r.ok(manager,4))return {};
     Dialog found;
+    bool has_other=false;
+    const bool knows_messages=!viewer_message_layer::do_pages_know_nothing();
     uint32_t previous=0,node=r.u32(manager);
     for(int count=0;node;++count){
         if(count>=128 || node%4 || !r.ok(node,8) || r.u32(node)!=previous)return {};
         if(r.ok(node,0x324) && r.u32(node+0x274)==node){
             auto mode=r.u32(node+0x270),phase=r.u32(node+0x288);
             int choices=r.u8(node+0x318),a=r.u16(node+0x320),b=r.u16(node+0x322);
-            if(!choices && a==0xffff && b==0xffff && (mode==0x1066 || mode==0x1067) && node!=active)
+            if(!knows_messages)has_other|=is_message_on_screen(r,node);
+            else if(!choices && a==0xffff && b==0xffff && (mode==0x1066 || mode==0x1067) && node!=active){
                 found={Overlay::help,mode==0x1066 && phase==2};
-            if(choices==2 && a==16 && b==17 && (mode==0x66 || mode==0x70 || mode==0x76)){
-                found={Overlay::confirm,mode==0x76 && phase==7 && node==active && r.u16(node+0x31c)<2};
-                found.closing_last=mode==0x76 && phase==4 && node==active && static_cast<int16_t>(r.u16(node+0x1a8))<=2*768;
+                found.window=node;
             }
+            else if(viewer_jobs::is_question_with_two_answers(r,node) && (mode==0x66 || mode==0x70 || mode==0x76)){
+                found={Overlay::confirm,mode==0x76 && phase==7 && node==active && r.u16(node+0x31c)<2};
+                found.window=node;
+                found.whole_height=r.u16(node+0x16)-4; // the window; its inside is 4 smaller (dev_prompt_motion.hpp)
+                if(viewer_message::shows(r,node,question_group,cannot_change_back))
+                    found.rows=rows_of_cannot_change_back(dev_game_language::read(r.p));
+            }else has_other|=is_message_on_screen(r,node);
         }
         previous=node;node=r.u32(node+4);
     }
-    return found;
+    return found.kind==Overlay::none && has_other?Dialog{Overlay::other}:found;
 }
 inline bool dialog_ink(uint32_t p){
     return p==0xcfe7df || p==0x1c243c || p==0xff4d0c || p==0xffcf6d || p==0xfff7b6 || p==0xff8600 || p==0xdf4500 ||
            p==0xffcf55 || p==0xffffa6 || p==0x002445 || p==0x00456d || p==0x00345d;
 }
-// The native confirmation draws two lines of warning above its two answers.
-// Reflow the visible words at their original size, including the game's text reveal.
-inline void confirm_warning(Canvas& c,const uint32_t* lower,Rect src,int dx,int dy,int w,int answers){
-    constexpr int line_h=16,word_gap=3;
-    const auto letter=[](uint32_t p){return p==0xcfe7df || p==0x1c243c;};
-    const int first=std::max(0,answers-2*line_h);
-    int used=0,out_row=0,margin=-1;
-    for(int y=first;y<answers;y+=line_h){
-        const int h=std::min(line_h,answers-y);
-        const auto occupied=[&](int x){
-            for(int j=0;j<h;++j)if(letter(px(lower,src.x+x,src.y+y+j)))return true;
-            return false;
-        };
-        int previous_end=-1;
-        for(int x=0;x<src.w;){
-            while(x<src.w && !occupied(x))++x;
-            if(x==src.w)break;
-            int begin=x,end=++x;
-            while(x<src.w && x-end<word_gap){
-                if(occupied(x))end=x+1;
-                ++x;
-            }
-            if(margin<0)margin=begin;
-            const int word=end-begin;
-            int gap=used?(previous_end<0?word_gap:begin-previous_end):0;
-            if(out_row==0 && used && used+gap+word>w*4/5){out_row=1;used=gap=0;}
-            viewer_shop_cards::ink(lower,c,{src.x+begin,src.y+y,word,h},dx+margin+used+gap,dy+first+out_row*line_h,letter);
-            used+=gap+word;previous_end=end;
+// The question sits at the lower right (owner choice B, Dec 8): every stat and its change and HP / MP stay in sight. It
+// covers the abilities and Back. Its last row, the second answer, ends here whatever its height.
+constexpr int question_foot = 209;
+constexpr int question_width = 219;
+constexpr int question_frame = 2; // above and below the words
+constexpr int question_margin = 4; // the least space beside the words
+constexpr int question_answers_height = 2 * viewer_question::row_height + 2;
+constexpr int usual_question_rows = 2;
+constexpr int usual_question_height = question_answers_height + usual_question_rows * viewer_question::row_height + 2;
+constexpr int question_top = question_foot - usual_question_height - question_frame;
+
+// The rows of EQUIPMENT beside the question, as unit_page::slot_at places them.
+constexpr int first_slot_top = 51;
+constexpr int slots_end = first_slot_top + viewer_fitting_room::equipment_slots * viewer_question::row_height;
+
+// The top of the whole box for a question with this many rows of words. A higher box than the usual one covers a slot
+// of EQUIPMENT completely or not at all.
+inline int question_box_top(int rows) {
+    const int extra_rows = std::max(0, rows - usual_question_rows);
+    const int top = question_top - extra_rows * viewer_question::row_height;
+    if (top >= slots_end || top < first_slot_top) {
+        return top;
+    }
+    return top - (top - first_slot_top) % viewer_question::row_height;
+}
+
+// The words of a question that is wider than our box. `room` is the place above the answers; what it is higher than the
+// words is shared out above and below them.
+inline void question_words(Canvas& c, const uint32_t* lower, const std::vector<viewer_question::Word>& words,
+                           const viewer_question::Arrangement& text, Rect room) {
+    const int text_y = room.y + (room.h - text.rows * viewer_question::row_height) / 2;
+    for (size_t i = 0; i < words.size(); ++i) {
+        const int word_y = text_y + text.places[i].row * viewer_question::row_height;
+        viewer_shop_cards::ink(lower, c, words[i].place, room.x + text.places[i].x, word_y, viewer_question::is_letter);
+    }
+}
+
+// The question with its two answers. `source` is the inside of the game's own box on the lower screen. While the box
+// opens and closes it is smaller, and ours is smaller by as much.
+inline void draw_question(Canvas& c, Layout& hits, const uint32_t* lower, Rect source, const Dialog& question) {
+    const int box_width = std::min(source.w, question_width);
+    const int x = 375 - box_width;
+    const int answers = std::max(0, source.h - question_answers_height);
+    const int answers_y = question_foot - source.h + answers;
+
+    std::vector<viewer_question::Word> words;
+    viewer_question::Arrangement text;
+    const int first_line = answers % viewer_question::row_height;
+    if (source.w > question_width) {
+        words = viewer_question::find_words(lower, {source.x, source.y + first_line, source.w, answers - first_line});
+        text = viewer_question::arrange(words, box_width * 4 / 5, box_width - 2 * question_margin, usual_question_rows);
+    }
+    int height = source.h + 2 * question_frame;
+    const int rows = std::max(question.rows, text.rows);
+    if (rows > usual_question_rows) {
+        const int whole_height = question_foot + question_frame - question_box_top(rows);
+        const int whole_source = std::max(source.h, question.whole_height);
+        height = whole_height * source.h / whole_source;
+    }
+    const int box_top = question_foot + question_frame - height;
+    box(c, x - 2, box_top, box_width + 4, height, 0x123449, 0x75dfd7, 0x247d86);
+
+    if (source.w > question_width) {
+        const int margin = words.empty() ? 0 : words.front().place.x - source.x;
+        const int text_top = box_top + question_frame + first_line;
+        question_words(c, lower, words, text, {x + margin, text_top, box_width - margin, answers_y - text_top});
+        viewer_shop_cards::ink(lower, c, {source.x, source.y + answers, box_width, source.h - answers}, x, answers_y,
+                               dialog_ink);
+    } else {
+        viewer_shop_cards::ink(lower, c, source, x, question_foot - source.h, dialog_ink);
+    }
+    if (question.ready && source.h >= 60) {
+        for (int i = 0; i < 2; ++i) {
+            const int row = i * viewer_question::row_height;
+            hits.map({source.x + 4, source.y + answers + row, box_width - 8, viewer_question::row_height}, x + 4,
+                     answers_y + row);
         }
     }
 }
-inline void draw_dialog(Canvas& c,Layout& hits,const uint32_t* lower,Rect src,Dialog message){
-    // Preserve the game's actual formatted description, selection, text reveal and
-    // open/close motion. The same translation maps a pointer back into the real dialog.
-    // Help sits over the job list. The "Proceed?" question sits bottom-right (owner choice B, Dec 8):
-    // every stat and its +1/+5 change and HP/MP stay visible; it covers the ability list and Back.
-    const bool confirm=message.kind==Overlay::confirm;
-    // The settled question shares the inset of the details panel; the vitals card ends at x 146.
-    constexpr int confirm_width=219;
-    const int w=confirm?std::min(src.w,confirm_width):src.w;
-    int dx=confirm?std::max(3,375-w):std::max(3,7+(250-src.w)/2);
-    int dy=confirm?std::max(3,209-src.h):std::max(help_top+2,help_top+6+(54-src.h)/2);
-    box(c,dx-2,dy-2,w+4,src.h+4,0x123449,0x75dfd7,0x247d86);
-    constexpr int row_h=16;
-    const int answers=std::max(0,src.h-2*row_h-2);
-    if(src.w>w){
-        confirm_warning(c,lower,src,dx,dy,w,answers);
-        viewer_shop_cards::ink(lower,c,{src.x,src.y+answers,w,src.h-answers},dx,dy+answers,dialog_ink);
-    }else viewer_shop_cards::ink(lower,c,src,dx,dy,dialog_ink);
-    if(message.kind==Overlay::confirm && message.ready && src.h>=60){
-        for(int i=0;i<2;++i)hits.map({src.x+4,src.y+answers+row_h*i,w-8,row_h},dx+4,dy+answers+row_h*i);
+
+// The game's Help box or its question over Change Jobs. The game's own formatted words, its selection and the movement
+// of its box are kept; the same translation maps a pointer back into the real dialog. Help sits over the job list.
+inline void draw_dialog(Canvas& c, Layout& hits, const uint32_t* lower, Rect source, const Dialog& message,
+                        int lower_help = 0) {
+    if (message.kind == Overlay::confirm) {
+        draw_question(c, hits, lower, source, message);
+        return;
     }
+    const int x = std::max(3, help_middle - source.w / 2);
+    const int y = std::max(help_top + 2, help_top + 6 + (54 - source.h) / 2) + lower_help;
+    box(c, x - 2, y - help_frame_above, source.w + 4, source.h + help_frame_above + help_frame_below, 0x123449, 0x75dfd7,
+        0x247d86);
+    viewer_shop_cards::ink(lower, c, source, x, y, dialog_ink);
 }
 inline void help_pill(Canvas& c,const DrawData& d,const uint32_t* lower,bool open){
     viewer_shop_cards::button_body(c,help_button.x,help_button.y,help_button.w);
-    const char* label=open?"Close Help":"Help";
+    const char* label=d.word(open?viewer_words::close_help:viewer_words::help);
     const int group=16+viewer_shop_cards::advance(d,label);
     int x=help_button.x+(help_button.w-group)/2;
-    viewer_shop_cards::ink(lower,c,{166,177,12,13},x,help_button.y+1,[](uint32_t v){
+    viewer_shop_cards::ink(lower,c,{167,177,12,13},x,help_button.y+1,[](uint32_t v){
         return v==0 || v==0x6d6d5d || v==0xaeae96 || v==0xffffef;
     });
     viewer_clan::label(c,d,x+16,help_button.y,label,0xe7a634,0xcf8e3c,0x382818);
 }
 inline void back_pill(Canvas& c,const DrawData& d,Rect b=back_button){
     viewer_shop_cards::button_body(c,b.x,b.y,b.w);
-    viewer_clan::rounded(c,b.x+5,b.y+2,12,12,5,0x241914);
-    viewer_clan::rounded(c,b.x+6,b.y+3,10,10,4,0xffffef);
-    viewer_clan::label(c,d,b.x+7,b.y,"B",0xffffef,0x998d68,0x201810);
-    viewer_clan::label(c,d,b.x+20,b.y,"Back",0xe7a634,0xcf8e3c,0x382818);
+    viewer_clan::draw_badge(c,d,b.x+5,b.y+2,"B");
+    viewer_clan::label(c,d,b.x+20,b.y,d.word(viewer_words::back),0xe7a634,0xcf8e3c,0x382818);
 }
 #include "dev_jobs_accept_card.hpp"
 // v0.4.3 (owner, Dec 12: "Yes, B + rework"): the Unit Info roster while no card is up (a card not ready yet, a fade, a
@@ -385,29 +402,25 @@ struct PlainRoster {
 };
 struct State {
     Canvas canvas,list_pixels;
+    viewer_parts::Seen<viewer_jobs_list::Place> list_place; // the game's list, as this picture shows it
     Layout hits;
-    viewer_jobs::RosterBackdrop backdrop;
     uint32_t record=0;
     int list_job=-1; // The equipped job owns the gold label in a cached list.
     viewer_jobs_portrait::Portrait face{};
     const viewer_jobs_portrait::Portrait* face_source=nullptr;
     int prior_choice=-1;
     bool visible=false,can_help=false,can_back=false,changing_job=false;
+    dev_game_language::Language language=dev_game_language::Language::english; // of the card drawn last
     // The accept moment (dev_jobs_accept_card.hpp): whether the card stood down for this change, and the
     // logged phase (0 off, 1 page, 2 none).
     bool accept_declined=false;
     int accept_phase=0;
-    // The game's left-edge pieces (portrait, HP card) at the 16:9 edge (dev_window_left_edge_hud): from two frames before
-    // the question (answered Yes) finishes closing, so the first accept picture already has them there, until the JOBS
-    // list returns. The Jobs card shown meanwhile draws its own portrait at that edge and never the game's 16:9 picture.
-    bool closing_yes=false;
     // B (cancel) while the Change Jobs question is up or closing: no class change, wherever the cursor is (spare
     // build 67 jobsnoyes: B pressed on Yes at 21300 started the accept card for 21307-21313). The game's held buttons
     // (0x02125fe4; developer save states of jobsaccept and jobsnoyes: A = 1, B = 2 from 21301 to 21304 while the box
     // closes; the box itself closes the same way for both answers).
     bool cancelled=false;
     static constexpr uint32_t held_buttons=0x02125fe4;
-    bool edge_left() const{return changing_job || closing_yes;}
     std::array<int,8> accept_change{}; // the change column shown on the previous frame
     // Hand-off dissolve (owner, Dec 12: "i think we shouldn't have much snapping ... or at least smoother
     // movement"): when the Jobs card hands over to the accept card, or back, the panels of the one fade into the other
@@ -415,7 +428,7 @@ struct State {
     // faded where both pictures show it: it lies on the same pixels in both cards, and the game starts sliding the roster
     // during the entry fade (jobsaccept 21311-21317), so a fading still copy would trail it (build 64: a ghost of the
     // units and the portrait on 21311-21314; build 66, units only marked: a faint crystal and portrait where they had
-    // been). shown: the card drawn last (0 none, 1 Jobs card, 2 accept card).
+    // been). shown: the card drawn last (0 none, 1 Jobs card, 2 accept card, 3 Jobs card without its list).
     // mark: per pixel of the current picture, 0xff000000|pixel where it shows the roster layer (set while drawing).
     static constexpr int fade_frames=8;
     int shown=0,fade_left=0;
@@ -431,11 +444,6 @@ struct State {
         shown=card;
         mark.assign(static_cast<size_t>(width)*height,0u);
     }
-    // Marks the pixels the last drawing step changed (against `before`) as the game's picture.
-    void mark_changes(const Canvas& before){
-        for(size_t i=0;i<canvas.size() && i<before.size() && i<mark.size();++i)
-            if(canvas[i]!=before[i])mark[i]=0xff000000u|(canvas[i]&0xffffffu);
-    }
     void dissolve(){
         // A mark stays only where nothing was drawn over it afterwards.
         for(size_t i=0;i<mark.size() && i<canvas.size();++i)
@@ -450,6 +458,16 @@ struct State {
                       (((p&255u)*a+(q&255u)*b)>>8);
         }
         --fade_left;
+    }
+    // Another unit: the game takes its list away in one picture and slides the new one in. The page around it changes at
+    // once, as the game's does; the old list and its two buttons fade.
+    void fade_list_out(const Canvas& before,int list_top){
+        fade_from=canvas;fade_mark=mark;fade_left=fade_frames;
+        for(const Rect& r:{Rect{jobs_list.x-1,list_top,147,106},help_button,back_place(language)})
+            for(int y=r.y;y<r.y+r.h;++y)for(int x=r.x;x<r.x+r.w;++x){
+                const size_t i=static_cast<size_t>(y)*width+static_cast<size_t>(x);
+                fade_from[i]=before[i];fade_mark[i]=0;
+            }
     }
     void log_accept(int phase){
         if(phase==accept_phase)return;
@@ -473,43 +491,49 @@ struct State {
         visible=true;
         log_accept(1);
     }
+    viewer_message_layer::ShownByPage messages; // the question and the help this page draws itself
     void update_list_job(int job){
         if(job!=list_job){list_pixels.clear();list_job=job;}
     }
-    void reset(){shown=0;fade_left=0;log_accept(0);accept_declined=false;accept_change={};closing_yes=false;cancelled=false;visible=can_help=can_back=changing_job=false;prior_choice=-1;record=0;hits.pieces.clear();list_pixels.clear();face={};face_source=nullptr;backdrop.reset();}
+    void reset(){leave_page();list_place.reset();}
+    // Everything but the place of the game's list, which is read on every picture.
+    void leave_page(){shown=0;fade_left=0;log_accept(0);accept_declined=false;accept_change={};cancelled=false;visible=can_help=can_back=changing_job=false;prior_choice=-1;record=0;hits.pieces.clear();list_pixels.clear();face={};face_source=nullptr;}
     uint32_t key_at(int x,int y)const{
         if(!visible)return 0;
         if(can_help && help_button.contains(x,y))return DEV_BUTTON_Y;
-        if(can_back && back_button.contains(x,y))return DEV_BUTTON_B;
+        if(can_back && back_place(language).contains(x,y))return DEV_BUTTON_B;
         return 0;
     }
     void update(const uint32_t* upper,const uint32_t* lower,const uint32_t* wide,int stride,const Tracker& t,
                 const viewer_law::Assets& assets,const viewer_shop::IconMemory& icons,const uint8_t* ram){
         const bool was_visible=visible;
-        hits.pieces.clear();visible=can_help=can_back=false;closing_yes=false;
+        hits.pieces.clear();visible=can_help=can_back=false;messages.clear();
+        list_place.step(viewer_jobs_list::read_place({ram}));
         if(!ram || !lower || !upper || !t.active || !t.unit_menu || !t.unit.ok || !t.unit.roster ||
-           !assets.font.ok() || !assets.page_art.ok()){reset();return;}
-        if(record!=t.unit.record){reset();record=t.unit.record;}
+           !assets.font.ok() || !assets.page_art.ok()){leave_page();return;}
+        Canvas last_unit; // another unit by L or R: the picture with the old one's list
+        if(record!=t.unit.record){
+            if(was_visible && shown==1 && t.step==viewer_fitting_room::Step::change_job)last_unit.swap(canvas);
+            leave_page();record=t.unit.record;
+        }
         if(!wide || stride<256){wide=lower;stride=256;}
         const auto& page=t.menu_state;
         if(t.step!=viewer_fitting_room::Step::change_job){
-            if(was_visible && t.step==viewer_fitting_room::Step::choose_unit && !t.set_abilities && list_sliding(lower)){
+            if(was_visible && t.step==viewer_fitting_room::Step::choose_unit && !t.set_abilities && list_place.now.is_on_screen){
                 visible=true;return; // The retiring Jobs widget is still travelling off the parent; no old targets.
             }
             list_pixels.clear();changing_job=false;prior_choice=-1;face={};face_source=nullptr;log_accept(0);shown=0;fade_left=0;
-            // Unit Menu's own task tab, before Change Jobs starts drawing over the roster.
-            // The footer is a live controller resource, also checked in read_unit_menu.
-            const viewer_shop::Ram r{ram};
-            if(t.step==viewer_fitting_room::Step::choose_unit && !t.set_abilities && r.u32(0x021310a8)>=6){
-                const auto footer=r.u32(0x02130fc8+5*4);
-                if(footer%4==0 && r.ok(footer,0x80) && r.u32(footer)==0x020deb14 && r.u32(footer+0x7c)==0x23)
-                    backdrop.capture(wide,stride);
-            }
             return;
         }
         const auto modal=dialog(viewer_shop::Ram{ram});
+        messages.add(modal.window);
+        if(modal.kind==Overlay::other){
+            if(was_visible){visible=true;return;}
+            shown=0;fade_left=0;return; // no picture to keep: the game's own two screens until it is gone
+        }
         const bool focused=page.page==UnitMenuPage::jobs;
-        const bool landed=list_landed(lower);
+        const auto columns=list_columns(dev_game_language::read(ram));
+        const bool landed=list_place.now.is_standing;
         update_list_job(t.unit.job);
         if(page.page==UnitMenuPage::job_confirmation)prior_choice=page.choice;
         if(modal.kind==Overlay::confirm){
@@ -518,8 +542,7 @@ struct State {
             if(modal.ready && !held)cancelled=false;   // the question is up again, nothing answered yet
             if((held&2u) && !(held&1u))cancelled=true; // B: the question closes without a change
         }
-        closing_yes=prior_choice==0 && !cancelled && modal.kind==Overlay::confirm && modal.closing_last;
-        if((focused && landed) || (changing_job && list_sliding(lower))){changing_job=false;prior_choice=-1;cancelled=false;}
+        if((focused && landed) || (changing_job && list_place.now.is_on_screen)){changing_job=false;prior_choice=-1;cancelled=false;}
         if(prior_choice==0 && !cancelled && modal.kind==Overlay::none && !focused && !landed){
             if(!changing_job){accept_declined=false;accept_change={};}
             changing_job=true;
@@ -533,36 +556,46 @@ struct State {
         // of the scene. A page whose names cannot fit shows the game's own screen.
         const DrawData d{&assets};
         const auto sheet=accept::from_tracker(t,upper);
-        if(!wide || stride<=256 || !accept::fits_all(d,sheet,upper)){shown=0;fade_left=0;return;}
-        begin(1);
+        language=d.language();
+        const int stats=accept::stat_rows(d,true),list_top=jobs_list.y+lower_by(language)-1;
+        if(!wide || stride<=256 || !accept::fits_all(d,sheet,upper,stats)){shown=0;fade_left=0;return;}
+        // The JOBS list also fades in and out: it can be read only once it has landed, so it appeared in one picture
+        // over the fading Unit Menu, and left in one when a job was chosen (route jobs, 20867 and 21107).
+        const bool list_up=modal.kind!=Overlay::confirm && ((focused && landed) || !list_pixels.empty());
+        begin(list_up?1:3);
         visible=true;
         accept::scene(canvas,wide,stride,&mark);
-        accept::panels(canvas,d,sheet,upper,icons);
+        accept::panels(canvas,d,sheet,upper,icons,stats);
         if(modal.kind!=Overlay::confirm){
             if(focused && landed){
-                list(canvas,d,hits,lower,page,modal.kind==Overlay::none);
+                list(canvas,d,hits,lower,page,modal.kind==Overlay::none,columns);
                 if(modal.kind==Overlay::none){
                     list_pixels.resize(147*106);
-                    for(int y=0;y<106;++y)std::copy_n(canvas.data()+(jobs_list.y-1+y)*width+jobs_list.x-1,147,list_pixels.data()+147*y);
+                    for(int y=0;y<106;++y)std::copy_n(canvas.data()+(list_top+y)*width+jobs_list.x-1,147,list_pixels.data()+147*y);
                 }
             }
             if(!list_pixels.empty() && (!landed || !focused)){
-                for(int y=0;y<106;++y)std::copy_n(list_pixels.data()+147*y,147,canvas.data()+(jobs_list.y-1+y)*width+jobs_list.x-1);
+                for(int y=0;y<106;++y)std::copy_n(list_pixels.data()+147*y,147,canvas.data()+(list_top+y)*width+jobs_list.x-1);
             }
             if(focused && landed){
                 help_pill(canvas,d,lower,modal.kind==Overlay::help);
                 can_help=modal.kind==Overlay::none || modal.ready;
+            }else if(landed && t.unit_wait && !list_pixels.empty()){
+                // L or R: the list has no cursor two pictures before the page changes. The DS still shows both buttons.
+                help_pill(canvas,d,lower,false);
+                back_pill(canvas,d,back_place(d.language()));
             }
         }
         // The "Proceed?" box covers the Back pill, so it is neither drawn nor tappable then (B on the pad still works).
         if(focused && landed && modal.kind!=Overlay::confirm){
-            back_pill(canvas,d);
+            back_pill(canvas,d,back_place(d.language()));
             can_back=modal.kind==Overlay::none || modal.ready;
         }
         if(modal.kind!=Overlay::none){
             auto area=viewer_item_cards::message_box(lower);
-            if(area.w)draw_dialog(canvas,hits,lower,area,modal);
+            if(area.w)draw_dialog(canvas,hits,lower,area,modal,lower_by(language));
         }
+        if(!list_up && last_unit.size()==canvas.size())fade_list_out(last_unit,list_top);
         dissolve();
     }
 };

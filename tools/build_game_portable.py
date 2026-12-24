@@ -40,6 +40,67 @@ def run(argv, cwd=None):
     return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, creationflags=BELOW_NORMAL, env=ENV)
 
 
+def dependencies(text):
+    """The files named after the first colon-space of a compiler dependency file (-MMD -MF)."""
+    text = text.replace('\\\r\n', ' ').replace('\\\n', ' ')
+    text = text.split(': ', 1)[1] if ': ' in text else ''
+    names, name, i = [], '', 0
+    while i < len(text):
+        c = text[i]
+        if c == '\\' and text[i + 1:i + 2] in (' ', '#'):  # an escaped space or hash belongs to the name
+            name += text[i + 1]
+            i += 1
+        elif c == '$' and text[i + 1:i + 2] == '$':
+            name += '$'
+            i += 1
+        elif c.isspace():
+            if name:
+                names.append(name)
+            name = ''
+            if c == '\n':
+                break
+        else:
+            name += c
+        i += 1
+    return names + ([name] if name else [])
+
+
+def file_hash(path, known):
+    """SHA-256 of a file, read once per build; None when it is missing."""
+    if path not in known:
+        try:
+            known[path] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        except OSError:
+            known[path] = None
+    return known[path]
+
+
+def is_current(stamp, out, key, generated, known):
+    """Can this object file be kept? Its command, its source and every header it included must be the same.
+    Stamps written before headers were recorded hold the key alone. They are trusted only for the
+    generated game code, which includes no header of this repository."""
+    if not (out.is_file() and stamp.is_file()):
+        return False
+    text = stamp.read_text(encoding='utf-8')
+    if text == key:
+        return generated
+    try:
+        old = json.loads(text)
+        return old['key'] == key and all(file_hash(name, known) == value for name, value in old['files'].items())
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def check_wide_columns(plan):
+    """The 16:9 pages of this source read the DS's true columns. They need the staged geometry engine
+    (tools/prepare_dev_soft3d_source.py); on the upstream one they would read one column off."""
+    names = [job['src'] for job in plan['compile'] if job['src'].endswith('/GPU3D.cpp')]
+    if (REPO / 'runtime' / 'dev_wide_clip.hpp').is_file() and any(name.startswith('{upstream}') for name in names):
+        raise SystemExit('The build plan is older than the source: it compiles the upstream GPU3D.cpp, but '
+                         'runtime/dev_wide_clip.hpp needs the staged one. Take tools/ and release/ from the '
+                         'same version as runtime/.')
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--package', type=Path, required=True)
@@ -52,6 +113,7 @@ def main(argv=None):
     plan = json.loads(a.plan.read_text(encoding='utf-8'))
     if plan.get('format') != 1:
         raise SystemExit('unsupported build plan format')
+    check_wide_columns(plan)
     build = a.build.resolve()
     build.mkdir(parents=True, exist_ok=True)
     temp = build / 'tmp'  # the compiler and linker need a writable temp folder of their own
@@ -81,6 +143,7 @@ def main(argv=None):
     jobs = sorted(plan['compile'], key=lambda j: -Path(fill(j['src'])).stat().st_size)
     stamps = build / 'stamps'
     stamps.mkdir(exist_ok=True)
+    known = {}
 
     def compile_one(job):
         argv = [fill(x) for x in job['argv']]
@@ -88,13 +151,18 @@ def main(argv=None):
         src = Path(fill(job['src']))
         key = hashlib.sha256(json.dumps(argv).encode() + src.read_bytes()).hexdigest()
         stamp = stamps / (hashlib.sha256(job['out'].encode()).hexdigest()[:24] + '.txt')
-        if out.is_file() and stamp.is_file() and stamp.read_text() == key:
+        generated = not any('{repo}' in x for x in job['argv'])
+        if is_current(stamp, out, key, generated, known):
             return None
         out.parent.mkdir(parents=True, exist_ok=True)
-        r = run(argv)
+        stamp.unlink(missing_ok=True)
+        deps = stamp.with_suffix('.d')
+        r = run(argv + ['-MMD', '-MF', str(deps)])  # the compiler lists the headers it read
         if r.returncode:
             return '%s\n%s%s' % (job['src'], r.stdout[-3000:], r.stderr[-3000:])
-        stamp.write_text(key)
+        files = {name: file_hash(name, known) for name in dependencies(deps.read_text(encoding='utf-8'))}
+        stamp.write_text(json.dumps({'key': key, 'files': files}), encoding='utf-8')
+        deps.unlink()
         return None
 
     say('compiling %d files with %d jobs (this is the long part)' % (len(jobs), a.jobs))
@@ -110,7 +178,8 @@ def main(argv=None):
             done += 1
             done_bytes += sizes[id(futures[future])]
             if error:
-                pool.shutdown(cancel_futures=True)
+                for waiting in futures:
+                    waiting.cancel()
                 raise SystemExit('compile failed: ' + error)
             if done % 10 == 0 or done == len(jobs):
                 say('compiled %d/%d (%d%%)' % (done, len(jobs), 100 * done_bytes // total_bytes))

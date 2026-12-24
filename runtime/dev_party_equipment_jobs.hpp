@@ -5,8 +5,14 @@ inline bool item_ink(uint32_t p){
     switch(p){
     case 0x3c65ba:case 0x3861ba:case 0x3865ba:case 0x3c69be:
     case 0x3caee7:case 0x347def:case 0x0c1c86:case 0x0c1c7d:case 0x006dae:return false;
-    default:return true;
     }
+    // The panel is see-through and shaded a little from row to row; its exact blue depends on what lies behind it.
+    const int r=p>>16,g=(p>>8)&255,b=p&255;
+    return !(r>=0x30 && r<=0x41 && g>=0x59 && g<=0x6a && b>=0xb4 && b<=0xc7);
+}
+// The name is told by its own letters: white, grey when this unit cannot equip the item, orange.
+inline bool name_ink(uint32_t p){
+    return lettering(p) || p==0x65716d || p==0x0c101c || p==0xcf7900 || p==0x1c1400;
 }
 inline bool count_ink(uint32_t p){
     // The darker pair belongs to an item the current job cannot equip.
@@ -23,15 +29,18 @@ inline Rect bounds(const uint32_t* screen,Rect src,Predicate keep){
     }
     return right>=left?Rect{left,top,right-left+1,bottom-top+1}:Rect{};
 }
-struct Line {Rect src{};int x=0,y=0;};
+// 1 when a piece holds DS column 128, which the old 16:9 picture left out (dev_wide_clip.hpp): it is one
+// column wider than when these widths were set, and may use that column.
+inline int over_centre(Rect r){return r.x<=128 && r.x+r.w>128;}
+struct Line {Rect src{};int x=0,y=0,over=0;};
 inline bool notes(const uint32_t* lower,std::array<Line,5>& lines,int& n){
     bool previous=false;
     for(int y=114;y<174;++y){
         bool used=false;
-        for(int x=4;x<=250;++x){
+        for(int x=4;x<=251;++x){
             const auto p=px(lower,x,y);
             if(note_ink(p)){used=true;continue;}
-            if(y==173 && x>=230 && p==0x652c0c)continue; // Back pill's upper rim.
+            if(y==173 && x>=231 && p==0x652c0c)continue; // Back pill's upper rim.
             const unsigned r=p>>16,g=(p>>8)&255,b=p&255;
             // Stock description ink is drawn on a translucent slate panel.
             // A different graphic or tinted effect needs the intact native pair.
@@ -40,7 +49,7 @@ inline bool notes(const uint32_t* lower,std::array<Line,5>& lines,int& n){
         if(used){
             if(!previous){
                 if(n==static_cast<int>(lines.size()))return false;
-                lines[n++].src={4,y,247,0};
+                lines[n++].src={4,y,248,0};
             }
             ++lines[n-1].src.h;
         }
@@ -49,7 +58,7 @@ inline bool notes(const uint32_t* lower,std::array<Line,5>& lines,int& n){
     if(!n)return false;
     int end=154;
     for(int i=0;i<n;++i){
-        auto& line=lines[i];line.src=bounds(lower,line.src,note_ink);
+        auto& line=lines[i];line.src=bounds(lower,line.src,note_ink);line.over=over_centre(line.src);
         line.x=8+std::max(0,line.src.x-4);line.y=end;
         if(i){
             const auto& last=lines[i-1];
@@ -57,14 +66,16 @@ inline bool notes(const uint32_t* lower,std::array<Line,5>& lines,int& n){
             const int after=last.x+last.src.w+3;
             // Only rejoin native soft wraps, preserving the separate weapon
             // type, effect and flavor paragraphs. All glyphs stay at 1x.
-            if(gap<=3 && after+line.src.w<=377){line.x=after;line.y=last.y;}
+            if(gap<=3 && after+line.src.w<=377+last.over+line.over){line.x=after;line.y=last.y;line.over+=last.over;}
         }
         end=std::max(end,line.y+line.src.h+1);
-        if(line.x+line.src.w>378 || end>197)return false;
+        if(line.x+line.src.w>378+line.over || end>197)return false;
     }
     return true;
 }
-struct Row {Rect name{},equipped{},held{};};
+// DS columns 18-45 hold the row's mark and the item's icon, its name follows from column 46.
+constexpr int name_x=46;
+struct Row {Rect icon{},name{},equipped{},held{};};
 
 // The narrow card seams stay opaque. Only the button strip shows the
 // roster floor, with its original phase and shading but no sprite fragments.
@@ -92,17 +103,19 @@ inline bool draw_jobs(Canvas& c,Layout& hits,const State& s,const uint32_t* uppe
     const bool scroll=s.length>4,compact=count>2;
     const int right=scroll?104:116;
     const auto item=bounds(lower,{24,23,61,13},caption_ink);
-    const auto eq=bounds(lower,{143,23,52,13},caption_ink);
-    const auto held=bounds(lower,{195,23,35,13},caption_ink);
+    const auto eq=bounds(lower,{144,23,52,13},caption_ink);
+    const auto held=bounds(lower,{196,23,35,13},caption_ink);
     if(!item.w || !eq.w || !held.w)return false;
     std::array<Row,4> rows{};
     for(int i=0;i<count;++i){
         const int sy=38+18*i;
         auto& r=rows[i];
-        r.name=bounds(lower,{18,sy,126,16},item_ink);
-        r.equipped=bounds(lower,{145,sy,50,16},count_ink);
-        r.held=bounds(lower,{195,sy,32,16},count_ink);
-        if(!r.name.w || !r.equipped.w || !r.held.w || r.name.w>right-6)return false;
+        r.icon=bounds(lower,{18,sy,name_x-18,16},item_ink);
+        r.name=bounds(lower,{name_x,sy,145-name_x,16},name_ink);
+        r.equipped=bounds(lower,{146,sy,50,16},count_ink);
+        r.held=bounds(lower,{196,sy,32,16},count_ink);
+        if(!r.icon.w || !r.name.w || !r.equipped.w || !r.held.w ||
+           r.name.x+r.name.w-r.icon.x>right-6+over_centre(r.name))return false;
         if(compact && (eq.w+r.equipped.w+held.w+r.held.w+8>right-6 ||
            std::max({eq.h,held.h,r.equipped.h,r.held.h})>12))return false;
     }
@@ -119,7 +132,8 @@ inline bool draw_jobs(Canvas& c,Layout& hits,const State& s,const uint32_t* uppe
         const auto& r=rows[i];const int y=compact?40+27*i:43+44*i;
         if(s.first+i==s.row)viewer_clan::rounded(c,5,y-1,right-5,compact?26:42,3,0x2ba4c3);
         const int sy=38+18*i;
-        ink(lower,c,r.name,6,y+r.name.y-sy,item_ink);
+        ink(lower,c,r.icon,6,y+r.icon.y-sy,item_ink);
+        ink(lower,c,r.name,6+r.name.x-r.icon.x,y+r.name.y-sy,name_ink);
         if(compact){
             const int mid=y+20,eq_end=6+eq.w+2+r.equipped.w;
             ink(lower,c,eq,6,mid-eq.h/2,caption_ink);
@@ -135,8 +149,8 @@ inline bool draw_jobs(Canvas& c,Layout& hits,const State& s,const uint32_t* uppe
         target(hits,{19,sy,206,16},{6,y,right-6,compact?26:42});
     }
     if(scroll){
-        pixels(lower,c,{228,37,11,72},105,46);
-        hits.map({228,37,11,72},105,46);
+        pixels(lower,c,{229,37,11,72},105,46);
+        hits.map({229,37,11,72},105,46);
     }
     for(int row=0;row<14;++row)pixels(upper,c,{0,6+12*row,256,8},123,28+8*row);
     // The legend gets its own band below the grid's last row (canvas 132-139).
@@ -145,7 +159,7 @@ inline bool draw_jobs(Canvas& c,Layout& hits,const State& s,const uint32_t* uppe
     pixels(upper,c,{0,177,256,10},123,140);
     box(c,2,152,380,45,0x0b2437,0x6fa2ab,0x385c6b);
     for(int i=0;i<n;++i)ink(lower,c,lines[i].src,lines[i].x,lines[i].y,note_ink);
-    control(c,hits,lower,{0,177,78,13},{3,199,94,16},34);
+    item_info_control(c,hits,lower);
     viewer_shop_cards::back(lower,c,hits,341,198);
     return true;
 }

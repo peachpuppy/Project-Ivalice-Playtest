@@ -26,6 +26,9 @@ WIDTH = {'arm': 4, 'thumb': 2}
 BANK_FILES = ('.bin', '.toml', '.c', '_dispatch.c', '.h', '_identity.c')
 PIN_HEAD = '54967a4e26bcd6ad46445d51bab3214decc3fd59'
 PIN_SHA256 = 'b64d41cf1ef73fafe322d9df63dbdb9df7de27415986d1f2b6a77ec29b9c2055'
+# The same pinned source built with the portable clang: the translator of the player package, which
+# regenerates every recipe bank byte for byte (docs/DEV_LOG.md, 2026-11-30).
+PLAYER_PIN_SHA256 = 'd7b072ba54babcd73029de2c420f0e7a70f355764ec085cf1311656e0d11426a'
 
 
 def plan_region(known, load, size, pc, alignment, region_bytes, maximum, mode='arm', allow_mode_overlap=False):
@@ -135,6 +138,13 @@ def parent_files(meta):
 
 def pinned_translator(source):
     exe = source.resolve() / 'recompiler/build-ivalice/nds_recompile.exe'
+    if not (source / '.git').exists():
+        # The player package's file subset: every source file is checked against its recorded hash.
+        from build_from_rom import check_upstream_subset
+        check_upstream_subset(source)
+        if hashlib.sha256(exe.read_bytes()).hexdigest() != PLAYER_PIN_SHA256:
+            raise ValueError('player package translator executable differs')
+        return exe
     head = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
     if head != PIN_HEAD or hashlib.sha256(exe.read_bytes()).hexdigest() != PIN_SHA256:
         raise ValueError('pinned translator checkout or executable differs')

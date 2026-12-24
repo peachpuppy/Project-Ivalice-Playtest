@@ -109,7 +109,26 @@ static void vblank_dma_test(void){
     CHECK(dev_dma_next(&d,0,&unit));CHECK(!dev_dma_complete(&d,0,1));
     check_running_channels(&d,0);
 }
+static void inert_unit_test(void){
+    /* cpu, source, destination, width, nothing moves */
+    static const struct {unsigned cpu;uint32_t source,destination;unsigned width,inert;} rows[]={
+        {1,0,0,2,1},{1,0,0,4,1},{1,0x3ffe,0x3ffe,2,1},{1,0x3ffc,0,4,1},
+        {1,0x4000,0,2,0},{1,0,0x4000,2,0},{1,0x3ffe,0,4,0},{1,0,0x3ffe,4,0},
+        {1,0,0x02000000,2,0},{1,0x02000000,0,2,0},{1,0x01fffffe,0x01fffffe,2,0},{1,0x04000000,0,4,0},
+        {0,0,0,2,1},{0,0x01fffffc,0x01fffffc,4,1},{0,0x02000000,0,2,0},{0,0,0x02000000,2,0}};
+    for(unsigned i=0;i<sizeof(rows)/sizeof(rows[0]);++i){
+        const DevDmaUnit unit={rows[i].source,rows[i].destination,0,rows[i].width};
+        CHECK((dev_dma_unit_inert(rows[i].cpu,&unit)!=0)==(rows[i].inert!=0));
+    }
+    /* The transfer that ends a DMA0 stop: one fixed halfword, at once, without IRQ. */
+    DevDma d;DevDmaUnit unit;dev_dma_reset(&d);
+    write_reg(&d,1,0,0,0);write_reg(&d,1,0,1,0);write_reg(&d,1,0,2,0x81400001u);
+    CHECK(dev_dma_next(&d,1,&unit) && dev_dma_unit_inert(1,&unit));
+    CHECK(!dev_dma_complete(&d,1,0) && read_reg(&d,1,0,2)==0x01400001u && !dev_dma_next(&d,1,&unit));
+    check_running_channels(&d,0);
+}
 int main(void){
+    inert_unit_test();
     vblank_reprogram_test();
     vblank_dma_test();
     running_channels_test();

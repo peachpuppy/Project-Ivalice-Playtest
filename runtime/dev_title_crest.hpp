@@ -164,7 +164,7 @@ struct TitleWide {
             bool paper=paper_v3(u);
             if(y>=copyright_top && paper && copyright_letter(u))paper=false;
             const bool band=in_selected_band(x,y);
-            // Column 255 is blanked to black in the widescreen modes (an edge column, not lettering).
+            // Column 255 is an edge column, not lettering. (Before v0.4.7 the widescreen modes left it black.)
             text[static_cast<size_t>(y*ds_w+x)]=x<ds_w-1 && !paper && !(sparkle(u) && !band);
         }
         // The label: text columns from its first one on, letters at most 4 columns apart. Anything

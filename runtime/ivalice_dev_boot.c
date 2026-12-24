@@ -36,6 +36,7 @@
 #include "dev_wifi.h"
 #include "dev_native_card.h"
 #include "dev_native_slice.h"
+#include "dev_spin_wait.h"
 #include "dev_block_watch.h"
 #include "dev_region_chain.h"
 #include "dev_region_lean.h"
@@ -396,6 +397,11 @@ static int valid_bytes(unsigned cpu,uint32_t a,size_t n,const uint8_t* expected)
 finished:
     if(dev_perf_cpu_active)dev_perf_cpu_phase_end(DEV_CPU_BYTES);
     return matches;
+}
+/* Bounded read-only view, consumed synchronously at the renderer hand-off. */
+const uint8_t* dev_terrain_memory(uint32_t address,unsigned bytes){
+    if(address<0x02000000u || address>=0x02400000u || bytes>0x02400000u-address)return NULL;
+    return locate(0,address,bytes,DEV_R);
 }
 uint32_t dev_boot_peek_ram(unsigned cpu,uint32_t a,unsigned n){
     require(cpu<2 && (n==1 || n==2 || n==4),"RAM peek arguments");
@@ -1343,9 +1349,11 @@ static int run_dma(unsigned cpu){
     require(dev_elapsed_seconds()<dev_wall_seconds(),"wall time limit");
     uint64_t cost=cpu?2u:4u; /* one read and write, coarse system-bus timing */
     require(cost<=UINT64_MAX-cycles[cpu],"DMA cycle clock overflow");
-    /* ARM9's low 32MiB has no DMA-visible target. A transfer with BOTH ends
-     * there has no memory effect. Do not invent a read value for other cases. */
-    if(cpu || unit.source>=0x02000000 || unit.destination>=0x02000000){
+    /* ARM9's low 32MiB has no DMA-visible target, nor has the ARM7's boot ROM. A transfer
+     * with BOTH ends there has no memory effect. Do not invent a read value for other cases.
+     * The game's library ends each DMA0 stop with such a transfer; on the ARM7 only the soft
+     * reset does so. A development profile may still map RAM there. */
+    if(!dev_dma_unit_inert(cpu,&unit) || (cpu && (locate(cpu,unit.source,unit.width,DEV_R) || locate(cpu,unit.destination,unit.width,DEV_W)))){
         dma_bus=1;uint32_t value=read_bus(unit.source,unit.width);write_bus(unit.destination,value,unit.width);dma_bus=0;
     }
     ipc.interrupt_flags[cpu]|=dev_dma_complete(&dma,cpu,unit.channel);cycles[cpu]+=cost;
@@ -1495,6 +1503,7 @@ static unsigned native_wait_jump;            /* IVALICE_DEV_NATIVE_WAIT_JUMP: 0 
 #define NATIVE_POLL_ANY (native_gxwait || native_spi==2 || native_rampoll)
 /* Native geometry busy wait: exact poll-loop stepping (docs/DEV_LOG_NATIVE_GX_SPI_20261123.md). */
 #include "dev_native_gx.inc"
+#include "dev_spin_wait_hook.inc"
 static unsigned long long nm_calls[DEV_NATIVE_MI_ROUTINES],nm_done[DEV_NATIVE_MI_ROUTINES],nm_bytes,nm_cycles,nm_guest,
     nm_fallbacks[NM_REASONS],nm_match,nm_mismatch,nm_interrupted,nm_abandoned;
 static struct {unsigned pending,routine,thumb,mode,depth;uint32_t r[16],cpsr,sp;unsigned long long irq;DevNativeMiShadow overlay;} nm_shadow;
@@ -1718,6 +1727,7 @@ int ivalice_block_continue(void){
     if(dev_cpu_bank(g_cpu.cpsr)<0)return block_stop(4);
     if(!cpu && (native_search_mode || native_tp_mode) && native_search_tp_watch(pc,thumb))return block_stop(4);
     if(NATIVE_POLL_ANY && NATIVE_POLL_GATE(cpu,pc) && native_poll_watch(cpu,pc,thumb))return block_stop(4);
+    if (!cpu && (is_spin_wait_loop(pc, thumb) || is_traced_screen_swap(pc, thumb))) return block_stop(4);
     if((pc==DEV_IRQ_RETURN && !thumb) || (pc==profile->stops[cpu].pc && thumb==profile->stops[cpu].thumb))return block_stop(4);
     if(!(g_cpu.cpsr&0x80u) && ivalice_ipc_irq_line(&ipc,cpu)>0)return block_stop(5);
     unsigned index=0;const NdsDispatchEntry* row=block_row(cpu,pc,thumb,&index);
@@ -1961,6 +1971,8 @@ static unsigned run_one_body(unsigned cpu,int reuse_context){
     if(!cpu && (native_search_mode || native_tp_mode) && NATIVE_SEARCH_TP_GATE(pc)){unsigned path=0;if(native_search_tp_turn(pc,thumb,&path))return path;}
     /* Widescreen terrain (IVALICE_DEV_WIDE_TERRAIN): widen the box, then run the guest routine. */
     if(wide_terrain && !cpu && !thumb && pc==WIDE_TERRAIN_TEST)wide_terrain_hit();
+    if (!cpu && is_spin_wait_loop(pc, thumb) && spin_wait_turn()) return DEV_CPU_PATH_NATIVE;
+    if (!cpu && is_traced_screen_swap(pc, thumb)) trace_screen_swap();
     /* Native-mode MI routine entry/return check; pending IRQs above are taken first. */
     if(native_mi_mode && !cpu && native_mi_turn(pc,thumb))return DEV_CPU_PATH_NATIVE;
     /* Native geometry / save-chip SPI busy waits (census or exact loop step). */
@@ -2250,6 +2262,7 @@ void dev_boot_run(const DevBootProfile* p,DevBootReport* report){
     g_nds_fast_limit=~0ull;g_insn_hook_armed=1;
     native_search_tp_init();
     wide_terrain_init();
+    spin_wait_init();
     {
         const char* mi=getenv("IVALICE_DEV_NATIVE_MI");const char* math=getenv("IVALICE_DEV_NATIVE_MATH");
         native_mi_mode=!mi || !*mi?0u:!strcmp(mi,"shadow")?1u:!strcmp(mi,"1")?2u:3u;
@@ -2406,9 +2419,12 @@ void dev_boot_run(const DevBootProfile* p,DevBootReport* report){
     unsigned observe_frames=step_control || meter_at || ram_tools;
     require(!step_control || (!dev_window_requested() && !replay_tail_frames),"interactive steps require headless mode without replay tail stop");
     uint64_t step_frame=0;
+    dev_geometry_set_guest_ram(locate(0,0x02000000u,0x400000u,DEV_R)); /* read-only: where opening windows will stand; also for headless wide captures */
     if(dev_window_requested()){
         host_window=dev_window_create(dev_audio_output);require(host_window!=NULL,"local window adapter unavailable");
         dev_window_guest_ram(host_window,locate(0,0x02000000u,0x400000u,DEV_R)); /* read-only, presentation panels */
+        dev_window_board_source(host_window,dev_video_dispatch_board);
+        dev_window_page_under_help_source(host_window,dev_video_page_under_help);
         if(dev_video_render_scale()>1u)dev_window_scaled_source(host_window,dev_video_presented_scaled,dev_video_render_scale());
         /* One message from the launcher at the start (play.py: a save recovered from a session that
          * did not close normally), shown like the save-state notices. Window only; the game never sees it. */
@@ -2454,20 +2470,28 @@ void dev_boot_run(const DevBootProfile* p,DevBootReport* report){
             if(frame!=presented_frame){
                 const uint32_t* upper=dev_video_presented_screen(0);const uint32_t* lower=dev_video_presented_screen(1);
                 require(upper && lower,"completed display buffers unavailable");
-                unsigned lower_width=256;const uint32_t* lower_wide=dev_video_presented_wide(1,&lower_width);
+                unsigned lower_width=256;const uint32_t* lower_wide=dev_video_window_wide(&lower_width);
                 const DevUiGroup* ui_groups=NULL;const unsigned ui_count=dev_geometry_ui_groups(&ui_groups);
                 dev_window_presented_frame(host_window,lower_wide && lower_width>256u?dev_video_presented_ui_mode():0,
                                           lower_wide && lower_width>256u?dev_video_shifted_dial():0);
+                {unsigned floor_width=0;const uint32_t* floor=lower_wide && lower_width>256u?dev_video_roster_floor(&floor_width):NULL;
+                 dev_window_roster_floor(host_window,floor,floor_width);}
+                dev_window_area_panel(host_window,lower_wide && lower_width>256u?dev_video_area_panel_top():-1,dev_video_light(),dev_video_upper_light());
+                {unsigned scene_width=0,scene_height=0;const uint32_t* scene=dev_video_two_screen_scene(&scene_width,&scene_height);
+                 dev_window_scene(host_window,scene,scene_width,scene_height);}
                 if(!dev_window_present_wide(host_window,upper,lower,lower_wide?lower_wide:lower,lower_wide?lower_width:256u,
                                             ui_groups?&ui_groups[0].x0:NULL,ui_count,frame)){window_closed=1;break;}
                 /* Widescreen battle HUD: move the HUD pieces only while the viewer shows the wide battle. */
-                dev_geometry_set_ui_shift(dev_window_wide_hud(host_window) && dev_geometry_width()>256u?(dev_geometry_width()-256u)/2u:0u);
-                /* v0.4.3: the Change Jobs accept card moves only the left-edge pieces (portrait, HP card) to the 16:9 edge. */
-                {const int left=dev_window_wide_hud(host_window) || dev_geometry_width()<=256u?0:dev_window_left_edge_hud(host_window);
-                 if(left>0)dev_geometry_set_ui_shift((dev_geometry_width()-256u)/2u);
-                 dev_geometry_set_ui_shift_left_only(left>0?left:0);}
+                /* A dialogue-only extension over black must not open the next scene's geometry gate. */
+                dev_geometry_set_ui_shift(dev_window_wide_hud(host_window) && dev_video_wide_effect_visible() &&
+                                          dev_geometry_width()>256u?(dev_geometry_width()-256u)/2u:0u);
                 /* v0.4.3 B + rework: the 16:9 picture without the game's windows a Unit Info card replaces. */
                 dev_geometry_set_presented_ui(dev_geometry_width()>256u?dev_window_presented_ui(host_window):0);
+                dev_geometry_set_full_pictures(dev_window_full_pictures(host_window));
+                {int help[4]={0,0,0,0};
+                 if(dev_geometry_width()<=256u || !dev_window_wants_page_under_help(host_window,help))help[2]=0;
+                 dev_geometry_set_page_under_help(help[0],help[1],help[2],help[3]);}
+                dev_geometry_set_scene_view(dev_window_shows_scenes(host_window));
                 presented_frame=frame;
                 /* Player save state (F5/F8, dev_snapshot.inc): at the first turn boundary after a
                  * frame completes, like the developer snapshots. A load shows its frame next. */

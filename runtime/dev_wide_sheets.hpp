@@ -1,4 +1,5 @@
 #pragma once
+#include "dev_message_windows.hpp"
 #include "dev_quick_save.hpp"
 #include "dev_auction_house.hpp"
 #include "dev_shop_cards.hpp"
@@ -45,17 +46,22 @@ inline int records_light(Screen s){
     for(int i=0;i<10;++i){
         const int y=29+15*i;
         if(distance(at(s,105,y),fade(i%2?0x9e3c3c:0x86343c,light))>5)return 0;
-        if(distance(at(s,238,y),fade(0x241424,light))<=5)++rails;
+        if(distance(at(s,239,y),fade(0x241424,light))<=5)++rails;
     }
     return rails>=8?light:0;
 }
 
+// The coin of a token row: before its words ("1-Coin Tokens", "Jetons 1p", columns 20-34), in Spanish behind the one
+// word ("Fichas", then the coin at columns 49-62). The game's texts have the order, so the language decides it.
+struct CoinPlace {int first,last,to;bool behind;}; // DS columns, and where column 0 stands from the row's left edge
+constexpr CoinPlace coin_place(dev_game_language::Language language){
+    return language==dev_game_language::Language::spanish?CoinPlace{48,63,-10,true}:CoinPlace{20,34,-11,false};
+}
 inline void records(Screen s,int light,const DrawData& d,Canvas& c,Layout& hits){
-    title(c,d,"AUCTION RECORDS");
+    const auto coin=coin_place(d.language());
+    title(c,d,d.word(viewer_words::auction_records));
     hits.pieces.clear();
     ornaments(c,346,25,0xb47746,0xf5c779);
-    constexpr const char* names[]={"Played","Bonuses","1st","2nd","3rd","1-Coin Tokens",
-                                   "2-Coin Tokens","3-Coin Tokens","5-Coin Tokens","Passes"};
     for(int k=0;k<2;k++){
         const int x=15+180*k;
         rounded(c,x,46,174,134,5,0xb47d49);
@@ -63,47 +69,50 @@ inline void records(Screen s,int light,const DrawData& d,Canvas& c,Layout& hits)
         for(int j=0;j<5;j++){
             const int i=k*5+j,y=49+26*j;
             if(!(j%2))rounded(c,x+3,y-1,168,25,3,0xe6c387);
-            label(c,d,x+(k && j<4?27:10),y,names[i],0xe8cc90,0xc69760,0x563323);
+            label(c,d,x+(k && j<4 && !coin.behind?27:10),y,d.word(static_cast<viewer_words::Word>(viewer_words::played+i)),0xe8cc90,0xc69760,0x563323);
             rounded(c,x+10,y+17,152,5,2,0x703421);
             rounded(c,x+11,y+18,150,3,1,0x99553b);
         }
     }
     band(c,20,183,343,1,0xbf8f56);
-    const bool back=at(s,235,174)!=at(s,210,174) &&
-                    distance(at(s,235,174),fade(0xffcf55,light))<=5;
+    const bool back=at(s,236,174)!=at(s,211,174) &&
+                    distance(at(s,236,174),fade(0xffcf55,light))<=5;
     if(back)viewer_shop_cards::button_body(c,320,187,45);
     if(light<16)for(auto& v:c)v=fade(v,light);
     // Copy live digits at their own pitch: do not turn counters into guessed
     // totals or recalculate their independently scaled progress meters.
     for(int i=0;i<10;++i){
         const int x=15+180*(i/5),y=49+26*(i%5),sy=29+15*i;
-        for(int dy=-7;dy<=7;dy++){
-            for(int dx=107;dx<=149;dx++)
-                if((at(s,dx,sy+dy)>>16)>(at(s,105,sy+dy)>>16)+2)
-                    c[(y+8+dy)*width+x+20+dx]=fade(0x6e291b,light);
-        }
+        const auto ink=[&](int dx,int dy){return (at(s,dx,sy+dy)>>16)>(at(s,105,sy+dy)>>16)+2;};
+        int first=107;
+        while(first<=150 && ![&]{for(int dy=-7;dy<=7;++dy)if(ink(first,dy))return true;return false;}())++first;
+        // Keep the number's first digit where it was measured before the right half of the picture was
+        // on its DS columns (dev_wide_clip.hpp).
+        const int left=first>128?19:20;
+        for(int dy=-7;dy<=7;dy++)for(int dx=first;dx<=150;dx++)
+            if(ink(dx,dy))c[(y+8+dy)*width+x+left+dx]=fade(0x6e291b,light);
         if(i>=5 && i<9){
-            for(int dy=-7;dy<=7;++dy)for(int dx=20;dx<=34;++dx){
+            for(int dy=-7;dy<=7;++dy)for(int dx=coin.first;dx<=coin.last;++dx){
                 const auto p=at(s,dx,sy+dy);
-                if(p!=at(s,17,sy+dy))c[(y+8+dy)*width+x+dx-11]=p;
+                if(p!=at(s,17,sy+dy))c[(y+8+dy)*width+x+dx+coin.to]=p;
             }
         }
         for(int u=0;u<150;u++){
-            const auto col=at(s,166+u*72/150,sy);
+            const auto col=at(s,167+u*72/150,sy);
             if((col>>16)>(at(s,105,sy)>>16))band(c,x+11+u,y+18,1,3,col);
         }
         // Preserve the game's bright travelling spark at the current bar tip.
-        for(int dy=-7;dy<=7;dy++)for(int dx=158;dx<245;dx++){
+        for(int dy=-7;dy<=7;dy++)for(int dx=159;dx<246;dx++){
             const auto v=at(s,dx,sy+dy);
             if(((v>>8)&255)>unsigned(12*light) && (v>>16)>unsigned(13*light))
-                c[(y+19+dy)*width+x+11+(dx-166)*150/72]=v;
+                c[(y+19+dy)*width+x+11+(dx-167)*150/72]=v;
         }
     }
     if(back){
-        viewer_shop_cards::ink(s,c,{228,176,23,14},331,188,[&](unsigned v){
+        viewer_shop_cards::ink(s,c,{229,176,23,14},331,188,[&](unsigned v){
             return distance(v,fade(0xe7a634,light))>5 && distance(v,fade(0xffcf55,light))>5;
         });
-        if(light==16)for(int x:{320,342})hits.map({228,175,23,16},x,187);
+        if(light==16)for(int x:{320,342})hits.map({229,175,23,16},x,187);
     }
 }
 
@@ -129,9 +138,8 @@ inline int keyboard_rows(Screen s,viewer_shop::Ram ram={}){
     if(y>166 || at(s,6,y)!=at(s,7,0) ||
        at(s,7,y)!=at(s,6,0) || at(s,7,y+1)!=at(s,7,0) || at(s,6,y+1))return 0;
     if(at(s,7,y/2)!=at(s,7,0))return 0;
-    // The native renderer puts the right rail one pixel farther out.
     auto rail=[&](int x){return at(s,x,0)==at(s,6,0) && at(s,x,y/2)==at(s,6,0) && at(s,x,y)==at(s,7,0);};
-    if(!rail(248) && !(grid && rail(249)))return 0;
+    if(!rail(249))return 0;
     return y+2;
 }
 
@@ -149,18 +157,18 @@ inline void key_action(Canvas& c,const DrawData& d,Screen s,int y,bool erase,Lay
     constexpr int x=287,w=80;
     // Follow the game's disabled Done button, including its icon palette.
     // A zero cursor index alone need not mean that the name is empty.
-    const bool disabled=!erase && !shift && at(s,201,119)==0x65452c && at(s,237,119)==0x65452c;
+    const bool disabled=!erase && !shift && at(s,202,119)==0x65452c && at(s,238,119)==0x65452c;
     viewer_shop_cards::button_body(c,x,y,w);
-    const char* text=erase?"Delete":"Done";
+    const char* text=d.word(erase?viewer_words::delete_letter:viewer_words::done);
     const int dx=(w-15-viewer_shop_cards::advance(d,text))/2;
-    viewer_shop_cards::ink(s,c,{211,sy-shift,16,16},x+dx-2,y,[](uint32_t v){return v!=0xae4d2c && v!=0x65452c;});
+    viewer_shop_cards::ink(s,c,{212,sy-shift,16,16},x+dx-2,y,[](uint32_t v){return v!=0xae4d2c && v!=0x65452c;});
     label(c,d,x+dx+15,y,text,0xe7a634,0xcf8e3c,0x382818);
     if(disabled){
         for(int j=y;j<y+16;++j)for(int i=x;i<x+w;++i){
             auto& p=c[j*width+i];
             p=fade(p,10);
         }
-    }else if(!shift)target(hits,{x,y,w,16},{199,sy+3,40,16});
+    }else if(!shift)target(hits,{x,y,w,16},{200,sy+3,40,16});
 }
 
 inline void name_bar(Canvas& c,Screen s,Layout& hits,bool ready){
@@ -169,14 +177,16 @@ inline void name_bar(Canvas& c,Screen s,Layout& hits,bool ready){
     if(top>171)return;
     rounded(c,196,15,165,22,5,0xe79e4d);
     for(int i=0;i<9;i++){
-        const int x=202+17*i;
+        // The sixth cell crosses the DS centre; the ones after it are wholly on the right.
+        const int x=202+17*i,sx=57+14*i+(i>5);
         rounded(c,x,18,15,16,1,0xb74f28);
-        viewer_shop_cards::ink(s,c,{57+14*i,top+2,12,16},x+1,18,
+        viewer_shop_cards::ink(s,c,{sx,top+2,i==5?13:12,16},x+1,18,
             [](unsigned v){return v==0xdfd7cf || v==0x3c1c1c || v==0xffbe00;});
-        if(ready)target(hits,{x,18,15,16},{57+14*i,168,12,16});
+        if(ready)target(hits,{x,18,15,16},{sx,168,12,16});
         // The animated gold triangle bobs independently of the underline.
         for(int y=155;y<=166;++y){
-            if(at(s,62+i*14,y)!=0xffbe00 && at(s,62+i*14,y)!=0xffc714)continue;
+            const auto tip_color=at(s,62+i*14+(i>4),y);
+            if(tip_color!=0xffbe00 && tip_color!=0xffc714)continue;
             const int tip=y-155;
             for(int j=0;j<5;j++)band(c,x+2+j,7+tip+j,11-2*j,1,0x4d2c1c);
             for(int j=0;j<4;j++)band(c,x+4+j,7+tip+j,7-2*j,1,0xffcf45);
@@ -187,7 +197,7 @@ inline void name_bar(Canvas& c,Screen s,Layout& hits,bool ready){
 
 inline void keyboard(Canvas& c,const DrawData& d,Screen s,int rows,Layout& hits){
     hits.pieces.clear();
-    title(c,d,"Name your character.");
+    title(c,d,d.word(viewer_words::name_character));
     // Slide over black until the field and the keyboard have arrived.
     const int shift=168-rows;
     const bool ready=shift==0;
@@ -205,18 +215,18 @@ inline void keyboard(Canvas& c,const DrawData& d,Screen s,int rows,Layout& hits)
     }
     if(shift<=24){
         for(int n=0;n<2;n++){
-            const Rect source{12+160*n,24-shift,18,15};
+            const Rect source{12+161*n,24-shift,18,15};
             copy(s,{source,25+219*n,46},c);
             if(ready)hits.map(source,25+219*n,46);
         }
     }
     for(int row=0;row<6;row++)for(int col=0;col<10;col++){
-        const int x=24+24*col,y=69+20*row,sx=16+17*col,sy=47+18*row-shift;
+        const int x=24+24*col,y=69+20*row,sx=16+17*col+(col>6),sy=47+18*row-shift;
         const bool on=ready && at(s,sx,sy)==0xffae3c;
         rounded(c,x,y,23,19,2,on?0xffed85:0x58251d);
         rounded(c,x+1,y+1,21,17,1,on?0xffaf27:0xcb804b);
         rounded(c,x+1,y+2,21,16,1,on?0xbd5826:0xa4492a);
-        viewer_shop_cards::ink(s,c,{sx+2,sy+1,13,16},x+5,y+1,
+        viewer_shop_cards::ink(s,c,{sx+2,sy+1,col==6?14:13,16},x+5,y+1,
             [](unsigned v){return v==0xdfd7cf || v==0x3c1c1c;});
         if(ready)target(hits,{x,y,23,19},{sx+2,sy+2,13,14});
     }
@@ -238,7 +248,8 @@ inline void keyboard(Canvas& c,const DrawData& d,Screen s,int rows,Layout& hits)
 struct NamePrompt {
     Canvas behind;
     bool clean=false;
-    void reset(){clean=false;behind.clear();}
+    uint32_t question=0; // the game's window drawn over the keys, or 0; the message layer leaves it to this page
+    void reset(){clean=false;question=0;behind.clear();}
 
     static Rect bounds(viewer_shop::Ram r){
         const auto manager=r.u32(0x021299ec),n=r.u32(manager);
@@ -264,6 +275,7 @@ struct NamePrompt {
     }
     void draw(Canvas& c,const DrawData& d,Screen s,int rows,Layout& hits,viewer_shop::Ram ram){
         const Rect box=rows==168?bounds(ram):Rect{};
+        question=box.w?ram.u32(ram.u32(viewer_message_windows::window_manager_pointer)):0;
         if(!box.w){
             keyboard(c,d,s,rows,hits);
             behind.clear();clean=rows==168;
@@ -273,7 +285,7 @@ struct NamePrompt {
         if(behind.empty()){
             if(!clean || c.size()!=width*height){
                 // A snapshot can load directly into the question.
-                title(c,d,"Name your character.");
+                title(c,d,d.word(viewer_words::name_character));
                 name_bar(c,s,hits,false);
             }
             behind=c;
@@ -301,8 +313,8 @@ struct NamePrompt {
 // Only the leading four rows of the name strip remain visible at the two
 // ends of the slide. Cover them only on the otherwise blank frame.
 inline bool strip_only(Screen s){
-    return at(s,49,188)==0xe79e4d && at(s,191,188)==0xae6534 &&
-           at(s,57,191)==0xd76534 && at(s,193,191)==0xe79e4d &&
+    return at(s,49,188)==0xe79e4d && at(s,192,188)==0xae6534 &&
+           at(s,57,191)==0xd76534 && at(s,194,191)==0xe79e4d &&
            std::none_of(s,s+187*256,[](uint32_t p){return p&0xffffffu;});
 }
 

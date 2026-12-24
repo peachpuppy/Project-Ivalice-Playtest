@@ -94,7 +94,6 @@ inline bool empty_field_edges(const uint32_t* lower,const Hidden& hidden={}){
             if(x>=field_source_x && x<field_source_x+field_width)continue;
             if(hidden(x,y))continue;
             const auto p=px(lower,x,y);
-            if(x==255 && p==0)continue; // Last column of the 3D plane.
             if(std::find(colours.begin(),colours.begin()+n,p)==colours.begin()+n)return false;
         }
     }
@@ -115,10 +114,10 @@ inline void lower_piece(Canvas& c,Layout& hits,const uint32_t* lower,Rect r,int 
 }
 // Pick a blank native column between the title and its numerical fields.
 // Preserve the full header if there is no such column in a longer title.
-inline int split_header(const uint32_t* lower){
-    for(int x=141;x>=112;--x){
+inline int split_header(const uint32_t* lower,int rows=31){
+    for(int x=142;x>=112;--x){
         bool blank=true;
-        for(int y=0;y<31 && blank;++y){
+        for(int y=0;y<rows && blank;++y){
             const auto p=px(lower,x,y);
             for(int i=-3;i<=3;++i){
                 const auto q=px(lower,x+i,y);
@@ -144,7 +143,7 @@ inline bool plain_floor(const uint32_t* lower,Rect area,const Hidden& hidden={})
     for(int y=area.y;y<area.y+area.h;++y)for(int x=area.x;x<area.x+area.w;++x){
         if(hidden(x,y))continue;
         const auto p=px(lower,x,y);
-        if(!floor_colour(p) && !(x==255 && p==0))return false;
+        if(!floor_colour(p))return false;
     }
     return true;
 }
@@ -156,10 +155,10 @@ inline bool draw(Canvas& c,Layout& hits,const uint32_t* upper,const uint32_t* lo
     if(roster<0 || !empty_field_edges(lower,hidden))return false;
     const bool place=stage==LayoutStage::place;
     if(place && (!plain_floor(lower,{0,32,34,38},hidden) || !plain_floor(lower,{126,160,4,32},hidden) ||
-                 !plain_floor(lower,{223,32,33,12},hidden) || !plain_floor(lower,{223,64,33,6},hidden)))return false;
-    if(!place && !plain_floor(lower,{198,160,25,32},hidden))return false;
+                 !plain_floor(lower,{224,32,32,12},hidden) || !plain_floor(lower,{224,64,32,6},hidden)))return false;
+    if(!place && !plain_floor(lower,{198,160,26,32},hidden))return false;
     // A browsed unit's portrait fills the left columns; take the floor's
-    // phase from columns that are always plain floor (not the black last one).
+    // phase from columns that are always plain floor (192-223).
     floor(c,lower,hidden.face?192:0);
     const int split=split_header(lower);
     if(split<0){
@@ -171,9 +170,9 @@ inline bool draw(Canvas& c,Layout& hits,const uint32_t* upper,const uint32_t* lo
     }
     if(place){
         // Capacity/destination on the left, original Back tab at the right.
-        // The native banner is entirely within the first 223 columns.
+        // The native banner is entirely within the first 224 columns.
         lower_piece(c,hits,lower,{34,32,189,38},7,37,hidden);
-        lower_piece(c,hits,lower,{223,44,33,20},351,32);
+        lower_piece(c,hits,lower,{224,44,32,20},352,32);
     }else{
         // The original also shows the leader prompt, its selector and six
         // suitability indicators. Keep this entire row above the party card.
@@ -188,7 +187,7 @@ inline bool draw(Canvas& c,Layout& hits,const uint32_t* upper,const uint32_t* lo
         // possible for a tutorial to occupy the bottom before then: the
         // caller keeps both original screens throughout that modal.
         lower_piece(c,hits,lower,{0,160,198,32},0,184);
-        lower_piece(c,hits,lower,{223,160,33,32},351,34);
+        lower_piece(c,hits,lower,{224,160,32,32},352,34);
     }
     const int y=place?52:75;
     viewer_clan::rounded(c,card_x,y,roster_width+6,132,4,0x53372b);
@@ -205,7 +204,7 @@ inline bool draw(Canvas& c,Layout& hits,const uint32_t* upper,const uint32_t* lo
     if(hidden.box.w){
         // The native question, whole, where the field puts it; its answers stay tappable.
         const Rect b{hidden.box.x-2,hidden.box.y-2,hidden.box.w+4,hidden.box.h+4};
-        lower_piece(c,hits,lower,b,b.x-field_source_x,b.y+9);
+        lower_piece(c,hits,lower,b,std::max(0,b.x-field_source_x),b.y+9);
     }
     if(hidden.face){
         // The browsed unit's portrait, name/HP plate and A/R tabs stay together as the

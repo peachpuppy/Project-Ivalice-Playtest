@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools'))
 import tester_recipe as R  # noqa: E402
+import export_tester_recipe as E  # noqa: E402
 
 
 class RecipeRules(unittest.TestCase):
@@ -111,10 +112,43 @@ class RecipeRules(unittest.TestCase):
 
     def test_exclusions(self):
         for name in ('rowcounts-s2a-walk.txt', 'gx18-trace-nat.bin', 'cmp-offline-summary.json',
-                     'player-save-native-build-81.json', 'observed-overlay-root.json', 'blocks_cpu0_rows.c'):
+                     'player-save-native-build-81.json', 'observed-overlay-root.json', 'table-overlay-roots.json', 'blocks_cpu0_rows.c'):
             self.assertTrue(R.EXCLUDED.match(name), name)
         for name in ('rowcounts-c952-walk.txt', 'copy_cpu0_1.toml', 'regions_cpu0_rows.c', 'preparation.json'):
             self.assertFalse(R.EXCLUDED.match(name), name)
+
+
+class DerivedRecipe(unittest.TestCase):
+    """export_tester_recipe.py --base-recipe: old banks must be the same bytes; only new ones are translated."""
+
+    def setUp(self):
+        self.data = {'a.toml': b't', 'a.bin': b'b', 'a.c': b'c', 'p.inc': b'one', 'n.toml': b'n', 'n.bin': b'b', 'n.c': b'd'}
+        sha = lambda name: R.sha256(self.data[name])
+        old_bank = {'bank': 'a', 'config': 'a.toml', 'bin': 'a.bin', 'files': {'a.c': {'restrict': True, 'newline': 'lf', 'patch': 'a.c.patch.json'}}}
+        self.base = ({'files': {'a.toml': {'kind': 'text', 'sha256': sha('a.toml')}, 'a.bin': {'kind': 'rom', 'offset': 4, 'sha256': sha('a.bin')},
+                                'a.c': {'kind': 'translate', 'bank': 'a', 'sha256': sha('a.c')},
+                                'p.inc': {'kind': 'text', 'sha256': 'other PC', 'template_sha256': 'T'}},
+                      'banks': [old_bank]}, {'a.c.patch.json': b'[]'})
+        self.files = {'a.toml': {'kind': 'text', 'sha256': sha('a.toml')}, 'a.bin': {'kind': 'rom', 'offset': 9, 'sha256': sha('a.bin')},
+                      'p.inc': {'kind': 'text', 'sha256': 'this PC', 'template_sha256': 'T'}, 'n.toml': {'kind': 'text', 'sha256': sha('n.toml')}}
+        self.banks = [{'bank': n, 'config': n + '.toml', 'bin': n + '.bin', 'files': {n + '.c': {}}} for n in 'an']
+
+    def test_only_new_banks_are_left(self):
+        stored = {}
+        todo = E.reuse_base(self.base, self.data, self.files, self.banks, stored)
+        self.assertEqual([b['bank'] for b in todo], ['n'])
+        self.assertEqual(stored, {'a.c.patch.json': b'[]'})
+        self.assertEqual(self.files['a.bin']['offset'], 4)
+        self.assertEqual(self.files['p.inc']['sha256'], 'other PC')
+
+    def test_a_changed_or_missing_base_file_stops(self):
+        for name in ('a.toml', 'a.bin', 'a.c'):
+            with self.assertRaises(SystemExit):
+                E.reuse_base(self.base, dict(self.data, **{name: b'x'}), dict(self.files), self.banks, {})
+        with self.assertRaises(SystemExit):
+            E.reuse_base(self.base, self.data, self.files, self.banks[1:], {})
+        with self.assertRaises(SystemExit):
+            E.reuse_base(self.base, {k: v for k, v in self.data.items() if k != 'p.inc'}, self.files, self.banks, {})
 
 
 class PublishedRecipe(unittest.TestCase):

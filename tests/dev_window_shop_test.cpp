@@ -62,15 +62,23 @@ static void put(std::vector<uint32_t>& s,int x,int y,uint32_t c){s[static_cast<s
 static void check_ability_arrows(){
     // An authored list: the 53 letters, then up and down arrows (3 UTF-8 bytes each) and an accent.
     std::vector<uint8_t> mem(ram_size,0);
-    const char list[]=" ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\xe2\x86\x91\xe2\x86\x93\xc3\x80";
+    const char list[]=" ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\xe2\x86\x91\xe2\x86\x93\xc3\x80\xc3\xba\xc5\x93\xc4\x80";
     const uint32_t at=ram_base+0x00340000;
     std::memcpy(&mem[at-ram_base],list,sizeof(list));
     const Ram r{mem.data()};
     const uint8_t up=static_cast<uint8_t>(charset_head_len+1),down=up+1,accent=up+2;
-    CHECK(ability_char(r,at,up)==symbol_up && ability_char(r,at,down)==symbol_down);
-    CHECK(ability_char(r,at,accent)=='?' && ability_char(r,at,1)==' ' && ability_char(r,at,2)=='A');
-    CHECK(charset_char(r,at,up)=='?' && charset_char(r,at,down)=='?');   // other text keeps its old fallback
-    CHECK(ability_char(r,0,up)=='?' && ability_char(r,at,0)=='?');
+    CHECK(charset_char(r,at,up)==symbol_up && charset_char(r,at,down)==symbol_down);
+    CHECK(charset_char(r,at,1)==' ' && charset_char(r,at,2)=='A');
+    // A grave, u acute and oe keep their accent; A macron is not in the game's font.
+    CHECK(charset_char(r,at,accent)=='\xC0' && charset_char(r,at,accent+1)=='\xFA' && charset_char(r,at,accent+2)=='\x9C');
+    CHECK(charset_char(r,at,accent+3)=='?');
+    // The small font has no accents: the plain letter, never '?', and every letter finds one.
+    CHECK(glyph('\xC0')==glyph('A') && glyph('\xFA')==glyph('u') && glyph('\x9C')==glyph('o') && glyph('\xD1')==glyph('N'));
+    for(int c=0xC0;c<=0xFF;++c)CHECK(glyph(static_cast<char>(c))!=glyph('?'));
+    CHECK(glyph('\x97')==glyph('-') && glyph('\x96')==glyph('-') && glyph('\x8C')==glyph('O'));
+    // The battle's Unit Info draws the R and P abilities' names in it: five end with an arrow, one Spanish name has "=".
+    for(char c:{symbol_up,'='})CHECK(glyph(c)!=glyph('?') && glyph(c)->c==c);
+    CHECK(charset_char(r,0,up)=='?' && charset_char(r,at,0)=='?');
 }
 
 int main(){
@@ -123,17 +131,24 @@ int main(){
         CHECK(!buy_list(other.data()) && !item_top(other.data()));
         // v0.4: the Unit Info menu's Item List (blue list; the shop's and fitting room's are orange).
         auto unit_items=screen(0x203886);
-        put(unit_items,70,39,0x3865ba);put(unit_items,200,39,0x3865ba);put(unit_items,8,12,0x000000);put(unit_items,246,12,0x000000);put(unit_items,250,12,0xe7a634);
+        put(unit_items,70,39,0x3865ba);put(unit_items,200,39,0x3865ba);put(unit_items,8,12,0x000000);put(unit_items,247,12,0x000000);put(unit_items,251,12,0xe7a634);
         CHECK(item_list(unit_items.data()) && !buy_list(unit_items.data()) && !item_list(lower.data()) && !item_list(other.data()));
         // Every Item List screen (owner): the hint and sort boxes dim the list; R shows the item card;
         // L puts the game's job page on the upper screen.
         auto dimmed=screen(0x0c183c);
-        put(dimmed,250,12,0x694d18);put(dimmed,200,36,0x247d86);put(dimmed,196,150,0x142830);put(dimmed,250,150,0x142830);
+        put(dimmed,251,12,0x694d18);put(dimmed,200,36,0x247d86);put(dimmed,196,150,0x142830);put(dimmed,250,150,0x142830);
         CHECK(item_list_dimmed(dimmed.data()) && !item_list(dimmed.data()) && !item_list_dimmed(unit_items.data()));
         const auto& card=info; // R "Item Info": the same game card as the shop's Item Info page
         auto jobs_top=screen(0x185161);
         for(int x=0;x<256;++x)for(int y=176;y<192;++y)put(jobs_top,x,y,0x001841);
         CHECK(item_jobs(jobs_top.data()) && !item_jobs(upper.data()) && !item_top(jobs_top.data()));
+        {   // Jobs that can equip the item have a red cell with a dark end; the footer's words may cover its middle.
+            auto red=jobs_top;
+            for(const auto& at:std::array<std::array<int,2>,3>{{{0,4},{192,4},{0,100}}})
+                for(int y=at[1];y<at[1]+11;++y)for(int x=at[0];x<at[0]+64;++x)put(red,x,y,x<at[0]+60?0xd35138:0x001841);
+            for(int x=68;x<190;++x)for(int y=177;y<186;++y)put(red,x,y,0xfbdb79);
+            CHECK(item_jobs(red.data()) && !item_jobs(screen(0xd35138).data()));
+        }
         {   // The tracker shows the panel for it (pixel route, no merchant list in RAM) and marks it.
             Tracker it_list;
             for(int i=0;i<3;++i)it_list.update(upper.data(),unit_items.data(),nullptr);
@@ -152,6 +167,19 @@ int main(){
             CHECK(it_list.active && it_list.unit_list && !it_list.jobs_page);
             for(int i=0;i<100;++i)it_list.update(other.data(),other.data(),nullptr);      // left the list
             CHECK(!it_list.active && !it_list.unit_list && !it_list.jobs_page);
+        }
+        {   // The panel is see-through: behind some units its last row has another blue (0x2c4992, Dec 22), and a second
+            // visit had no values. The game's memory says that the list is up, one picture before the screens show it.
+            auto seen=unit_items;for(int x=0;x<256;++x){put(seen,x,110,0x2c4992);for(int d=1;d<=5;++d)put(seen,x,110+d,0x9eaa75);}
+            CHECK(!item_list(seen.data()));
+            Tracker again;again.update(upper.data(),seen.data(),nullptr,true,true);
+            CHECK(!again.active);
+            again.update(upper.data(),seen.data(),nullptr,true,true);
+            CHECK(again.active && again.unit_list);
+            again.leave();again.update(upper.data(),seen.data(),nullptr,true,false);
+            CHECK(!again.active); // nothing of the last visit
+            again.update(seen.data(),seen.data(),nullptr,true,true);again.update(seen.data(),seen.data(),nullptr,true,true);
+            CHECK(again.active && again.unit_list); // the upper screen is still dark: the values come with the list
         }
         {   // The first visit opens on the hint box: the panel shows from there.
             Tracker hint;
@@ -237,18 +265,31 @@ int main(){
         CHECK(merchant.reserve_layout() && merchant.visit.mode==Mode::buy && !merchant.item.ok);
         merchant.update(upper.data(),lower.data(),ram.data());
         CHECK(merchant.item.ok && merchant.item.id==14);
+        CHECK(!merchant.player_left);
+        w32(widget+0x78,0x107);      // the list makes room for Item Info
+        merchant.update(other.data(),other.data(),ram.data());
+        CHECK(!merchant.player_left);
+        w32(widget+0x78,0x127);      // B: it closes, and still stands at its place
+        merchant.update(other.data(),other.data(),ram.data());
+        CHECK(merchant.player_left && merchant.reserve_layout());
+        w32(widget+0x78,7);
         w32(list_widget_ptr_addr,0); // exiting: the list is still alive
         merchant.update(other.data(),other.data(),ram.data());
-        CHECK(merchant.reserve_layout());
+        CHECK(merchant.reserve_layout() && merchant.player_left);
         w32(list_ptr_addr,0); // counter, retained ID is still Dagger
         merchant.update(other.data(),other.data(),ram.data());
-        CHECK(!merchant.reserve_layout() && !merchant.item.ok);
+        CHECK(!merchant.reserve_layout() && !merchant.item.ok && !merchant.player_left);
         w32(list_ptr_addr,sell);w32(sell+4,1);w32(list_widget_ptr_addr,widget);
         merchant.update(other.data(),other.data(),ram.data());
         CHECK(merchant.reserve_layout() && merchant.visit.mode==Mode::sell && !merchant.item.ok);
         w32(selected_item_addr,200);
         merchant.update(upper.data(),lower.data(),ram.data());
         CHECK(merchant.item.ok && merchant.item.id==200);
+        group(0x02338000,item_name_count,{{14,"Dagger"},{412,"Potion"}});
+        w32(selected_item_addr,412); // the Items tab: no equipment, but it has a name
+        merchant.update(upper.data(),lower.data(),ram.data());
+        CHECK(merchant.item.ok && merchant.item.plain && std::strcmp(merchant.item.name,"Potion")==0);
+        w32(selected_item_addr,200);
         w32(list_ptr_addr,0);
         merchant.update(other.data(),other.data(),ram.data()); // fitting room
         CHECK(!merchant.reserve_layout() && !merchant.item.ok);

@@ -56,6 +56,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "dev_unit_pages.hpp"
 #include "dev_window_shop.hpp"
 #include "dev_ui_fade.hpp"
 #include "dev_window_law.hpp" // the game's text with inline element icons (effect lines)
@@ -67,9 +68,34 @@ using viewer_shop::Ram;
 using viewer_shop::Item;
 
 constexpr uint32_t unit_ptr_addr=0x02132648u,fitting_room_step_addr=0x021326D4u,fitting_room_flag_addr=0x02132434u;
+
+// The step (fitting_room_step_addr) is 1 on the shop's list. It is 0 where the player chooses a unit, but also for about 25
+// pictures after L has closed the jobs table: the game loads the unit's page again, and the list has not gone anywhere.
+// The list itself tells the two apart. The game makes it for the visit and closes it when the player leaves.
+inline bool is_choosing_an_item(const Ram& ram) {
+    constexpr uint32_t on_the_list = 1;
+    constexpr uint32_t on_the_units_or_loading = 0;
+    const uint32_t step = ram.u32(fitting_room_step_addr);
+    const bool has_list = ram.u32(viewer_shop::list_ptr_addr) != 0 && !viewer_shop::is_list_closed(ram);
+    return step == on_the_list || (step == on_the_units_or_loading && has_list);
+}
+// With B from the shop's list to the unit's items the step is 0 as well for a while, and no unit is shown then. Where the
+// player chooses a unit, the game has a part for the page with that unit's numbers.
+constexpr uint32_t unit_numbers_part = 0x020e34a4u;
+inline bool has_unit_page(const Ram& ram) {
+    for (const viewer_parts::OpenPart& part : viewer_parts::open_parts(ram)) {
+        if (part.kind == unit_numbers_part && !viewer_parts::part(ram, part.object).closing) {
+            return true;
+        }
+    }
+    return false;
+}
 constexpr uint32_t roster_addr=0x0212B120u,unit_record_size=0x11Cu;
 constexpr int roster_slots=32;   // the active party is the first 8; the rest stay plausible
 constexpr int unit_name_count=779,equipment_slots=5;
+// Unit 1 is the hero, whom the player names at the start: the list of names only has the suggestion for that keyboard.
+constexpr uint32_t hero_name_addr=0x0212B0CCu;
+constexpr int hero_name_id=1,hero_name_bytes=20;
 constexpr int icon_row_h=16; // an equipment row with the game's 16x16 item icon
 constexpr uint32_t job_table_addr=0x022F5E40u,job_row_size=72u,job_a_ability_set=0x2Eu;
 constexpr uint32_t job_move=0x11u,job_jump=0x12u; // the job's Move and Jump (Soldier 4/2, Thief 4/3: as on the game's page)
@@ -88,12 +114,19 @@ constexpr const char* stat_name[shown_stats]={"Evasion","Speed","Attack","Defens
 // battle's own array, each listed in the game's battle unit list while it is on the field.
 constexpr uint32_t battle_records_addr=0x02129FB4u,battle_unit_list_addr=0x021310B0u;
 constexpr int battle_record_slots=12,battle_unit_list_count=16;
+// A unit that asks to join the clan after a battle ("Someone wants to join the clan!"). It has no place in the roster yet:
+// the game keeps it in a record of its own, in the same form, and copies it into the first free place after "Yes"
+// (memory of a recording, 2026-12-23: the same values here at the question and in the ninth place afterwards).
+constexpr uint32_t recruit_addr = 0x02143cccu;
+
 struct Unit {
     bool ok=false;
+    bool is_recruit=false;                // not in the clan yet: its pages offer no Item List and no other unit
     bool roster=true;                     // false: a battle unit outside the roster (Attack and Evasion not shown)
     uint32_t record=0;
     int job=0,level=0,hp=0,max_hp=0,mp=0,max_mp=0,name_id=0,speed=0;
     int unit_number=0,exp=0;              // the page's "01" and EXP. (0..99)
+    int mvp=0;                            // how many times MVP (0..20): the page's monument
     int move=0,jump=0;                    // the job's Move and Jump (before equipment)
     int race=0;                           // the job's race (picks the medallion's head; 0 = unknown)
     int evasion_base=0;                   // Evasion besides the equipment's (from the game's own page values)
@@ -115,7 +148,8 @@ inline bool battle_record_ok(const Ram& r,uint32_t p){
 }
 inline Unit read_unit(const Ram& r,uint32_t p){
     Unit u;
-    const bool roster=record_ok(r,p);
+    u.is_recruit = p == recruit_addr && r.ok(p, unit_record_size);
+    const bool roster = record_ok(r, p) || u.is_recruit; // its page has the values of a unit of the clan
     if(!roster && !battle_record_ok(r,p))return u;
     u.roster=roster;
     u.record=p;
@@ -126,7 +160,7 @@ inline Unit read_unit(const Ram& r,uint32_t p){
         const int id=r.u16(p+0x44+2u*k);
         u.equipment[static_cast<size_t>(k)]=id>=1 && id<=viewer_shop::equipment_last?id:0;
     }
-    u.unit_number=r.u8(p+0x09);u.exp=r.u8(p+0x1B);
+    u.unit_number=r.u8(p+0x09);u.exp=r.u8(p+0x1B);u.mvp=r.u8(p+0x14);
     const uint32_t job_row=job_table_addr+static_cast<uint32_t>(u.job)*job_row_size;
     auto set_or_none=[](int v){return v>0 && v<ability_set_name_count?v:0;};
     auto ability_or_none=[](int v){return v>0 && v<viewer_shop::ability_name_count?v:0;};
@@ -181,16 +215,18 @@ inline int page_evasion(const Ram& r,int attack,int defense,int magick,int resis
 // Pixels of the presented screens: the blue Unit/Item Info page on the upper
 // screen (the same three points as viewer_hud's info page), and dark frames
 // (the fade between the shop room and the fitting room).
+// The first point is on the top row, above the unit's name: at 60,4 a name of about 11 letters covered it, and none of
+// our pages came up for that unit (recorded Dec 22).
 inline bool info_top(const uint32_t* upper){
     using viewer_shop::close_to;using viewer_shop::px;
-    return upper && close_to(px(upper,60,4),0x0082a2) && close_to(px(upper,200,4),0x00598a) && close_to(px(upper,128,20),0x002830);
+    return upper && close_to(px(upper,60,0),0x0082a2) && close_to(px(upper,200,4),0x00598a) && close_to(px(upper,128,20),0x002830);
 }
 // The same page while the game fades it in or out: its brightness 0..256 (0 =
 // not this page). The fade scales every colour alike, so the three points are
 // compared with the page's colours scaled by the level read from the first.
 inline int info_level(const uint32_t* upper){
     if(!upper)return 0;
-    const int b=static_cast<int>(viewer_shop::px(upper,60,4)&255);
+    const int b=static_cast<int>(viewer_shop::px(upper,60,0)&255);
     const int level=std::min(256,(b*256+81)/0xa2);
     if(level<16)return 0;
     auto scaled=[&](uint32_t rgb){
@@ -199,8 +235,31 @@ inline int info_level(const uint32_t* upper){
         return v;
     };
     using viewer_shop::close_to;using viewer_shop::px;
-    return close_to(px(upper,60,4),scaled(0x0082a2),14) && close_to(px(upper,200,4),scaled(0x00598a),14) &&
+    return close_to(px(upper,60,0),scaled(0x0082a2),14) && close_to(px(upper,200,4),scaled(0x00598a),14) &&
            close_to(px(upper,128,20),scaled(0x002830),14)?level:0;
+}
+// The same brightness where the page is already known to be this one. The game lets a gleam run along
+// the title bar, and for a picture it covers one of the three points (Item List back, 2980: the second
+// reads 143061 at level 115). Two that agree are enough here; info_level would answer "no page".
+// Almost black, the jobs table has the same colours: it read as this page at level 22 for a picture.
+inline int info_light(const uint32_t* upper){
+    constexpr int darkest_sure_level=32;
+    if(!upper)return 0;
+    using viewer_shop::px;
+    static constexpr struct {int x,y;uint32_t rgb;} points[3]={{60,0,0x0082a2},{200,4,0x00598a},{128,20,0x002830}};
+    for(int base=0;base<2;++base){
+        const int blue=static_cast<int>(points[base].rgb&255);
+        const int level=std::min(256,(static_cast<int>(px(upper,points[base].x,points[base].y)&255)*256+blue/2)/blue);
+        if(level<darkest_sure_level)continue;
+        int agree=0;
+        for(const auto& p:points){
+            uint32_t v=0;
+            for(int shift=0;shift<24;shift+=8)v|=static_cast<uint32_t>(static_cast<int>((p.rgb>>shift)&255)*level/256)<<shift;
+            agree+=viewer_shop::close_to(px(upper,p.x,p.y),v,8);
+        }
+        if(agree>=2)return level;
+    }
+    return 0;
 }
 // v0.4 (2026-11-30): Unit Info > Set Abilities shows the chosen set's ability
 // list (CATEGORY page, with MASTER marks) on the same blue page. That list is
@@ -344,6 +403,13 @@ struct Tracker {
     // The unit's own Evasion from the game's page values (page_evasion); false while not found.
     bool evasion_known=false;unsigned evasion_retry=0;
     static constexpr unsigned evasion_retry_frames=15;
+    // The game keeps its page values for one picture only while the page is still black. In English and French that is the
+    // picture in which the unit's address comes, in Spanish the one after it. So the first pictures are all looked at.
+    static constexpr unsigned evasion_first_tries = 8;
+    bool is_time_to_find_evasion() {
+        ++evasion_retry;
+        return evasion_retry <= evasion_first_tries || evasion_retry % evasion_retry_frames == 0;
+    }
     bool find_evasion(const Ram& r){
         if(!unit.roster){evasion_known=false;unit.evasion_base=0;return false;} // not shown for them
         int items=0;for(const Item& it:equipment)if(it.ok)items+=it.stat[viewer_shop::evasion];
@@ -371,7 +437,7 @@ struct Tracker {
     void read_page(const uint32_t* upper,int level){
         if(page_art && !digits_seeded){digits.seed(*page_art);digits_seeded=true;}
         // The unit's page (also on Change Jobs, whose change column lies right of the value cells).
-        if(!upper || level<256 || (step!=Step::choose_unit && step!=Step::change_job) || !info_top(upper)){page_stable=0;return;}
+        if(taking_ability_page || !upper || level<256 || (step!=Step::choose_unit && step!=Step::change_job) || !info_top(upper)){page_stable=0;return;}
         uint64_t h=1469598103934665603ull;
         for(int row=0;row<8;++row)for(int c=0;c<PageDigits::cells+1;++c){
             const PageDigits::Glyph g=PageDigits::cell(upper,row,c);
@@ -427,21 +493,72 @@ struct Tracker {
         if(++job_hold>job_hold_frames){job_hold=0;return false;}
         return true;
     }
+    // ---- Unit Info: another unit (L, R, a tap) ----------------------------------------------------
+    // The game changes its unit pointer one picture before it draws that unit's page, whole, in one picture.
+    // Until then the page's digits and icons are still the old unit's: so is everything shown here. The page's
+    // number and name (never the same for two units of the clan) tell when it has been drawn. On Change Jobs the page
+    // follows four pictures later (spare, Dec 22: L at 2430, the page at 2435).
+    uint64_t page_owner=0;      // number and name as drawn at the last update
+    unsigned unit_wait=0;
+    static constexpr unsigned unit_wait_frames=12;
+    static uint64_t owner_ink(const uint32_t* upper){
+        uint64_t h=1469598103934665603ull;
+        for(int y=0;y<14;++y)for(int x=0;x<118;++x){h^=upper[y*256+x]&0xffffffu;h*=1099511628211ull;}
+        return h;
+    }
+    bool unit_change_pending(const uint32_t* upper,int level,bool menu,uint32_t s,const Unit& u){
+        const bool page=upper && level>=256 && info_top(upper);
+        const uint64_t now=page?owner_ink(upper):0,before=page_owner;
+        page_owner=now;
+        const bool same_page=(s==0 && step==Step::choose_unit) || (s==viewer_jobs::change_jobs_step && step==Step::change_job);
+        if(!page || !before || !menu || !unit_menu || !same_page || !was_shown ||
+           !unit.ok || !unit.roster || !u.ok || !u.roster || u.record==unit.record || now!=before ||
+           ++unit_wait>unit_wait_frames){unit_wait=0;return false;}
+        return true;
+    }
+    // Set Abilities with L or R: the same one picture between the game's pointer and its page (number and name above).
+    bool ability_unit_pending(const uint32_t* upper,int level){
+        const bool page=upper && level>=256;
+        const uint64_t now=page?owner_ink(upper):0,before=page_owner;
+        page_owner=now;
+        if(!page || !before || now!=before || ++unit_wait>unit_wait_frames){unit_wait=0;return false;}
+        return true;
+    }
     void show(){
         if(complete()){active=true;was_shown=true;pending=0;}
         // A unit change while shown: kept (its two rows blank) only while the game is still redrawing
         // its page; once the page is settled and a value cannot be read, the game's page is shown.
         else active=was_shown && page_stable<page_stable_frames && ++pending<pending_frames;
     }
+    bool taking_ability_page=false; // this picture: a unit is taken over on Set Abilities, not on its own page
     void update(const uint32_t* upper,const uint32_t* lower,const uint8_t* ram){
+        taking_ability_page=false;
+        read(upper,lower,ram);
+        if(!taking_ability_page || !unit.ok)return;
+        // That page shows none of the unit's numbers, and its card needs only the record: no waiting for them.
+        active=was_shown=true;pending=0;
+        if(!set_abilities){set_abilities=true;++version;}
+        taking_ability_page=false;
+    }
+    // The Item List's upper screen has the colours of the unit's page, and after a look at the jobs of an item it also
+    // has the step of Change Equipment. No unit is shown there, and none may be taken over when the list closes: its
+    // card would be drawn in the light of the upper screen, which is still black then.
+    static bool is_item_list_at_equipment_step(const Ram& ram, uint32_t step) {
+        return step != 0 && viewer_unit_pages::items(ram).open;
+    }
+    void read(const uint32_t* upper,const uint32_t* lower,const uint8_t* ram){
         const Ram r{ram};
         if(!r.p){leave();return;}
         const uint32_t p=r.u32(unit_ptr_addr);
         const uint32_t s=r.u32(fitting_room_step_addr);
+        if (is_item_list_at_equipment_step(r, s)) {
+            leave();
+            return;
+        }
         const Unit u=read_unit(r,p);
         const bool menu=r.u32(fitting_room_flag_addr)==0;
-        const bool same_ability_page=active && u.record==unit.record && menu_state.shows_abilities();
-        menu_state=u.ok && u.roster && menu?viewer_jobs::read_unit_menu(r,s,same_ability_page):viewer_jobs::UnitMenuState{};
+        const bool same_ability_page=active && (u.record==unit.record || set_abilities) && menu_state.shows_abilities();
+        menu_state=u.ok && u.roster && !u.is_recruit && menu?viewer_jobs::read_unit_menu(r,s,same_ability_page):viewer_jobs::UnitMenuState{};
         // In the fitting room: its unit is set and the screens show its info
         // page (at any brightness while fading), the black between the shop
         // room and it (both screens dark), or a short redraw between steps.
@@ -450,19 +567,28 @@ struct Tracker {
         // with. v0.4 (lead, 2026-12-01: no snapping): when the drawn page is already up for this unit, the
         // layout stays and the game's own page is shown in the panel's place (shows_game_page); otherwise
         // the viewer's info-page layout shows it, as before.
-        if((menu_state.shows_abilities() && active && upper) || (level>0 && abilities_top(upper))){
-            if(!(active && u.ok && u.record==unit.record && s<=2)){leave();return;}
-            if(!set_abilities){set_abilities=true;++version;}
-            tracking=true;since_info=0;fade=level;
-            return;
+        const bool own_abilities=upper && menu_state.shows_abilities(); // a unit of the roster, by the game's own menu
+        if((own_abilities && (active || level>=256)) || (level>0 && abilities_top(upper))){
+            if(active && u.ok && u.record==unit.record && s<=2){
+                ability_unit_pending(upper,level);unit_wait=0; // remembers whose page is drawn
+                if(!set_abilities){set_abilities=true;++version;}
+                tracking=true;since_info=0;fade=level;
+                return;
+            }
+            // Another unit by L or R (or the page was up before this unit was read): taken over here. An empty slot
+            // has no category arrows, so abilities_top alone does not know this page.
+            if(!own_abilities || s!=0){leave();return;}
+            if(active && set_abilities && ability_unit_pending(upper,level))return;
+            taking_ability_page=true;
         }
-        if(set_abilities){set_abilities=false;++version;}
+        if(set_abilities && !taking_ability_page){set_abilities=false;++version;}
         const bool black=level==0 && dark(upper) && dark(lower);
         since_info=level>0?0:since_info<1000?since_info+1:since_info;
         const bool jobs=s==viewer_jobs::change_jobs_step; // Change Jobs: the same page with a change column
         const bool here=u.ok && (s<=2 || jobs) && viewer_shop::item_table_ok(r) &&
                         (level>0 || black || (tracking && since_info<=hold_frames));
         if(!here){leave();return;}
+        if(!taking_ability_page && unit_change_pending(upper,level,menu,s,u)){show();return;}
         tracking=true;
         if(level>0)fade=level;else if(black)fade=0;
         if(menu!=unit_menu){unit_menu=menu;++version;}
@@ -482,6 +608,7 @@ struct Tracker {
         for(int d:job_change.d)mix(static_cast<uint64_t>(static_cast<uint32_t>(d)));
         for(uint32_t o=0;o<0x54;o+=4)mix(r.u32(p+o));
         mix(static_cast<uint64_t>(u.a_ability_set_1));
+        if(u.name_id==hero_name_id)for(int o=0;o<hero_name_bytes;o+=4)mix(r.u32(hero_name_addr+static_cast<uint32_t>(o)));
         text.find_text(r);
         if(!viewer_shop::group_ok(r,unit_names,unit_name_count)){
             unit_names=0;
@@ -496,7 +623,7 @@ struct Tracker {
         mix(text.charset);mix(text.item_names);mix(text.ability_names);mix(text.job_names);mix(unit_names);mix(set_names);
         if(k!=key && job_change_pending(upper,level,r,u)){show();return;} // Change Jobs: the game's page is not redrawn yet
         if(k==key){ // the game writes its page values a few frames after the page appears
-            if(!evasion_known && ++evasion_retry%evasion_retry_frames==0 && find_evasion(r))++version;
+            if(!evasion_known && is_time_to_find_evasion() && find_evasion(r))++version;
             read_page(upper,level);show();
             return;
         }
@@ -538,13 +665,22 @@ struct Tracker {
             viewer_law::decode(r,text.charset,reinterpret_cast<const uint8_t*>(raw.data()),raw.size(),shown_effect_line.data(),effect_cap);
         }
         viewer_shop::decode(r,text.charset,unit_names,u.name_id,name,viewer_shop::name_cap);
+        if(u.name_id==hero_name_id && r.u8(hero_name_addr)){
+            int n=0;
+            for(int o=0;o<hero_name_bytes;++o){
+                const uint8_t b=r.u8(hero_name_addr+static_cast<uint32_t>(o));
+                if(!b || b>=0xC0)break;
+                name[n++]=viewer_shop::charset_char(r,text.charset,b);
+            }
+            name[n]=0;
+        }
         viewer_shop::decode(r,text.charset,text.job_names,u.job,job_name,viewer_shop::name_cap);
         {
             const int sets[2]={u.a_ability_set_1,u.a_ability_set_2},abilities[2]={u.r_ability,u.p_ability};
             for(int j=0;j<2;++j){
                 char* a=ability_line[static_cast<size_t>(j)].data();char* b=ability_line[static_cast<size_t>(j+2)].data();a[0]=b[0]=0;
                 if(sets[j])viewer_shop::decode(r,text.charset,set_names,sets[j],a,viewer_shop::name_cap);
-                if(abilities[j])viewer_shop::decode<viewer_law::panel_character>(r,text.charset,text.ability_names,abilities[j],b,viewer_shop::name_cap);
+                if(abilities[j])viewer_shop::decode(r,text.charset,text.ability_names,abilities[j],b,viewer_shop::name_cap);
             }
         }
         ++version;
@@ -644,7 +780,9 @@ inline InfoFit info_fit(int bottom,bool icons,int equipment_rows,int ability_row
     return found?best:last;
 }
 // Item icons to paint after the Unit Info recolouring (so the game's icon colours stay as they are).
-struct IconDraws {std::array<std::array<int,4>,equipment_slots+1> d{};int n=0;
+struct IconDraws {bool wide=false; // the blocks of render_wide: no change column, so the numbers may stand further right
+    bool words=true; // false: the page without its texts (dev_battle_unit_info.hpp writes them)
+    std::array<std::array<int,4>,equipment_slots+1> d{};int n=0;
     void add(int x,int y,int id,int pal){if(n<static_cast<int>(d.size()))d[static_cast<size_t>(n++)]={x,y,id,pal};}
     // The game's page sprites (painted after the recolouring too).
     struct Sprite {int x=0,y=0;viewer_shop::PageSprite s{0,0,0,0};};
@@ -680,6 +818,8 @@ inline void draw_info_page(const Tracker& t,const viewer_shop::Canvas& cv,int pw
     using namespace viewer_shop;
     const bool game_art=art && art->ok() && draws;
     const int l0=5,r1=pw-5,mid=pw/2,lc1=mid-4,rc0=mid+4,lh=page_row;
+    const bool words=!draws || draws->words;
+    auto text=[&](int x,int y,const char* s,uint32_t ink,int right){if(words)cv.text(x,y,s,ink,right);};
     auto sprite=[&](int x,int y,const PageSprite& s){if(game_art)draws->sprite(x,y,s);};
     auto header=[&](int x0,int x1,int y,const PageSprite* a,const PageSprite* b,const char* label){
         cv.box(x0-2,y+page_header_h-2,x1-x0+4,1,c_line);
@@ -696,9 +836,9 @@ inline void draw_info_page(const Tracker& t,const viewer_shop::Canvas& cv,int pw
         sprite(cx-12,cy-16,race_silhouette(t.unit.race));
         const int x0=4+36;
         int nx=x0;
-        if(t.unit.unit_number>0 || !t.unit.roster){char no[8];std::snprintf(no,sizeof no,"%02d",t.unit.unit_number);cv.text(x0,8,no,c_unit_number,r1);nx+=text_w(no)+3;}
-        cv.text(nx,8,name_or(t.name,"?"),c_bright,r1);
-        cv.text(x0+2,22,name_or(t.job_name,"?"),c_dim,r1);
+        if(t.unit.unit_number>0 || !t.unit.roster || t.unit.is_recruit){char no[8];std::snprintf(no,sizeof no,"%02d",t.unit.unit_number);text(x0,8,no,c_unit_number,r1);nx+=text_w(no)+3;}
+        text(nx,8,name_or(t.name,"?"),c_bright,r1);
+        text(x0+2,22,name_or(t.job_name,"?"),c_dim,r1);
     }
     // Lv. and EXP., HP, MP across the panel (the bars run to the right edge).
     int y=4+page_top_h;
@@ -711,16 +851,16 @@ inline void draw_info_page(const Tracker& t,const viewer_shop::Canvas& cv,int pw
     {
         const int vx=l0+text_w("EXP.")+3+text_w("999/999"); // the values' right edge (HP, MP)
         char lv[8],ex[8],v[16];std::snprintf(lv,sizeof lv,"%d",t.unit.level);std::snprintf(ex,sizeof ex,"%d",t.unit.exp);
-        cv.text(l0,y,"Lv.",c_exp_label,r1);cv.text(l0+text_w("Lv. 99")-text_w(lv),y,lv,c_bright,r1);
+        text(l0,y,"Lv.",c_exp_label,r1);text(l0+text_w("Lv. 99")-text_w(lv),y,lv,c_bright,r1);
         const int ex_x=l0+text_w("Lv. 99")+6;
-        cv.text(ex_x,y,"EXP.",c_exp_label,r1);
+        text(ex_x,y,"EXP.",c_exp_label,r1);
         const int exv=ex_x+text_w("EXP.")+2;
-        cv.text(exv,y,ex,c_bright,exv+text_w("99")+1);
+        text(exv,y,ex,c_bright,exv+text_w("99")+1);
         bar(exv+text_w("99")+3,y,t.unit.exp,100,c_exp_from,c_exp_to);y+=lh;
         std::snprintf(v,sizeof v,"%d/%d",t.unit.hp,t.unit.max_hp);
-        cv.text(l0,y,"HP",c_hp_label,r1);cv.text(vx-text_w(v),y,v,c_bright,vx+1);bar(vx+4,y,t.unit.hp,t.unit.max_hp,c_hp_fill,c_hp_fill);y+=lh;
+        text(l0,y,"HP",c_hp_label,r1);text(vx-text_w(v),y,v,c_bright,vx+1);bar(vx+4,y,t.unit.hp,t.unit.max_hp,c_hp_fill,c_hp_fill);y+=lh;
         std::snprintf(v,sizeof v,"%d/%d",t.unit.mp,t.unit.max_mp);
-        cv.text(l0,y,"MP",c_mp_label,r1);cv.text(vx-text_w(v),y,v,c_bright,vx+1);bar(vx+4,y,t.unit.mp,t.unit.max_mp,c_mp_fill,c_mp_fill);
+        text(l0,y,"MP",c_mp_label,r1);text(vx-text_w(v),y,v,c_bright,vx+1);bar(vx+4,y,t.unit.mp,t.unit.max_mp,c_mp_fill,c_mp_fill);
     }
     // The eight stats (left) beside EQUIPMENT (right), split by a thin rule.
     y=page_columns_y;
@@ -728,20 +868,23 @@ inline void draw_info_page(const Tracker& t,const viewer_shop::Canvas& cv,int pw
     // Each stat: its value, and beside it (a fixed column, as on the game's page) the change the
     // tried item makes ("+2" / "-2"; blank when none).
     const bool trying=t.step==Step::try_item && t.shown.ok;
-    const int value_right=lc1-text_w("+99")-1;
+    int value_right=lc1-text_w("+99")-1;
+    // One fixed column, wide enough for the longest word beside three digits ("Resistance 999" was cut).
+    if(draws && draws->wide)for(viewer_shop::Stat st:page_stats)
+        value_right=std::max(value_right,l0+2+text_w(stat_label[st])-1+text_w("999")+1);
     for(viewer_shop::Stat st:page_stats){
         // Never a guessed number (see Tracker::value): the panel is only shown once every value is known.
         const int n=t.value(st);
         char v[8];number(v,n);
         if(n<0)v[0]=0; // only while the game redraws its page for the next unit (Tracker::show)
-        cv.text(l0+2,y,stat_label[st],c_text,value_right-text_w(v)-1);
-        cv.text(value_right-text_w(v)+1,y,v,c_page_value,value_right+2);
+        text(l0+2,y,stat_label[st],c_text,value_right-text_w(v)-1);
+        text(value_right-text_w(v)+1,y,v,c_page_value,value_right+2);
         if(trying){
             const int base=stat_value(t.unit,st,t.equipment),w=t.with_tried(st); // the change the item makes
-            if(n>=0 && w!=base){char d[8];number(d,w-base,true);cv.text(lc1-text_w(d)+1,y,d,w>base?c_page_up:c_page_down,lc1+2);}
+            if(n>=0 && w!=base){char d[8];number(d,w-base,true);text(lc1-text_w(d)+1,y,d,w>base?c_page_up:c_page_down,lc1+2);}
         }else if(t.step==Step::change_job){ // Change Jobs: the game's own change column for the highlighted job
             const int c=t.job_change.of(st);
-            if(n>=0 && c){char d[8];number(d,c,true);cv.text(lc1-text_w(d)+1,y,d,c>0?c_page_up:c_page_down,lc1+2);}
+            if(n>=0 && c){char d[8];number(d,c,true);text(lc1-text_w(d)+1,y,d,c>0?c_page_up:c_page_down,lc1+2);}
         }
         y+=lh;
     }
@@ -751,7 +894,7 @@ inline void draw_info_page(const Tracker& t,const viewer_shop::Canvas& cv,int pw
     auto pal_of=[&](int id){return memory?memory->get(id):0;};
     if(trying){ // as on the game's page: only the item being tried on
         if(with_icons)draws->add(rc0,y+1,t.shown.id,pal_of(t.shown.id));
-        cv.text(rc0+18,y+5,name_or(t.shown.name,"?"),c_bright,r1);
+        text(rc0+18,y+5,name_or(t.shown.name,"?"),c_bright,r1);
     }else for(int slot=0;slot<equipment_slots;++slot){
         const Item& it=t.equipment[static_cast<size_t>(slot)];
         if(!it.ok){
@@ -761,7 +904,7 @@ inline void draw_info_page(const Tracker& t,const viewer_shop::Canvas& cv,int pw
             const bool hovered=t.step==Step::choose_slot && t.shown.ok && it.id==t.shown.id;
             if(hovered)cv.bullet(rc0-4,y+5);
             if(with_icons)draws->add(rc0,y+1,it.id,pal_of(it.id));
-            cv.text(rc0+18,y+5,name_or(it.name,"?"),hovered?c_bright:c_text,r1);
+            text(rc0+18,y+5,name_or(it.name,"?"),hovered?c_bright:c_text,r1);
         }
         y+=page_item_row;
     }
@@ -777,14 +920,14 @@ inline void draw_info_page(const Tracker& t,const viewer_shop::Canvas& cv,int pw
             const int kind=viewer_shop::ability_kind(t.shown.ability[static_cast<size_t>(k)]);
             const PageSprite& s=kind==viewer_shop::r_ability?sprite_tag_r:kind==viewer_shop::p_ability?sprite_tag_p:sprite_tag_a;
             if(game_art)sprite(l0,y,s);else cv.tag(l0+3,y+4,kind);
-            cv.text(l0+19,y+4,name_or(t.shown.ability_name[static_cast<size_t>(k)].data(),"?"),c_bright,r1);
+            text(l0+19,y+4,name_or(t.shown.ability_name[static_cast<size_t>(k)].data(),"?"),c_bright,r1);
             y+=page_tag_row;
         }
         y=page_abilities_y+page_header_h+4*page_tag_row;
     }else for(int k=0;k<4;++k){
         if(game_art)sprite(l0,y,*tag_sprite[k]);else cv.tag(l0+3,y+4,kinds[k]);
         const char* line=t.ability_line[static_cast<size_t>(k)].data();
-        if(line[0])cv.text(l0+19,y+4,line,c_bright,r1);
+        if(line[0])text(l0+19,y+4,line,c_bright,r1);
         y+=page_tag_row;
     }
     // The equipment's effects, in the game's own lines (no header: each line says what it is).
@@ -856,7 +999,7 @@ inline void draw_panel(const Tracker& t,uint32_t* out,int pw,int ph,const viewer
         char lv[16];std::snprintf(lv,sizeof lv,"Lv. %d",t.unit.level); // the DS Unit Info wording
         const int w=text_w(lv);
         int nx=left;
-        if(!trying && (t.unit.unit_number>0 || !t.unit.roster)){ // the page's unit number ("01"; a guest's "00")
+        if(!trying && (t.unit.unit_number>0 || !t.unit.roster || t.unit.is_recruit)){ // the page's unit number ("01"; a guest's "00")
             char no[8];std::snprintf(no,sizeof no,"%02d",t.unit.unit_number);
             cv.text(left,y+1,no,c_unit_number,right-w-3);nx+=text_w(no)+3;
         }
@@ -998,14 +1141,15 @@ using viewer_shop::unit_info_colours;using viewer_shop::unit_info_colour; // the
 // card still looks for the game's tab.
 constexpr uint32_t c_tab_edge=0x652c0c,c_tab_light=0xffcf55,c_tab_body=0xe7a634,c_tab_shade=0xae5d14,c_tab_black=0x000000;
 // Is the game's bottom tab ("(X) Item List", rows 177..190) at the play screen's lower right? Its top edge,
-// highlight, body, lower shade and bottom edge along the right end (all 14 rows).
+// highlight, body, lower shade and bottom edge along the right end (all 14 rows). The body only at the very end: a longer
+// label (Spanish) has its letters up to column 250.
 inline bool x_tab_at_bottom(const uint32_t* lower){
     using viewer_shop::close_to;using viewer_shop::px;
     if(!lower)return false;
     for(int x:{236,246,254})
         if(!close_to(px(lower,x,177),c_tab_edge,8) || !close_to(px(lower,x,178),c_tab_light,8) ||
-           !close_to(px(lower,x,182),c_tab_body,8) || !close_to(px(lower,x,189),c_tab_shade,8) || !close_to(px(lower,x,190),c_tab_black,8))return false;
-    return true;
+           !close_to(px(lower,x,189),c_tab_shade,8) || !close_to(px(lower,x,190),c_tab_black,8))return false;
+    return close_to(px(lower,254,182),c_tab_body,8);
 }
 // v0.4 (lead, 2026-12-01): on the slot step (fitting room and Unit Info > Change Equipment) the game's own
 // upper page shows the highlighted item's abilities with AP progress, MASTER marks and the teaching job:
@@ -1028,8 +1172,8 @@ inline void empty_slot_brown(const viewer_shop::Canvas& cv,int x,int y,const vie
         if(v)cv.put(x+i,y+j,blend(c_slot_dark,c_slot_light,luma(art.rgb[static_cast<size_t>(s.pal*16+v)])-lo,std::max(1,hi-lo)));}
 }
 inline void render(const Tracker& t,uint32_t* out,int pw,int ph,const viewer_shop::ItemIcons* icons=nullptr,
-                   const viewer_shop::IconMemory* memory=nullptr,const viewer_shop::PageArt* art=nullptr,bool edge_fade=true){
-    IconDraws draws;
+                   const viewer_shop::IconMemory* memory=nullptr,const viewer_shop::PageArt* art=nullptr,bool edge_fade=true,bool words=true){
+    IconDraws draws;draws.wide=!edge_fade;draws.words=words;
     draw_panel(t,out,pw,ph,icons,memory,&draws,art);
     if(out && pw>0 && ph>0 && t.unit_menu)
         for(size_t i=0,n=static_cast<size_t>(pw)*static_cast<size_t>(ph);i<n;++i)out[i]=unit_info_colour(out[i]);
@@ -1064,6 +1208,7 @@ inline void render(const Tracker& t,uint32_t* out,int pw,int ph,const viewer_sho
 // are the page's own (render() into a page-sized buffer, then placed), so every value, icon, tag
 // and word is exactly as on the roster page.
 constexpr int wide_gap=4,wide_border=2;
+constexpr int wide_equipment_y=3,wide_abilities_y=page_columns_h+5;         // the right column's two headings
 constexpr int wide_page_h=page_columns_y+page_columns_h+4;                 // 191: header + stats
 static_assert(page_columns_h+5+(page_min_h-page_abilities_y)<=wide_page_h,"right column fits");
 inline int wide_page_w(int pw){return 2*pw+wide_gap;}
@@ -1078,11 +1223,11 @@ inline dev_ui_fade::Shape wide_shape(int w,int h){
     dev_ui_fade::Shape s;s.w=w;s.h=h;s.left=false;s.bottom=false;s.tr=dev_ui_fade::Corner::chamfer;return s; // owner: like the card's bottom-left
 }
 inline void render_wide(const Tracker& t,uint32_t* out,int pw,int ph,const viewer_shop::ItemIcons* icons=nullptr,
-                        const viewer_shop::IconMemory* memory=nullptr,const viewer_shop::PageArt* art=nullptr){
+                        const viewer_shop::IconMemory* memory=nullptr,const viewer_shop::PageArt* art=nullptr,bool words=true){
     const int ww=wide_page_w(pw),wh=wide_page_h;
     if(!out || pw<=0 || ph<page_min_h)return;
     std::vector<uint32_t> page(static_cast<size_t>(pw)*static_cast<size_t>(ph),0);
-    render(t,page.data(),pw,ph,icons,memory,art,false); // the plain page: render_wide adds its own edge
+    render(t,page.data(),pw,ph,icons,memory,art,false,words); // the plain page: render_wide adds its own edge
     const uint32_t bg=page[static_cast<size_t>(ph-3)*static_cast<size_t>(pw)+static_cast<size_t>(pw/2)];
     const uint32_t edge=page[static_cast<size_t>(ph/2)*static_cast<size_t>(pw)];
     for(size_t i=0,n=static_cast<size_t>(ww)*static_cast<size_t>(wh);i<n;++i)out[i]=bg;
@@ -1098,8 +1243,22 @@ inline void render_wide(const Tracker& t,uint32_t* out,int pw,int ph,const viewe
     const int half=pw/2,right=pw+wide_gap,b=wide_border;
     copy(b,b,pw-2*b,page_columns_y-b,b,b);                                                // header
     copy(b,page_columns_y,half-1-b,page_columns_h,b,page_columns_y);                      // stats
-    copy(half+2,page_columns_y-2,pw-b-half-2,page_columns_h+2,right,1);                   // EQUIPMENT
-    copy(b,page_abilities_y,pw-2*b,page_min_h-page_abilities_y,right,page_columns_h+5);   // ABILITIES
+    copy(half+2,page_columns_y-2,pw-b-half-2,page_columns_h+2,right,wide_equipment_y-2);                   // EQUIPMENT
+    copy(b,page_abilities_y,pw-2*b,page_min_h-page_abilities_y,right,wide_abilities_y);   // ABILITIES
+    // The page ends a long item name with a dot at its narrow column. Here the panel is free beside it: the whole name.
+    if(words && two_column_page(pw,ph))for(int slot=0;slot<equipment_slots;++slot){
+        const Item& it=t.equipment[static_cast<size_t>(slot)];
+        const int room=pw-5-(half+4+18);
+        if(!it.ok || viewer_shop::text_w(it.name)-1<=room)continue;
+        const int x=right+20,y=wide_equipment_y+page_header_h+5+slot*page_item_row;
+        const viewer_shop::Canvas cv{out,ww,wh};
+        cv.box(x,y,room+4,viewer_shop::glyph_rows,bg);
+        cv.text(x,y,it.name,viewer_shop::c_text,ww-8);
+        for(int j=y;j<y+viewer_shop::glyph_rows+1;++j)for(int i=x;i<ww-6;++i){
+            uint32_t& v=out[static_cast<size_t>(j)*static_cast<size_t>(ww)+static_cast<size_t>(i)];
+            if(v==viewer_shop::c_shadow)v=viewer_shop::unit_info_colour(v);
+        }
+    }
     (void)edge;
     // Owner: "round the edges a bit and match the colour of the UNIT MENU": the page's plain fill
     // becomes the UNIT MENU card's teal, and the panel gets that card's frame (dark outline, two

@@ -20,7 +20,7 @@ static void text(Screen& s,int x,int y,int w,uint32_t fill=0xdbd3cb,uint32_t out
         for(int j=0;j<12;++j)put(s,x+i,y+j,(i+j)%3==0?outline:fill);
     }
 }
-struct Page {int rows=3;int own=-1;int area_w=50,champ_w=60;bool crown=true;bool arrow=false;int arrow_row=0;};
+struct Page {int rows=3;int own=-1;int area_w=50,champ_w=60;int champ_x=141,champ_label=39;bool crown=true;bool arrow=false;int arrow_row=0;};
 // A house page as the game draws it (the probes of viewer_hud::auction_page included).
 static Screen page(const Page& o){
     Screen s(256u*192u,0x924959u);
@@ -29,8 +29,8 @@ static Screen page(const Page& o){
     text(s,80,3,96);                                             // "Camoa Auction House"
     block(s,8,25,242,15,0x612841);text(s,16,26,31);              // Tokens bar, "Tokens"
     for(int k=0;k<3;++k){block(s,109+48*k,26,9,10,0x49badb);block(s,121+48*k,26,20,10,0xfbfbeb);} // coin and "x06"
-    block(s,17,47,30,7,0xf38a10);block(s,141,47,39,7,0xf38a10); // AREA, CHAMP
-    put(s,17,47,0x511828);put(s,179,53,0x511828);
+    block(s,17,47,30,7,0xf38a10);block(s,o.champ_x,47,o.champ_label,7,0xf38a10); // AREA, CHAMP
+    put(s,17,47,0x511828);put(s,o.champ_x+o.champ_label-1,53,0x511828);
     for(int r=0;r<o.rows;++r){
         const int sy=55+32*r;
         block(s,6,sy-5,250,28,0x692849);block(s,6,sy+22,250,1,0x200810);
@@ -144,6 +144,20 @@ int main(){
         const house::Rect right{house::panel_right+1,0,house::width-house::panel_right-1,house::height};
         CHECK(tally(c.canvas,right,0xdbd3cb)==0);
     }
+    {   // The word over the champions is as long as the language makes it: columns 141-179, 141-187 and 136-197. All of it
+        // is copied, it ends at the panel's edge and stays clear of the word over the areas.
+        const int words[3][2]={{141,39},{141,47},{136,62}};
+        for(const auto& q:words)for(int k:{16,8}){
+            Page o;o.champ_x=q[0];o.champ_label=q[1];
+            auto up=page(o);for(auto& v:up)v=house::fade(v,k);
+            house::Card c;c.update(up.data(),lower.data());
+            CHECK(c.visible);
+            const uint32_t ink=house::fade(0xf38a10,k);
+            CHECK(tally(c.canvas,{262,37,house::width-262,12},ink)==tally(up,0,45,256,12,ink));
+            CHECK(tally(c.canvas,{house::panel_right-q[1]+1,37,q[1],12},ink)==tally(up,q[0],45,q[1],12,ink) && tally(up,q[0]+q[1]-1,45,1,12,ink)>0);
+            CHECK(tally(c.canvas,{house::panel_right-q[1]-5,37,6,12},ink)==0);
+        }
+    }
     std::puts("dev_window_auction: long names PASS");
     {   // The Areas page's arrow (x 0..10) shows in the selected row's band, left of the name.
         Page o;o.rows=4;o.arrow=true;o.arrow_row=2;o.own=-1;
@@ -204,19 +218,28 @@ int main(){
         // brightness with its structure (so the card fades in and out with the game), never a uniform dark screen.
         Page o;const auto up=page(o);
         Screen elsewhere(256u*192u,0x203040u),brown(256u*192u,0x100c08u),black(256u*192u,0u);
-        CHECK(house::shows(true,true,elsewhere.data()) && house::shows(true,false,nullptr)); // game memory: Auction House
-        CHECK(!house::shows(false,false,up.data()));                                // no game memory: memory page only
+        viewer_hud::Tracker::MemoryPage no_memory, in_town, in_battle;
+        in_town.known = in_battle.known = true;
+        in_town.outside_battle = true;
+        // A battle's scene may have the house page's colours (Gaia's Wrath, pictures 37726 and 37727): no card then,
+        // neither a new one nor one that was up.
+        in_battle.page = viewer_hud::Page::battle;
+        CHECK(house::shows(false, in_town, up.data()));
+        CHECK(!house::shows(false, in_battle, up.data()));
+        CHECK(!house::shows(false, in_battle, up.data(), true));
+        CHECK(house::shows(true,in_town,elsewhere.data()) && house::shows(true,no_memory,nullptr)); // game memory: Auction House
+        CHECK(!house::shows(false,no_memory,up.data()));                                // no game memory: memory page only
         // Door fade-in / leaving: every level from 2/16 (at 1/16 the title ground's red is 8, below page_dim's floor of 15:
         // such a frame is all but black and cannot be told apart from one).
         for(int k=2;k<=16;++k){Screen f(up.size());for(size_t i=0;i<up.size();++i)f[i]=house::fade(up[i],k);
-            CHECK(house::shows(false,true,f.data()));}
-        CHECK(!house::shows(false,true,elsewhere.data()) && !house::shows(false,true,black.data()));
-        CHECK(house::page_level(brown.data())>0 && !house::shows(false,true,brown.data())); // Klesta brown fade (review finding 4)
+            CHECK(house::shows(false,in_town,f.data()));}
+        CHECK(!house::shows(false,in_town,elsewhere.data()) && !house::shows(false,in_town,black.data()));
+        CHECK(house::page_level(brown.data())>0 && !house::shows(false,in_town,brown.data())); // Klesta brown fade (review finding 4)
         {   // The fade's last step (1/16): keeps a card that is up (it fades out to the end), never starts one.
             Screen f1(up.size());for(size_t i=0;i<up.size();++i)f1[i]=house::fade(up[i],1);
             Screen dark(256u*192u,0x080404u);
-            CHECK(house::faint_page(f1.data()) && house::shows(false,true,f1.data(),true) && !house::shows(false,true,f1.data(),false));
-            CHECK(!house::faint_page(dark.data()) && !house::shows(false,true,dark.data(),true));
+            CHECK(house::faint_page(f1.data()) && house::shows(false,in_town,f1.data(),true) && !house::shows(false,in_town,f1.data(),false));
+            CHECK(!house::faint_page(dark.data()) && !house::shows(false,in_town,dark.data(),true));
             Page o2;o2.rows=3;o2.own=2;const auto up2=page(o2);Screen g1(up2.size());for(size_t i=0;i<up2.size();++i)g1[i]=house::fade(up2[i],1);
             house::Card c;c.update(up2.data(),lower.data());c.update(g1.data(),lower.data());CHECK(c.visible && c.level==1 && c.rows==3);
             // only the player's own row keeps the orange pill at 1/16

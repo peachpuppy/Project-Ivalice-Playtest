@@ -16,6 +16,7 @@
 // 2016-2024 melonDS team, GPL-3.0-or-later; see docs/THIRD_PARTY_NOTICES.md.
 #pragma once
 #include "GPU3D_Soft.h"
+#include "dev_picture_width.hpp"
 #include "dev_sprite_texture.hpp"
 #include <algorithm>
 #include <atomic>
@@ -37,8 +38,9 @@
 
 namespace dev_render_scale {
 namespace detail {
-// melonDS SoftRenderer buffer geometry (GPU3D_Soft.h): 448 + 2 border columns, 192 + 2 rows.
-constexpr int ScanlineWidth = 450, FirstPixelOffset = ScanlineWidth + 1, MaxWidth = 448, Rows = 192;
+// melonDS SoftRenderer buffer geometry (GPU3D_Soft.h): border columns at both sides, 192 + 2 rows.
+constexpr int ScanlineWidth = picture_width::scanline, FirstPixelOffset = ScanlineWidth + 1, Rows = 192;
+constexpr int MaxWidth = picture_width::widest_one_screen; // the widest tile
 // Explicit instantiation may name private members (the same technique as dev_geometry.cpp's
 // DevRowsAccess); the renderer class is used as it is. Each tag declares a fixed-signature
 // friend that the instantiation below defines, so the private types are never named here.

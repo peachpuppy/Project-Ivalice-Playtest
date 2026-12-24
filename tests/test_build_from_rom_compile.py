@@ -5,6 +5,8 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -52,6 +54,179 @@ class CompileCommand(unittest.TestCase):
             self.assertNotIn(flag, command)
 
 
+def tree(folder):
+    return {str(path.relative_to(folder)): path.read_bytes() if path.is_file() else None for path in folder.rglob('*')}
+
+
+class VersionChange(unittest.TestCase):
+    """One cache, several versions: the real cache steps and the real package builder, with a mocked compiler."""
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.cache, self.said, self.setups = self.root / 'cache', [], 0
+        self.mirror = self.cache / 'work' / 'source'
+        # A player's folder beside the cache: it must never change.
+        (self.root / 'saves').mkdir()
+        (self.root / 'saves' / 'current.bin').write_bytes(b'save')
+
+    def setup_version(self, banks, tidy=True):
+        self.setups += 1
+        devboot = self.root / ('install-%d' % self.setups) / 'DevBoot'
+        package = devboot / 'startup'
+        package.mkdir(parents=True)
+        package.joinpath('preparation.json').write_text('{}')
+        for name, data in prepared_build_inputs().items():
+            (package / name).write_bytes(data)
+        for bank in banks:
+            (package / (bank + '.h')).write_bytes(('/* %s */\n' % bank).encode())
+            (package / (bank + '.c')).write_bytes(('#include "%s.h"\n' % bank).encode())
+
+        def compile(command, **_):
+            if '--build' in command:
+                target = Path(command[command.index('--build') + 1]) / (
+                    'Release/ivalice_dev_boot.exe' if os.name == 'nt' else 'ivalice_dev_boot')
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b'mock executable; nothing is executed')
+            return SimpleNamespace(returncode=0)
+        cmake = self.root / 'cmake'
+        cmake.write_bytes(b'mock')
+        mock = {'compiled_sha256': 'authored-mock'}
+        argv = ['build_private_dev_boot.py', '--package', str(package), '--source', str(self.root / 'translator'),
+                '--private-root', str(devboot), '--cmake', str(cmake), '--label', 'native-build-01',
+                '--configuration', 'Release', '--workspace', str(self.cache / 'work')]
+        with patch.object(B, 'compiler_identity', return_value='gcc 13\n'), \
+             patch.object(B, 'say', side_effect=lambda *a: self.said.append(' '.join(map(str, a)))), \
+             patch.object(sys, 'argv', argv), patch.object(builder, 'mixer_identity', return_value=mock), \
+             patch.object(builder, 'video_identity', return_value=mock), \
+             patch.object(builder, 'soft3d_identity', return_value=mock), \
+             patch.object(builder.subprocess, 'run', side_effect=compile):
+            handle = B.open_cache(self.cache)
+            try:
+                if tidy:
+                    B.tidy_cache(self.cache, package)
+                self.assertEqual(builder.main(), 0)
+            finally:
+                handle.close()
+        self.assertEqual((self.root / 'saves' / 'current.bin').read_bytes(), b'save')
+
+    def test_an_older_version_and_a_dropped_bank_only_lose_the_files_they_do_not_have(self):
+        self.setup_version(['copy_cpu0_1', 'copy_cpu0_2'])
+        kept = self.mirror / 'copy_cpu0_1.c'
+        os.utime(kept, (1_000_000_000, 1_000_000_000))
+        with self.assertRaisesRegex(ValueError, 'cleanup required.*copy_cpu0_2.h'):
+            self.setup_version(['copy_cpu0_1'], tidy=False)  # what stopped Setup before
+        self.said.clear()
+        self.setup_version(['copy_cpu0_1'])
+        self.assertFalse((self.mirror / 'copy_cpu0_2.h').exists() or (self.mirror / 'copy_cpu0_2.c').exists())
+        self.assertEqual(kept.stat().st_mtime, 1_000_000_000)  # not written again: not compiled again
+        self.assertIn('setup cache: removed 2 file(s) of another version', self.said)
+        # And back to the newer one.
+        self.setup_version(['copy_cpu0_1', 'copy_cpu0_2'])
+        self.assertTrue((self.mirror / 'copy_cpu0_2.h').is_file())
+        self.assertEqual(kept.stat().st_mtime, 1_000_000_000)
+
+    def test_the_same_version_again_changes_nothing(self):
+        self.setup_version(['copy_cpu0_1'])
+        times = {path.name: path.stat().st_mtime_ns for path in self.mirror.iterdir()}
+        self.said.clear()
+        self.setup_version(['copy_cpu0_1'])
+        self.assertEqual({path.name: path.stat().st_mtime_ns for path in self.mirror.iterdir()}, times)
+        self.assertEqual([line for line in self.said if 'removed' in line or 'scratch' in line], [])
+
+    def test_something_unknown_in_the_copy_starts_the_cache_afresh(self):
+        self.setup_version(['copy_cpu0_1'])
+        (self.mirror / 'folder').mkdir()
+        (self.cache / 'work' / 'old.o').write_bytes(b'o')
+        self.said.clear()
+        self.setup_version(['copy_cpu0_1'])
+        self.assertFalse((self.cache / 'work' / 'old.o').exists())
+        self.assertEqual(sum('starting from scratch' in line for line in self.said), 1)
+        self.said.clear()
+        self.setup_version(['copy_cpu0_1'])  # and is used again after that
+        self.assertFalse([line for line in self.said if 'scratch' in line])
+
+    def test_a_linked_work_folder_is_refused_and_not_followed(self):
+        self.setup_version(['copy_cpu0_1'])
+        other = self.root / 'other'
+        (self.cache / 'work').rename(other)
+        try:
+            (self.cache / 'work').symlink_to(other, target_is_directory=True)
+        except OSError:
+            self.skipTest('this system does not allow links')
+        before = tree(other)
+        with self.assertRaisesRegex(SystemExit, 'is a link to another folder'):
+            self.setup_version(['copy_cpu0_1'])
+        self.assertEqual(tree(other), before)
+
+
+@unittest.skipIf(os.name == 'nt' or not shutil.which('bash'), 'setup.sh runs on Linux')
+class StoppedSetup(unittest.TestCase):
+    """What the player reads when Setup stops (why_stopped in tools/launcher/linux/setup.sh)."""
+    def reason(self, log, compile='', ours=True, cache=True, code=1, work=()):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            label = root / 'build' / 'DevBoot' / 'startup-1' / 'native-build-01'
+            label.mkdir(parents=True)
+            (label / 'build.log').write_text(compile)
+            (root / 'log').write_text(log)
+            (root / 'cache').mkdir()
+            if ours:
+                (root / 'cache' / B.CACHE_MARKER).write_text('x')
+            for name in work:
+                (root / 'cache' / 'work' / name).mkdir(parents=True)
+            script = (ROOT / 'tools' / 'launcher' / 'linux' / 'setup.sh').read_text()
+            start = script.index('why_stopped() {')
+            body = script[start:script.index('\n}\n', start) + 3]
+            result = subprocess.run(['bash', '-euo', 'pipefail', '-c', "say() { printf '%s\\n' \"$*\"; }\n" + body +
+                                     'why_stopped "$1" "$2" "$3" "$4"', 'x', str(root / 'log'), str(root / 'build'),
+                                     str(root / 'cache') if cache else '', str(code)], capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stderr), (0, ''))
+            return result.stdout.replace(str(root), 'ROOT')
+
+    def test_the_reason_and_what_to_do(self):
+        text = self.reason('Traceback (most recent call last):\nValueError: missing current prepared build input: a.h\n'
+                           'compile failed; see build.log\n')
+        self.assertIn('Reason: missing current prepared build input: a.h\n', text)
+        self.assertIn('ROOT/cache\n', text)
+        self.assertIn('not your game or saves', text)
+        self.assertNotIn('ROOT/cache', self.reason('failed\n', cache=False))
+        self.assertIn('Reason: a.c:3: error: x\n', self.reason('compile failed\n', 'gcc\na.c:3: error: x\n').replace('ROOT', ''))
+        self.assertIn('Reason: not known', self.reason(''))
+
+    def test_a_full_disk(self):
+        for text in (self.reason('OSError: [Errno 28] No space left on device\n'),
+                     self.reason('compile failed\n', 'as: x.o: No space left on device\n')):
+            self.assertIn('Reason: the disk is full.', text)
+
+    def test_a_build_stopped_from_outside(self):
+        outside = 'Reason: the build was stopped from outside.'
+        kept, again = 'Files that are already compiled are kept', 'It then compiles everything again'
+        one = 'x86_64-linux-gnu-g++: fatal error: Killed signal terminated program cc1plus\ncompilation terminated.\n'
+        text = self.reason('compiling\ncompile failed; see build.log\n', one, work=['build'])  # one compiler: work/ stays usable
+        self.assertIn(outside, text)
+        self.assertIn(kept, text)
+        for code in (129, 130, 137, 143):  # the whole build: the marker of an unfinished build is still there
+            text = self.reason('compiling\n', code=code, work=['build', 'BUILD_IN_PROGRESS'])
+            self.assertIn(outside, text)
+            self.assertIn(again, text)
+            self.assertNotIn(kept, text)
+        text = self.reason('translated 50/359 banks\n', code=137)  # nothing compiled yet
+        self.assertIn(outside, text)
+        self.assertNotIn(kept, text)
+        self.assertNotIn(again, text)
+        for text in (self.reason('compile failed\n', 'a.c:3: error: x\n', work=['build']), self.reason('failed\n', code=139),
+                     self.reason('failed\n', 'gcc: fatal error: Segmentation fault signal terminated program cc1\n')):
+            self.assertNotIn(outside, text)
+
+    def test_a_folder_setup_did_not_make_is_never_named_for_deleting(self):
+        text = self.reason('the folder X holds files that are not from Setup, so it was left alone. Move them '
+                           'somewhere else and run Setup again\n', ours=False)
+        self.assertIn('Reason: the folder X holds', text)
+        self.assertNotIn('delete', text)
+        self.assertNotIn('delete', self.reason('some other failure\n', ours=False))
+
+
 class SetupCache(unittest.TestCase):
     def test_sync_keeps_unchanged_files_untouched(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -82,6 +257,7 @@ class SetupCache(unittest.TestCase):
             with patch.object(B, 'compiler_identity', return_value='gcc 13\n'), patch.object(B, 'say'):
                 B.open_cache(cache).close()
                 (cache / 'work').mkdir()
+                (cache / 'work' / 'MANAGED_BY_IVALICE').write_bytes(builder.MARKER)
                 (cache / 'work' / 'kept.o').write_bytes(b'o')
                 B.open_cache(cache).close()
                 self.assertTrue((cache / 'work' / 'kept.o').exists())  # same compiler: reused
@@ -89,6 +265,10 @@ class SetupCache(unittest.TestCase):
                 B.open_cache(cache).close()
                 self.assertFalse((cache / 'work').exists())  # stopped midway: start over
                 (cache / 'work').mkdir()
+                B.open_cache(cache).close()
+                self.assertFalse((cache / 'work').exists())  # stopped before the first file: start over
+                (cache / 'work').mkdir()
+                (cache / 'work' / 'MANAGED_BY_IVALICE').write_bytes(builder.MARKER)
             with patch.object(B, 'compiler_identity', return_value='gcc 14\n'), patch.object(B, 'say'):
                 B.open_cache(cache).close()
                 self.assertFalse((cache / 'work').exists())  # new compiler: start over
@@ -96,8 +276,41 @@ class SetupCache(unittest.TestCase):
     def test_foreign_folder_is_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
             (Path(temporary) / 'photo.jpg').write_bytes(b'x')
-            with patch.object(B, 'compiler_identity', return_value='gcc\n'), self.assertRaises(SystemExit):
+            (Path(temporary) / 'work' / 'source').mkdir(parents=True)
+            (Path(temporary) / 'work' / 'source' / 'mine.h').write_bytes(b'mine')
+            before = tree(Path(temporary))
+            with patch.object(B, 'compiler_identity', return_value='gcc\n'), \
+                 self.assertRaisesRegex(SystemExit, 'not from Setup.*run Setup again'):
                 B.open_cache(Path(temporary))
+            self.assertEqual(tree(Path(temporary)), before)  # nothing added, changed or removed
+
+    def test_stopped_while_emptying_starts_over_again(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary) / 'cache'
+            with patch.object(B, 'compiler_identity', return_value='gcc 13\n'), patch.object(B, 'say'):
+                B.open_cache(cache).close()
+                (cache / 'work').mkdir()
+                for name in ('BUILD_IN_PROGRESS', 'MANAGED_BY_IVALICE', 'half.o'):
+                    (cache / 'work' / name).write_bytes(b'')
+
+                def stopped(folder, ignore_errors):
+                    (folder / 'BUILD_IN_PROGRESS').unlink()  # the sign of the first interruption is gone already
+                    raise KeyboardInterrupt
+                with patch.object(B.shutil, 'rmtree', stopped), self.assertRaises(KeyboardInterrupt):
+                    B.open_cache(cache)
+                self.assertTrue((cache / 'work' / 'half.o').exists())
+                B.open_cache(cache).close()
+                self.assertFalse((cache / 'work').exists())
+
+    def test_a_folder_that_cannot_be_emptied_says_what_to_do(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary) / 'cache'
+            with patch.object(B, 'compiler_identity', return_value='gcc 13\n'), patch.object(B, 'say'), \
+                 patch.object(B.shutil, 'rmtree'):
+                B.open_cache(cache).close()
+                (cache / 'work').mkdir()
+                with self.assertRaisesRegex(SystemExit, 'could not be emptied. Delete it and run Setup again'):
+                    B.open_cache(cache)
 
     def test_cached_build_uses_the_cache_copy_and_workspace(self):
         seen = []

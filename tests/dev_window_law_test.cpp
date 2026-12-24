@@ -2,6 +2,7 @@
 // text decoding (inline element icons, arrows) and drawing. Authored data only:
 // the law names and the character list below are made up in the game's format.
 #include "dev_window_law.hpp"
+#include "dev_window_broken_law.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -60,6 +61,25 @@ static void build_group(uint32_t g,const std::string& objective){
 }
 
 int main(){
+    // The game's own list of characters after the 53 of charset_head, as code points in its order (one list for all its
+    // languages). Each goes in as one byte of its own and finds its letter again: a text on our pages never shows '?' for one.
+    {
+        constexpr uint32_t list[]={
+            0xC0,0xC1,0xC2,0xC4,0xC6,0xC7,0xC8,0xC9,0xCA,0xCB,0xCC,0xCD,0xCE,0xCF,0xD1,0xD2,0xD3,0xD4,0xD6,0x152,0xD9,0xDA,0xDB,
+            0xDC,0xDF,0xE0,0xE1,0xE2,0xE4,0xE6,0xE7,0xE8,0xE9,0xEA,0xEB,0xEC,0xED,0xEE,0xEF,0xF1,0xF2,0xF3,0xF4,0xF6,0x153,0xF9,
+            0xFA,0xFB,0xFC,'0','1','2','3','4','5','6','7','8','9','~','`','!','?','#',0xFF05,'^','&','*','/','_','+','=',',','.',
+            ';',':','\\','\'','"',0x201E,'(',')','[',']','{','}','|','-',0x2014,0x2013,0xAB,0xBB,0x348,0xA1,0xBF,0xBA,0x3010,
+            0x3011,0x266A,0x2193,0x2190,0x2191,0x2192,0x2122,0xAE,0xA9,0x32A7,0x32A8,0x32A5,0x32A4,0xFF1C,0xFF1E,0x2260,0x2264,0x2265};
+        static_assert(sizeof(list)/sizeof(*list)==168-viewer_shop::charset_head_len);
+        std::array<bool,256> used{};
+        for(const char* c=viewer_shop::charset_head;*c;++c)used[static_cast<uint8_t>(*c)]=true;
+        for(uint32_t cp:list){
+            const char c=viewer_shop::panel_byte(cp);
+            CHECK(c && (c!='?' || cp=='?') && !is_icon(c) && codepoint(c)==cp && !used[static_cast<uint8_t>(c)]);
+            used[static_cast<uint8_t>(c)]=true;
+        }
+        CHECK(viewer_shop::panel_byte(0x100)=='?' && codepoint('e')=='e' && codepoint('?')=='?');
+    }
     Assets a;const std::vector<uint8_t> file=asset_file();
     CHECK(a.parse(file.data(),file.size()) && a.ok());
     std::vector<uint8_t> bad=file;bad[0]='X';Assets b;CHECK(!b.parse(bad.data(),bad.size()) && !b.ok());
@@ -128,6 +148,41 @@ int main(){
         section("UIOP",std::vector<uint8_t>(viewer_shop::page_art_palettes*32u,0x00));
         Assets f;CHECK(f.parse(with.data(),with.size()) && f.ok() && !f.page_art.ok());
     }
+    {   // The page's word pictures follow the game's language ('UIW2' / 'UIW3', authored tiles), and only they change.
+        using viewer_shop::PageArt;
+        const size_t whole=static_cast<size_t>(viewer_shop::page_art_tiles*viewer_shop::page_art_tile_bytes);
+        std::vector<uint8_t> english(whole),es(640,0x52),with=file;int count=2;
+        for(size_t k=0;k<whole;++k)english[k]=static_cast<uint8_t>(k/32*7+k%32);
+        for(int k=0;k<20;++k)es[static_cast<size_t>(k*32)]=static_cast<uint8_t>(k);
+        auto section=[&](const char* tag,const std::vector<uint8_t>& body){
+            with.insert(with.end(),tag,tag+4);
+            for(int k=0;k<4;++k)with.push_back(static_cast<uint8_t>(body.size()>>(8*k)));
+            with.insert(with.end(),body.begin(),body.end());with[6]=static_cast<uint8_t>(++count);
+        };
+        section("UIOB",english);section("UIOP",std::vector<uint8_t>(viewer_shop::page_art_palettes*32u,0x00));
+        section("UIW2",es);section("UIW3",std::vector<uint8_t>(100,0x63)); // the French ones are not whole
+        Assets t;CHECK(t.parse(with.data(),with.size()) && t.page_art.tiles==english && t.spanish.page_words==es);
+        const viewer_shop::Ram r{ram.data()};
+        auto speak=[&](Assets& of,uint8_t language){w8(dev_game_language::language_addr,language);of.follow(r);};
+        speak(t,0);CHECK(t.page_art.tiles==english);
+        for(int again=0;again<2;++again){
+            speak(t,2);
+            for(int n=0;n<viewer_shop::page_art_tiles;++n){
+                const bool heading=n>=35 && n<=50,badge=n>=196 && n<=199;
+                const auto now=t.page_art.tiles.begin()+n*32;
+                CHECK(heading || badge?std::equal(now,now+32,es.begin()+(heading?n-35:n-196+16)*32):std::equal(now,now+32,english.begin()+n*32));
+            }
+            const auto shown=t.page_art.tiles;speak(t,2);CHECK(t.page_art.tiles==shown);
+            speak(t,again?0:3);CHECK(t.page_art.tiles==english);                 // back, and for a language without them
+        }
+        speak(t,2);CHECK(t.parse(with.data(),with.size()) && t.page_art.tiles==english);
+        t.follow(r);CHECK(t.page_art.tiles!=english);                            // a file read again starts again
+        std::vector<uint8_t> older=file;with.swap(older);count=2;
+        section("UIOB",english);section("UIOP",std::vector<uint8_t>(viewer_shop::page_art_palettes*32u,0x00));
+        Assets o;CHECK(o.parse(with.data(),with.size()));speak(o,2);CHECK(o.page_art.tiles==english); // an older file: English
+        Assets none;speak(none,2);CHECK(!none.page_art.ok());                    // and no file at all
+        w8(dev_game_language::language_addr,0);
+    }
 
     constexpr uint32_t charset=0x02300000u,group=0x021CC580u;
     build_charset(charset);
@@ -150,6 +205,45 @@ int main(){
     w32(objective_ptr_addr,group+1);CHECK(!read(r,charset,a).ok);w32(objective_ptr_addr,0x02500000u);CHECK(!read(r,charset,a).ok);
     w32(objective_ptr_addr,group);CHECK(!read(r,charset,Assets{}).ok);
     CHECK(read(r,charset,a).ok);
+    {   // The game's language picks the lines (authored words). The byte is the game's own: 2 Spanish, 3 French, rest English.
+        using dev_game_language::Language;
+        CHECK(dev_game_language::read(nullptr)==Language::english && dev_game_language::read(ram.data())==Language::english);
+        for(int v=0;v<256;++v)CHECK(dev_game_language::from_byte(static_cast<uint8_t>(v))==(v==2?Language::spanish:v==3?Language::french:Language::english));
+        std::vector<uint8_t> with=file;int count=2;
+        auto section=[&](const char* tag,const std::vector<std::string>& lines){
+            std::vector<uint8_t> body={static_cast<uint8_t>(lines.size()),0};
+            for(const std::string& s:lines){body.push_back(static_cast<uint8_t>(s.size()));body.push_back(0);body.insert(body.end(),s.begin(),s.end());}
+            with.insert(with.end(),tag,tag+4);
+            for(int k=0;k<4;++k)with.push_back(static_cast<uint8_t>(body.size()>>(8*k)));
+            with.insert(with.end(),body.begin(),body.end());with[6]=static_cast<uint8_t>(++count);
+        };
+        section("EQFX",{enc("One"),enc("Two")});
+        section("LAF2",std::vector<std::string>(72,enc("Zwei")));section("LAP2",std::vector<std::string>(65,enc("Zwo")));
+        section("LBL2",{"NEIN","JA"});section("EQF2",{enc("Eins"),enc("Zwei")});
+        section("LAF3",std::vector<std::string>(72,enc("Drei")));section("LAP3",std::vector<std::string>(65,enc("Dritte")));
+        section("LBL3",{"N\xC8IN","DOCH"});section("EQF3",{enc("Nur eine")});             // one effect line too few
+        section("WRD2",{std::string("\x18\0\0\0Nada",8)});section("WRD3",{std::string("\x18\0\0\0Rien",8)}); // 24, 0
+        Assets t;CHECK(t.parse(with.data(),with.size()) && t.ok() && t.spanish.laws_ok() && t.french.laws_ok());
+        w8(forbidden_addr,10);w8(privilege_addr,1);
+        auto lines=[&](const Assets& from,uint8_t language){w8(dev_game_language::language_addr,language);return read(r,charset,from);};
+        for(const int language:{2,3,0}){
+            w8(dev_game_language::language_addr,static_cast<uint8_t>(language));
+            t.follow(r);
+            CHECK(std::string(t.words[viewer_words::nothing])==(language==2?"Nada":language==3?"Rien":"None"));
+        }
+        const State en=lines(t,0),es=lines(t,2),fr=lines(t,3),de=lines(t,1);
+        CHECK(en.ok && !en.translated && std::string(en.law)=="Ranged Weapons" && std::string(en.law_label)=="FORBIDDEN" && std::string(en.grant_label)=="PRIVILEGE");
+        CHECK(en.key==read(r,charset,a).key && de.key==en.key && !de.translated);            // English as without the other languages
+        CHECK(es.ok && es.translated && std::string(es.law)=="Zwei" && std::string(es.grant)=="Zwo" && std::string(es.law_label)=="NEIN" && std::string(es.grant_label)=="JA");
+        CHECK(fr.ok && std::string(fr.law)=="Drei" && std::string(fr.grant)=="Dritte" && std::string(fr.law_label)=="N\xC8IN" && fr.key!=es.key && es.key!=en.key);
+        CHECK(viewer_shop::glyph('\xC8')==viewer_shop::glyph('E'));                          // only the card's labels have the accent (below)
+        CHECK(std::string(lines(a,3).law)=="Ranged Weapons" && std::string(lines(a,3).law_label)=="FORBIDDEN"); // an older file: English
+        Assets part=t;part.french.privilege.pop_back();CHECK(std::string(lines(part,3).law)=="Ranged Weapons"); // never half and half
+        CHECK(t.effect_lines(Language::english)==&t.effects && t.effect_lines(Language::spanish)==&t.spanish.effects);
+        CHECK(t.effect_lines(Language::french)==&t.effects && !a.effect_lines(Language::french));
+        CHECK(t.parse(file.data(),file.size()) && !t.spanish.laws_ok() && !t.french.laws_ok()); // a new file forgets the old one's
+        w8(dev_game_language::language_addr,0);
+    }
 
     w8(privilege_addr,0);s=read(r,charset,a);CHECK(s.ok && !s.grant[0]); // no privilege: an empty row
     // Icons and the extra glyphs have widths (the shared painter; the Unit Info page uses it too).
@@ -186,11 +280,72 @@ int main(){
         CHECK(at(33,3)==ink_objective.ink && at(32,3)==ink_objective.outline);            // objective in the game's font and colours
         CHECK(at(41,27)==ink_law.ink && at(45,26)==ink_law.shadow);                       // law text, then its up arrow
         CHECK(at(41,51)==ink_grant.ink);
+        {   // The objective read back from the DS bar, for battles whose memory no longer holds it (Asp).
+            const auto bar=[&](const char* text,uint32_t red){std::vector<uint32_t> ds(256*192,red);card_text(Painter{ds.data(),256,192},f,32,0,text,ink_objective,252);return ds;};
+            ScreenLine l;l.update(bar("AA A AAA",k_bar).data(),f);CHECK(l.text=="AA A AAA");
+            l.update(bar("AAAA",0x581814).data(),f);CHECK(l.text=="AA A AAA");              // faded: nothing new
+            auto odd=bar("AA",k_bar);odd[5*256+60]=ink_objective.ink;l.update(odd.data(),f);CHECK(l.text=="AA A AAA"); // no letter fits: not half a line
+            l.update(bar("A A",k_bar).data(),f);CHECK(l.text=="A A");
+            std::vector<uint8_t> ram(viewer_shop::ram_size,0);Ram r{ram.data()};               // no text group in memory
+            CHECK(!read(r,0,a).ok);const State s=read(r,0,a,l.text);CHECK(s.ok && !std::strcmp(s.objective,"A A"));
+            {   // After a broken law the bar is teal and its letters are pale; the card there is as wide as the line needs.
+                std::vector<uint32_t> ds(256*192,viewer_broken::k_bar);card_text(Painter{ds.data(),256,192},f,32,0,"A AA",viewer_broken::ink_objective,252);
+                l.update(ds.data(),f);CHECK(l.text=="A AA");
+                const std::string t(40,'A');CHECK(viewer_broken::card_width("A AA",f,222)==222 && viewer_broken::card_width(t.c_str(),f,222)==236);
+                std::vector<uint32_t> px(236u*80u,0);viewer_broken::render({},t.c_str(),f,px.data(),236,80);
+                CHECK(px[3u*236u+32u+199u-2u]==viewer_broken::ink_objective.ink);
+            }
+            l.reset();CHECK(l.text.empty() && !read(r,0,a,l.text).ok);
+            // Another text that looks valid in the same place: the bar wins, memory counts only before the bar was read.
+            const auto w32=[&](uint32_t at,uint32_t v){for(int i=0;i<4;++i)ram[at-0x02000000u+static_cast<uint32_t>(i)]=static_cast<uint8_t>(v>>(8*i));};
+            w32(objective_ptr_addr,0x02200000u);ram[0x200000]=1;w32(0x02200002u,2);w32(0x02200006u,12);ram[0x20000C]=2;ram[0x20000D]=3; // "AB"
+            CHECK(!std::strcmp(read(r,0,a).objective,"AB") && !std::strcmp(read(r,0,a,"A A").objective,"A A"));
+        }
         CHECK(at(4,6)==k_tab || at(4,6)==k_bang || at(4,6)==k_bang_shade);                // the "!" tab
         int judge_px=0;for(int y=0;y<66;++y)for(int x=150;x<222;++x)judge_px+=at(x,y)==0xff0000u;
         CHECK(judge_px==1);                                                              // the Judge drawn from the game's sprite
         cs.grant[0]=0;card.assign(card.size(),0);render_card(cs,ca,card.data(),222,66);
         CHECK(at(41,51)==k_paper);                                                        // no privilege: its row stays paper
+        {   // A long law: less of the DS header's empty paper is left out, up to 22 px ('A' 5 px; 139 px fit the card).
+            State ls;ls.ok=true;std::memcpy(ls.objective,"A",2);
+            auto width=[&](int law,int grant){
+                std::snprintf(ls.law,sizeof ls.law,"%s",std::string(static_cast<size_t>(law),'A').c_str());
+                std::snprintf(ls.grant,sizeof ls.grant,"%s",std::string(static_cast<size_t>(grant),'A').c_str());
+                return card_width(ls,ca,222);
+            };
+            CHECK(width(1,0)==222 && width(27,27)==222 && width(28,0)==223 && width(1,29)==228 && width(40,0)==244);
+            {   // A long objective ("Defeat all foes while defending the sky pirates!") widens the card too and is never cut.
+                State g;g.ok=true;std::string t(40,'A');std::snprintf(g.objective,sizeof g.objective,"%s",t.c_str()); // 200 px
+                CHECK(card_width(g,ca,222)==236);std::vector<uint32_t> px(236u*66u,0);render_card(g,ca,px.data(),236,66);
+                CHECK(px[3u*236u+32u+199u-2u]==ink_objective.ink);
+                std::snprintf(g.objective,sizeof g.objective,"%s","AAAAAAAAAA AAAAAAAAAA AAAAAAAAAA AAAAAAAAAA");CHECK(tab_rows(g,ca).goal.size()==4);
+            }
+            CHECK(card_width(State{},ca,222)==222 && card_width(ls,a,222)==222);             // nothing read, no font
+            const int lw=width(32,0);CHECK(lw==243);
+            std::vector<uint32_t> wide(static_cast<size_t>(lw)*66,0);render_card(ls,ca,wide.data(),lw,66);
+            auto wp=[&](int x,int y){return wide[static_cast<size_t>(y)*lw+x];};
+            CHECK(wp(196,27)==ink_law.ink && wp(202,27)==k_paper);                           // the last letter, clear of the Judge's disc
+            CHECK(wp(0,0)==card_clear && wp(lw-1,0)==card_clear && wp(100,8)==k_bar && wp(100,40)==k_rule);
+            int judge=0;for(int y=0;y<66;++y)for(int x=lw-72;x<lw;++x)judge+=wp(x,y)==0xff0000u;
+            CHECK(judge==1);
+            // The labels are the state's words.
+            State nl=ls;std::memcpy(nl.law_label,"I",2);std::vector<uint32_t> other(wide.size(),0);render_card(nl,ca,other.data(),lw,66);
+            int more=0,less=0;for(int y=18;y<26;++y)for(int x=26;x<90;++x){more+=wp(x,y)==k_label_forbid;less+=other[static_cast<size_t>(y)*lw+x]==k_label_forbid;}
+            CHECK(less>0 && more>less);
+            {   // E with a grave accent (the privilege label): the accent on the free row above, a blank row, a 6-row E.
+                State gl=ls;std::memcpy(gl.grant,"A",2);std::memcpy(gl.grant_label,"HEH",4);
+                std::vector<uint32_t> plain(wide.size(),0),grave(wide.size(),0);render_card(gl,ca,plain.data(),lw,66);
+                gl.grant_label[1]='\xC8';render_card(gl,ca,grave.data(),lw,66);
+                auto row=[&](const std::vector<uint32_t>& v,int y){std::string r;for(int x=32;x<37;++x)r+=v[static_cast<size_t>(y)*lw+x]==k_label_grant?'#':'.';return r;};
+                CHECK(row(plain,42)=="....." && row(plain,43)=="#####" && row(plain,46)=="####." && row(plain,49)=="#####");
+                CHECK(row(grave,42)==".##.." && row(grave,43)=="....." && row(grave,44)=="#####" && row(grave,46)=="####." && row(grave,49)=="#####");
+                int outside=0;for(int y=0;y<66;++y)for(int x=0;x<lw;++x)if(x<32 || x>=37 || y<42 || y>49){const size_t i=static_cast<size_t>(y)*lw+x;outside+=plain[i]!=grave[i];}
+                CHECK(outside==0);                                                            // the rule above and the other letters stay
+            }
+            // The narrow tab: two law lines in English, as many as needed (up to four) in the longer languages.
+            std::snprintf(ls.law,sizeof ls.law,"AA AA AA AA AA AA AA AA AA");
+            CHECK(tab_height(ls,ca)==58);ls.translated=true;CHECK(tab_height(ls,ca)==74);
+        }
         // v0.4.3 gap 6: the narrow privilege-menu tab ('A' 5 px, space 4 px; 69 px for the objective).
         CHECK(wrap_text(f,"AA AA",9,2).size()==2 && wrap_text(f,"",50,2).size()==1 && wrap_text(f,"AA AA AA",9,1).size()==1);
         CHECK(wrap_text(f,"AA AA AA AA AA",69,2).size()==1 && wrap_text(f,"AA AA AA AA AA AA",69,2).size()==2);

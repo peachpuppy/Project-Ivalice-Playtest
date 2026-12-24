@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from ffta2_save_commit import only_uncommitted_changes
+from ffta2_save_commit import holds_no_save, only_uncommitted_changes
 
 
 def directory(sequence, entries):
@@ -32,6 +32,18 @@ def authored(seq0=10, seq1=11, entries=ENTRIES):
     data = bytearray([0x37]) * 65536
     data[:220] = directory(seq0, entries)
     data[220:440] = directory(seq1, entries)
+    return data
+
+
+def formatted():
+    """What the game writes to an untouched chip a few seconds after it starts: no save yet."""
+    data = bytearray(b'\xff') * 65536
+    block = bytearray(220)
+    block[:4] = bytes.fromhex('46630000')
+    for i in range(44, 220, 44):
+        pack_into('<I', block, i, 0x12345678)
+    data[:220] = data[220:440] = block
+    data[65467:65472] = b'12345'
     return data
 
 
@@ -112,6 +124,24 @@ class SaveCommitTest(unittest.TestCase):
             after = before.copy()
             after[REGULAR + 2 * 0x3408] ^= 1
             self.assertFalse(only_uncommitted_changes(before, after))
+
+    def test_formatted_chip_holds_no_save(self):
+        self.assertTrue(holds_no_save(bytes(formatted())))
+        for other in (authored(), authored(seq0=0, seq1=0), bytearray(b'\xff') * 65536, bytearray(65536), b'short'):
+            self.assertFalse(holds_no_save(bytes(other)))
+        deleted = formatted()  # the game has written slots before: not an untouched chip
+        deleted[:220] = directory(1, [(0, 1, 255, 255)] * 4)
+        self.assertFalse(holds_no_save(bytes(deleted)))
+
+    def test_first_save_of_a_new_game_counts_only_when_its_directory_is_written(self):
+        before = bytes(formatted())
+        after = bytearray(before)
+        after[REGULAR:REGULAR + 0x3408] = b'\x37' * 0x3408
+        self.assertTrue(only_uncommitted_changes(before, bytes(after)))
+        after[:128] = directory(1, [(1, 0, 0, 255)] + [(0, 1, 255, 255)] * 3)[:128]
+        self.assertTrue(only_uncommitted_changes(before, bytes(after)))
+        after[:220] = directory(1, [(1, 0, 0, 255)] + [(0, 1, 255, 255)] * 3)
+        self.assertFalse(only_uncommitted_changes(before, bytes(after)))
 
 
 if __name__ == '__main__':

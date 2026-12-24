@@ -2,16 +2,26 @@
 #include "dev_window_clan.hpp"
 
 namespace viewer_system_config {
+// Lower-screen columns are DS columns of the corrected 16:9 picture (runtime/dev_wide_clip.hpp,
+// tools/prepare_dev_soft3d_source.py); the 3D-drawn CONFIG MENU box right of the centre arrives one
+// column further right than in the old picture (right outline 221 -> 222, value column 162 -> 163).
 using namespace viewer_clan;
 constexpr uint32_t ground=0x963c2c;
 
-inline bool matches(const uint32_t* lower){
-    if(!lower)return false;
-    const auto rgb=[&](int x,int y){return lower[y*256+x]&0xffffffu;};
-    // Two independent window outlines and the gold CONFIG lettering.
-    return rgb(36,26)==0xef6545 && rgb(221,54)==0 && rgb(100,103)==0 &&
-           rgb(38,32)==0xe7963c && rgb(40,30)==0xe7963c &&
-           rgb(150,101)==ground && rgb(100,130)==0xef6545 && rgb(100,166)==0;
+// The game's box around the four settings: 193 wide at column 31 in English and French, 218 at 19 in Spanish, as its
+// window's numbers say. Whether the page is up, this box and the chosen row come from memory (dev_config_opening.hpp).
+constexpr int english_w=193;
+// The first column of the values: the game leaves about 15 free columns after its longest setting.
+inline int value_column(const uint32_t* lower,const Rect& box){
+    int last=box.x+16;
+    for(int x=box.x+16;x<box.x+box.w-5;++x){
+        bool marked=false;
+        for(int y=39;y<101 && !marked;++y)marked=(lower[y*256+x]&0xffffffu)!=ground;
+        if(!marked)continue;
+        if(x>box.x+60 && x-last>=12)return x+1; // after the outline of its first letter
+        last=x;
+    }
+    return box.x+134;
 }
 
 enum class Ink {original,row,detail,heading};
@@ -32,15 +42,46 @@ inline void ink(const uint32_t* src,int stride,Rect r,std::vector<uint32_t>& c,i
     }
 }
 
+// Columns from `first` up to, not including, `end`.
+struct Columns {
+    int first = 0;
+    int end = 0;
+};
+
+// Where the inside of the game's help bar is in the wide picture. On the big map the bar stands in the middle; on an
+// area map the widescreen view stretches it over the whole width, with the words at its left end. Its light upper rim
+// tells the place.
+inline Columns help_bar(const uint32_t* wide, int wide_width) {
+    constexpr int rim_row = 130;
+    constexpr uint32_t rim = 0xef6545;
+    constexpr int least_width = 200; // the bar is at least 246 wide inside, nothing else in this row is nearly as long
+    int start = 0;
+    for (int x = 0; x <= wide_width; ++x) {
+        const bool is_rim = x < wide_width && (wide[rim_row * wide_width + x] & 0xffffffu) == rim;
+        if (is_rim) {
+            continue;
+        }
+        if (x - start >= least_width) {
+            return {start, x};
+        }
+        start = x + 1;
+    }
+    constexpr int margin = 8;
+    return {margin, wide_width - margin}; // rather a piece of the map too much than a word too few
+}
+
 // With widescreen active the game's lower capture loses the beginning of a
 // sentence. Take the complete live help from the wide plane, retaining the
 // actual text and inline direction icon when the player changes a value.
-inline void help(const uint32_t* src,int stride,std::vector<uint32_t>& c){
+// `bar`: only what lies inside the game's help bar; beside it is the map.
+inline void help(const uint32_t* src, int stride, const Columns& bar, std::vector<uint32_t>& c, int left) {
+    const int first = bar.first;
+    const int end_of_bar = bar.end;
     const auto marked=[&](int x,int y){return (src[y*stride+x]&0xffffffu)!=ground;};
     bool two_lines=false;
-    for(int x=8;x<stride-8 && !two_lines;++x)
+    for(int x=first;x<end_of_bar && !two_lines;++x)
         for(int y=132;y<140;++y)if(marked(x,y) || marked(x,y+24)){two_lines=true;break;}
-    constexpr int left=222,right=367;
+    constexpr int right=367;
     int dx=left,dy=75;
     for(int row=0;row<(two_lines?2:1);++row){
         const int sy=two_lines?132+16*row:140;
@@ -48,13 +89,13 @@ inline void help(const uint32_t* src,int stride,std::vector<uint32_t>& c){
             for(int j=0;j<16;++j)if(marked(x,sy+j))return true;
             return false;
         };
-        int last_end=-1,x=8;
-        while(x<stride-8){
-            while(x<stride-8 && !occupied(x))++x;
-            if(x>=stride-8)break;
+        int last_end=-1,x=first;
+        while(x<end_of_bar){
+            while(x<end_of_bar && !occupied(x))++x;
+            if(x>=end_of_bar)break;
             const int start=x;
             int end=x+1;
-            while(++x<stride-8 && x-end<3)if(occupied(x))end=x+1;
+            while(++x<end_of_bar && x-end<3)if(occupied(x))end=x+1;
             const int word_width=end-start;
             // Preserve the inter-word spacing of the live line.
             const int gap=dx==left?0:last_end<0?3:start-last_end;
@@ -73,15 +114,16 @@ inline void back(const uint32_t* wide,int stride,std::vector<uint32_t>& c,Layout
     // the left rim to finish its cap while preserving its B and return arrow.
     constexpr int dx=331,dy=174,w=39;
     constexpr int inset[]={7,5,4,3,2,1,1,0,0,0,0,0,0,1,1,2,3,4,5,7};
-    const int left=stride-33;
+    // It starts at DS column 224, 32 columns before the edge (the old picture had it one further left).
+    const int left=stride-32;
     for(int j=0;j<20;++j){
         const int edge=inset[j];
         for(int i=edge;i<w-edge;++i){
             const int sx=i>=w-1-edge-3?left+w-1-i:std::min(left+i,stride-1);
             c[(dy+j)*width+dx+i]=wide[j*stride+sx]&0xffffffu;
         }
-        const int n=std::min(w-edge,33)-edge;
-        hits.map({223+edge,j,n,1},dx+edge,dy+j);
+        const int n=std::min(w-edge,32)-edge;
+        hits.map({224+edge,j,n,1},dx+edge,dy+j);
         const int tip=w-2*edge-n;
         if(tip>0)hits.map({256-tip,j,tip,1},dx+edge+n,dy+j);
     }
@@ -96,7 +138,8 @@ inline void change_hint(std::vector<uint32_t>& c,const viewer_law::Font& font,in
     }
 }
 
-inline void config_card(const uint32_t* parchment,const DrawData& data,std::vector<uint32_t>& c){
+// `more`: how much wider the settings are than in English.
+inline void config_card(const uint32_t* parchment,const DrawData& data,std::vector<uint32_t>& c,int more=0){
     system_paper(parchment,c);
     // Match the clan card with a shorter footer under this four-row list.
     rounded(c,7,19,370,178,7,0x795637);
@@ -104,42 +147,41 @@ inline void config_card(const uint32_t* parchment,const DrawData& data,std::vect
     rounded(c,11,21,362,24,5,0x813e2c);
     band(c,16,43,352,1,0xb77b48);
     band(c,17,172,350,1,0xc39f66);
-    label(c,data,23,23,"CONFIG MENU",0x532b23,0x8b4630,0xffdda2);
-    card(c,12,48,203,121);
-    rounded(c,16,51,195,115,3,0x985234);
+    label(c,data,23,23,data.word(viewer_words::config),0x532b23,0x8b4630,0xffdda2);
+    card(c,12,48,203+more,121);
+    rounded(c,16,51,195+more,115,3,0x985234);
 }
 
-inline bool compose(const uint32_t* lower,const uint32_t* parchment,const DrawData& data,
-                    std::vector<uint32_t>& c,Layout& hits,const uint32_t* wide,int wide_w){
-    if(!matches(lower) || !wide || wide_w<256 || wide_w>512 || !data.assets || !data.assets->font.ok())return false;
-    int selected=-1;
-    for(int row=0;row<4;++row)
-        if((lower[(44+16*row)*256+40]&0xffffffu)==0xffffa6)selected=row;
-    if(selected<0 || (wide[wide_w-1]&0xffffffu)!=0x652c0c)return false;
-    hits.pieces.clear();
-    config_card(parchment,data,c);
+// The page without its help text and its B button. Returns the column where the help text begins.
+inline int settings_page(const uint32_t* lower, const Rect& box, int selected, const uint32_t* parchment,
+                         const DrawData& data, std::vector<uint32_t>& c, Layout& hits) {
+    // Everything follows from the box and from the column of its values.
+    const int more=box.w-english_w,label_x=box.x+16,value=value_column(lower,box),end=box.x+box.w-5;
+    const int label_w=value-10-label_x,value_dx=value-label_x+28,detail=222+more;
+    config_card(parchment,data,c,more);
     for(int row=0;row<4;++row){
         const int sy=38+16*row,dy=58+24*row;
         if(row==selected){
-            rounded(c,17,dy,192,16,3,0xcf653c);
-            rounded(c,19,dy+1,188,14,2,0xff7d4d);
+            rounded(c,17,dy,192+more,16,3,0xcf653c);
+            rounded(c,19,dy+1,188+more,14,2,0xff7d4d);
             // This game's font contains the fullwidth angle glyphs.
-            change_hint(c,data.assets->font,138,dy,0xff1c);
-            change_hint(c,data.assets->font,203,dy,0xff1e);
+            change_hint(c,data.assets->font,value_dx-8,dy,0xff1c);
+            change_hint(c,data.assets->font,203+more,dy,0xff1e);
         }
-        ink(lower,256,{37,sy,9,16},c,20,dy,Ink::original);
-        ink(lower,256,{47,sy,105,16},c,32,dy,Ink::row);
-        ink(lower,256,{162,sy,56,16},c,146,dy,Ink::row);
+        // One row higher than its cell: the accent of a capital letter begins above it.
+        // The dot is 8 x 8 and begins one column left of the dark square.
+        ink(lower,256,{box.x+5,sy,10,16},c,19,dy,Ink::original);
+        ink(lower,256,{label_x,sy-1,label_w,16},c,32,dy-1,Ink::row);
+        ink(lower,256,{value-2,sy-1,end-value+2,16},c,value_dx,dy-1,Ink::row);
         // Preserve each control's native input, including the value column.
-        hits.map({35,sy,126,16},17,dy);
-        hits.map({161,sy,58,16},143,dy);
-        hits.map({209,sy,9,16},201,dy);
+        hits.map({box.x+4,sy,value-8-box.x,16},17,dy);
+        hits.map({value-3,sy,end-value+4,16},value_dx-3,dy);
+        hits.map({end-9,sy,9,16},201+more,dy);
     }
-    ink(lower,256,{47,38+16*selected,105,16},c,222,51,Ink::heading);
-    band(c,222,66,145,1,0xc3a268);
-    band(c,222,67,145,1,0xf7e1a4);
-    help(wide,wide_w,c);
-    back(wide,wide_w,c,hits);
-    return true;
+    ink(lower,256,{label_x,37+16*selected,label_w,16},c,detail,50,Ink::heading);
+    band(c,detail,66,145-more,1,0xc3a268);
+    band(c,detail,67,145-more,1,0xf7e1a4);
+    return detail;
 }
+
 } // namespace viewer_system_config

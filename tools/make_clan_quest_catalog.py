@@ -6,8 +6,26 @@ from pathlib import Path
 import struct
 
 from ffta2_pak import Pak, index_name
-from ffta2_text import _open, parse_group
+from ffta2_text import Charset, _open, parse_group
 from make_widescreen_assets import FONT_FILES, ROM_SHA256
+
+# The game's own language numbers: English, Spanish, French. The viewer finds a quest by the pixels of its title, so one
+# file can hold all of them. No two quests of different languages have the same title and another text.
+LANGUAGES = (0, 2, 3)
+SPACE = 1
+# Drawn as a space, but no line may end there (quest_glyph in runtime/dev_window_clan_quests.hpp). The game itself never
+# uses this number for a character.
+KEPT_SPACE = 0xff
+# Stands where the game writes the clan's name (runtime/dev_clan_name.hpp puts it in). No character has this number
+# either.
+CLAN_NAME = 0xfe
+CLAN_NAME_CODE = b'\xca\x01'  # the same in the game's own texts
+# Bits of the first byte of an entry. A quest has neither PRIMER nor RUMOR, a notice has PRIMER alone.
+PRIMER, INCOMPLETE, RUMOR = 1, 2, 4
+# 3: with the number of each entry, its place in the game's text files (runtime/dev_quest_numbers.hpp)
+# 4: with CLAN_NAME
+VERSION = 4
+CLOSING_MARKS = '!?:;.,)"\uff1e'
 
 
 def title_key(title, image, widths):
@@ -36,6 +54,25 @@ def title_key(title, image, widths):
     return key, advance
 
 
+def closing_codes(charset):
+    return bytes(code for code, char in charset.decode_map.items() if char in CLOSING_MARKS)
+
+
+def keep_marks(body, closing):
+    """French writes a space before "!", "?" and ":". Such a mark must not begin a line of its own."""
+    out = bytearray(body)
+    for i, code in enumerate(body):
+        if code != SPACE:
+            continue
+        end = i + 1
+        while end < len(body) and body[end] in closing:
+            end += 1
+        alone = end == len(body) or body[end] in (0, SPACE)
+        if end > i + 1 and alone:
+            out[i] = KEPT_SPACE
+    return bytes(out)
+
+
 def paragraphs(raw):
     # Single line breaks reflow. Keep paragraph breaks and the client's signature.
     # Unknown inline substitutions end the excerpt: never guess a character or a value.
@@ -54,12 +91,58 @@ def paragraphs(raw):
             out.append(0 if blank or indent else 1)
             if blank:
                 i += 2
+        elif raw[i - 1:i + 1] == CLAN_NAME_CODE:
+            i += 1
+            out.append(CLAN_NAME)
         else:
             # parse_group strips the final NUL. C1 ends the message. The
             # optional C9:00 immediately before it follows quest signatures.
             complete = raw[i - 1:] in (b'\xc1', b'\xc9\x00\xc1')
             break
     return bytes(out).strip(b'\x00\x01'), complete
+
+
+def language_records(read, language, image, widths, closing):
+    """The entries of one language, and the width of its widest quest title."""
+    def archive(name):
+        base = 'system/rom/%s_%d' % (name, language)
+        return Pak.from_files(read(index_name(base)), read(base + '.pak')).members
+
+    names = archive('JD_message')
+    records = []
+    max_quest_width = 0
+    for group, book, kind in ((6, 'JH_questtext', 0), (10, 'JH_freepapermes', PRIMER),
+                              (8, 'JH_uwasatext', PRIMER | RUMOR)):
+        titles = parse_group(names[group].data)['records']
+        details = archive(book)
+        if len(details) != len(titles):
+            raise ValueError('title and detail tables do not agree')
+        for number, (title, detail) in enumerate(zip(titles, details)):
+            title = title['raw'] or b''
+            key, width = title_key(title, image, widths)
+            if not key or detail.empty:
+                continue
+            text = parse_group(detail.data[2:])['records']
+            body, complete = paragraphs(text[0]['raw'] or b'') if text else (b'', True)
+            body = keep_marks(body, closing)
+            flags = kind | (0 if complete else INCOMPLETE)
+            records.append(struct.pack('<BQHHH', flags, key, number, len(title), len(body)) + title + body)
+            if kind == 0:
+                max_quest_width = max(max_quest_width, width)
+    return records, max_quest_width
+
+
+def catalogue(read):
+    """The whole file, and the width of the widest quest title. `read` returns a file of the cartridge by its name."""
+    image, widths = read(FONT_FILES[0]), read(FONT_FILES[2])
+    closing = closing_codes(Charset(read(FONT_FILES[1])))
+    records = {}  # in order, and each one once: unused entries are the same in all languages
+    max_quest_width = 0
+    for language in LANGUAGES:
+        entries, width = language_records(read, language, image, widths, closing)
+        records.update(dict.fromkeys(entries))
+        max_quest_width = max(max_quest_width, width)
+    return b'IVQC' + struct.pack('<HH', VERSION, len(records)) + b''.join(records), max_quest_width
 
 
 def build(rom):
@@ -71,32 +154,7 @@ def build(rom):
         raise ValueError('unsupported game dump')
     source, read = _open(str(rom))
     try:
-        def archive(name):
-            base = 'system/rom/' + name + '_0'
-            return Pak.from_files(read(index_name(base)), read(base + '.pak')).members
-
-        names = archive('JD_message')
-        image, widths = read(FONT_FILES[0]), read(FONT_FILES[2])
-        records = []
-        max_quest_width = 0
-        for group, book, kind in ((6, 'JH_questtext', 0), (10, 'JH_freepapermes', 1),
-                                  (8, 'JH_uwasatext', 1)):
-            titles = parse_group(names[group].data)['records']
-            details = archive(book)
-            if len(details) != len(titles):
-                raise ValueError('title and detail tables do not agree')
-            for title, detail in zip(titles, details):
-                title = title['raw'] or b''
-                key, width = title_key(title, image, widths)
-                if not key or detail.empty:
-                    continue
-                text = parse_group(detail.data[2:])['records']
-                body, complete = paragraphs(text[0]['raw'] or b'') if text else (b'', True)
-                flags = kind | (0 if complete else 2)
-                records.append(struct.pack('<BQHH', flags, key, len(title), len(body)) + title + body)
-                if kind == 0:
-                    max_quest_width = max(max_quest_width, width)
-        return b'IVQC' + struct.pack('<HH', 2, len(records)) + b''.join(records), max_quest_width
+        return catalogue(read)
     finally:
         source.close()
 

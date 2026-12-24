@@ -9,10 +9,12 @@ code. I direct the work and playtest builds.
 **Standard** keeps the two original screens side by side. I recommend it for a full playthrough.
 **Widescreen** combines battles, towns and menus into one 16:9 view. It's still experimental.
 
-**New in v0.4.6** — Widescreen keeps the world map edges covered during transitions, shows the
-full name confirmation and all ten auction results, and opens the Quick Save warning on Cancel.
+**New in v0.4.7** — Widescreen now covers the title screen, credits, summons,
+Shop, Fitting Room, Dispatch, Auction House, Bazaar and quest pages, with far fewer flashes of the
+old menus. A second open copy of the game can no longer overwrite newer
+progress.
 
-[v0.4.6 release notes](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.6) | [Previous release](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.5)
+[v0.4.7 release notes](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.7) | [Previous release](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.6)
 
 ## Download and play (Windows 10/11, 64-bit)
 
@@ -20,7 +22,8 @@ full name confirmation and all ten auction results, and opens the Quick Save war
 > **Updating?** Save in the game, close it and extract the new ZIP into a fresh folder.
 > Keep the old installation until you've checked your save. F5 quick states don't carry
 > over between versions. Open only one copy of the game at a time, even across versions
-> or layouts. Closing a second session can overwrite newer progress.
+> or layouts. v0.4.7 keeps the first save and puts a later one in a
+> `review` folder, but older versions can still overwrite newer progress.
 
 
 **Required game version:** You need your own legally obtained North American (USA) DS
@@ -32,8 +35,8 @@ checksum and rejects other dumps. We don’t supply ROMs or game files.
 1. Download **Project-Ivalice-Playtest.zip** from the
    [latest release](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/latest)
    (about 150 MB) and unzip it.
-2. Double-click `Setup.cmd` and pick your game file. One fresh install of v0.4.6 took
-   **22 minutes 36 seconds** on our test laptop. Your time will vary. Allow about 6 GB of
+2. Double-click `Setup.cmd` and pick your game file. A fresh install usually takes
+   **20 to 30 minutes** on our test laptop. Your time will vary. Allow about 6 GB of
    free space during setup and 1 GB afterwards. Setup runs locally and downloads nothing.
 3. Double-click **`Project Ivalice (Standard).exe`** (the original two screens; recommended) or
    `Project Ivalice (Widescreen).exe` (16:9, early work in progress; see the warning above). Setup
@@ -51,8 +54,10 @@ You can compare the ZIP's SHA-256 checksum with the one in the release notes.
 
 ## Known issues
 
-- In Widescreen, some Dispatch prompts still use both screens. The default title,
-  credits and some story scenes can have side borders. Some effects still appear in 4:3.
+- In Widescreen, some story scenes can have side borders, and a few battles show a black gap in the sky at the side. In the far east of the world map, a strip at the right edge can stay black. The summons Gaia's Wrath and Tornado end in a straight cut at the sides.
+- Setup, the launcher, the window's own menus and the Controls window are in English only.
+- When someone wants to join your clan, View Equipment and View Abilities still show the two original screens in Widescreen.
+- **Trade** on the title menu doesn't work, because it needs a second DS. If you choose "Sure, I'll enter!", the game stops after a few seconds. Your save isn't affected.
 - Brief slowdowns are possible during busy enemy turns on slower PCs.
 - Emulator saves were tested with melonDS 1.1 and DeSmuME 0.9.13 only; flashcarts are untested.
 - Windows only for now (see Status).
@@ -80,9 +85,8 @@ Project Ivalice is a static recompilation of *Final Fantasy Tactics A2: Grimoire
 compiled into a native x86-64 program. There is no emulator CPU in the play loop. DS hardware
 (2D/3D graphics, sound, timers and cartridge) is modelled by a runtime.
 
-For v0.4.6, six reference cases passed on both Windows and native Linux. They covered a battle
-start and a town/shop sequence with three worker settings. Each platform matched all 96 screen
-checks, the expected instruction counts and save fingerprints. These checks cover specific
+For v0.4.7, 119 automatic tests passed on Windows and 290 on native Linux. We also replayed
+recorded play on the finished build: towns, menus, battles, saving and loading again. These checks cover specific
 sequences. They can't establish how every menu looks or how the game feels to play.
 Widescreen draws extra terrain, so recorded inputs can play out differently from Standard.
 
@@ -93,9 +97,9 @@ Widescreen draws extra terrain, so recorded inputs can play out differently from
 
 | | |
 |---|---|
-| Story | An earlier developer run went from New Game through the credits and reloaded a Game Complete save after restarting. Some battles used test assists. A full unassisted run on v0.4.6 is unverified. |
+| Story | An earlier developer run went from New Game through the credits and reloaded a Game Complete save after restarting. Some battles used test assists. A full unassisted run on v0.4.7 is unverified. |
 | Windows x86-64 | The downloadable playtest targets Windows 10 and 11. |
-| Linux / SteamOS | Native Linux passed the reference tests. The ZIP and Setup are Windows-only. Handheld controls, touch and audio still need testing on this version. |
+| Linux / SteamOS | The source passes its automatic tests on native Linux. The ZIP and Setup are Windows-only. Handheld controls, touch and audio still need testing on this version. |
 | Widescreen 16:9 | Opt-in, work in progress: one screen with redrawn layouts for battles, towns, shops and most menus. Some screens still rough. |
 | Speed | Full speed on a typical laptop (about 60 fps in our busiest battle test); brief slowdowns possible in busy enemy turns on slower PCs. |
 

@@ -99,26 +99,32 @@ void check_input(DevWindow* window) {
     key(window,SDL_SCANCODE_ESCAPE,false);CHECK(!window->quit_hold.held && !window->closing);
 }
 void check_stylus(DevWindow* window) {
+    // Events carry window units; the picture is the 256x384 pair at an even scale.
+    SDL_SetWindowSize(window->handle,512,768+44);pump(window);
+    int out_w=0,out_h=0;output_size(window,out_w,out_h);
+    const viewer_layout::Rect at=stacked_rect(out_w,out_h);CHECK(at.w==512 && at.h==768 && at.y==44);
+    auto px=[&](int x){return at.x+x*2+1;};
+    auto py=[&](int y){return at.y+y*2+1;};
     focus(window,true);window->frames=10;
     SDL_Event click{};click.type=SDL_MOUSEBUTTONDOWN;
     click.button.windowID=SDL_GetWindowID(window->handle);
     click.button.button=SDL_BUTTON_LEFT;
-    click.button.x=42;click.button.y=191;handle_event(window,click);
+    click.button.x=px(42);click.button.y=py(191);handle_event(window,click);
     CHECK(!dev_window_touch(window).down);
-    click.button.y=192;handle_event(window,click);
+    click.button.y=py(192);handle_event(window,click);
     auto pen=dev_window_touch(window);CHECK(pen.down && pen.x==42 && pen.y==0);
     SDL_Event drag{};drag.type=SDL_MOUSEMOTION;drag.motion.windowID=click.button.windowID;
-    drag.motion.x=255;drag.motion.y=383;handle_event(window,drag);
+    drag.motion.x=px(255);drag.motion.y=py(383);handle_event(window,drag);
     pen=dev_window_touch(window);CHECK(pen.down && pen.x==255 && pen.y==191);
-    click.type=SDL_MOUSEBUTTONUP;click.button.x=255;click.button.y=383;handle_event(window,click);
+    click.type=SDL_MOUSEBUTTONUP;click.button.x=px(255);click.button.y=py(383);handle_event(window,click);
     window->frames=12;CHECK(dev_window_touch(window).down);
     window->frames=13;CHECK(!dev_window_touch(window).down);
     click.type=SDL_MOUSEBUTTONDOWN;click.button.button=SDL_BUTTON_RIGHT;handle_event(window,click);
     CHECK(!dev_window_touch(window).down);
     click.button.button=SDL_BUTTON_LEFT;handle_event(window,click);
-    drag.motion.y=191;handle_event(window,drag);
+    drag.motion.y=py(191);handle_event(window,drag);
     CHECK(!dev_window_touch(window).down);
-    drag.motion.y=192;handle_event(window,drag);
+    drag.motion.y=py(192);handle_event(window,drag);
     CHECK(!dev_window_touch(window).down);
     handle_event(window,click);
     SDL_Event leave{};leave.type=SDL_WINDOWEVENT;leave.window.windowID=click.button.windowID;
@@ -129,13 +135,17 @@ void check_stylus(DevWindow* window) {
     handle_event(window,click);CHECK(!dev_window_touch(window).down);
     focus(window,true);
 }
+void check_notice(DevWindow* window,const viewer_layout::Rect& view); // below
+void check_key_help(DevWindow* window);
+void check_quit_box(DevWindow* window,const viewer_layout::Rect& view);
 void check_pixels(DevWindow* window) {
-    SDL_SetWindowSize(window->handle,256,384);pump(window);
+    SDL_SetWindowSize(window->handle,256,384+44);pump(window);
     std::fill(window->pixels.begin(),window->pixels.begin()+256*192,0x00ff0000);
     std::fill(window->pixels.begin()+256*192,window->pixels.end(),0x000000ff);
     CHECK(render_frame(window));
     std::array<uint32_t,256*384> output{};
-    CHECK(SDL_RenderReadPixels(window->renderer,nullptr,SDL_PIXELFORMAT_RGB888,output.data(),256*4)==0);
+    const SDL_Rect pair{0,44,256,384}; // the key-help band stands above both screens
+    CHECK(SDL_RenderReadPixels(window->renderer,&pair,SDL_PIXELFORMAT_RGB888,output.data(),256*4)==0);
     CHECK((output[0]&0xffffff)==0xff0000);
     CHECK((output[256*191+255]&0xffffff)==0xff0000);
     CHECK((output[256*192]&0xffffff)==0x0000ff);
@@ -145,9 +155,13 @@ void check_pixels(DevWindow* window) {
     // Draw recovered contents directly: render_frame would upload again and
     // could hide a missing upload in the renderer-reset path.
     CHECK(SDL_RenderClear(window->renderer)==0);
-    CHECK(SDL_RenderCopy(window->renderer,window->texture,nullptr,nullptr)==0);
-    CHECK(SDL_RenderReadPixels(window->renderer,nullptr,SDL_PIXELFORMAT_RGB888,output.data(),256*4)==0);
+    CHECK(SDL_RenderCopy(window->renderer,window->texture,nullptr,&pair)==0);
+    CHECK(SDL_RenderReadPixels(window->renderer,&pair,SDL_PIXELFORMAT_RGB888,output.data(),256*4)==0);
     CHECK((output[0]&0xffffff)==0xff0000 && (output.back()&0xffffff)==0x0000ff);
+    check_key_help(window);
+    // A message over the two screens.
+    SDL_SetWindowSize(window->handle,610,959);pump(window);
+    {int w=0,h=0;output_size(window,w,h);CHECK(w==610 && h==959);check_notice(window,stacked_rect(w,h));check_quit_box(window,stacked_rect(w,h));}
     // Real present accepts and retains complete replacement screen pairs.
     std::array<uint32_t,256*192> upper{},lower{};
     upper.fill(0x0000ff00);lower.fill(0x00ffffff);
@@ -173,6 +187,85 @@ uint32_t pixel_at(DevWindow* window,int x,int y) {
     uint32_t value=0;const SDL_Rect one{x,y,1,1};
     CHECK(SDL_RenderReadPixels(window->renderer,&one,SDL_PIXELFORMAT_RGB888,&value,4)==0);
     return value&0xffffff;
+}
+// How many pixels of `rgb` there are between the rows from..to of the whole picture.
+int count_pixels(DevWindow* window,int from,int to,uint32_t rgb){
+    int w=0,h=0;output_size(window,w,h);
+    std::vector<uint32_t> shot(static_cast<size_t>(w)*static_cast<size_t>(h));
+    CHECK(SDL_RenderReadPixels(window->renderer,nullptr,SDL_PIXELFORMAT_RGB888,shot.data(),w*4)==0);
+    int found=0;
+    for(int y=std::max(0,from);y<std::min(h,to);++y)for(int x=0;x<w;++x)
+        found+=(shot[static_cast<size_t>(y)*static_cast<size_t>(w)+static_cast<size_t>(x)]&0xffffffu)==rgb;
+    return found;
+}
+// "State saved" and the start messages: in the picture, at the place and with
+// the colours of the Windows box, and gone when their time is over.
+void check_notice(DevWindow* window,const viewer_layout::Rect& view){
+    int w=0,h=0;output_size(window,w,h);
+    const std::string title=SDL_GetWindowTitle(window->handle);
+    window->notice.clear();CHECK(render_frame(window) && count_pixels(window,0,h,viewer_notice::frame_rgb)==0);
+    dev_window_notice(window,"State saved");CHECK(window->notice=="State saved" && title==SDL_GetWindowTitle(window->handle));
+    CHECK(render_frame(window));
+    const int size=viewer_notice::letter_size(view.h);
+    const auto text=viewer_notice::text("State saved",size,viewer_notice::text_room(view.w,size));
+    const auto box=viewer_notice::box(view,size,text.w,text.h());
+    CHECK(box.y==view.y+size && box.h==text.h()+size);
+    // The frame is two pixels wide on every side; the paper starts right inside it.
+    CHECK(pixel_at(window,box.x-2,box.y-2)==viewer_notice::frame_rgb && pixel_at(window,box.x+box.w+1,box.y+box.h+1)==viewer_notice::frame_rgb);
+    CHECK(pixel_at(window,box.x,box.y)==viewer_notice::paper_rgb && pixel_at(window,box.x+box.w-1,box.y+box.h-1)==viewer_notice::paper_rgb);
+    CHECK(count_pixels(window,0,h,viewer_notice::frame_rgb)==2*(box.w+4)*2+2*box.h*2);
+    // Every letter is there, inside the box.
+    int ink=0;text.draw(text.w,true,[&](int,int,int rw,int rh){ink+=rw*rh;});
+    CHECK(ink>0 && count_pixels(window,box.y,box.y+box.h,viewer_notice::ink_rgb)==ink && count_pixels(window,0,h,viewer_notice::ink_rgb)==ink);
+    // The time is over: the next picture is clean again.
+    window->notice_until=viewer_sdl::Clock::now()-std::chrono::milliseconds(1);
+    CHECK(render_frame(window) && count_pixels(window,0,h,viewer_notice::frame_rgb)==0);
+    // A long answer stays longer and wraps inside the view.
+    const std::string longer(120,'n');dev_window_notice(window,(longer+" "+longer).c_str());
+    CHECK(window->notice_until>viewer_sdl::Clock::now()+std::chrono::milliseconds(9000));
+    CHECK(render_frame(window) && count_pixels(window,view.y,view.y+view.h,viewer_notice::frame_rgb)==count_pixels(window,0,h,viewer_notice::frame_rgb));
+    window->notice.clear();
+}
+// "Keep holding Esc to quit": words and a filling bar in the middle of the view, only while the key is held.
+void check_quit_box(DevWindow* window,const viewer_layout::Rect& view){
+    int w=0,h=0;output_size(window,w,h);
+    window->notice.clear();window->quit_hold.release();
+    CHECK(render_frame(window) && count_pixels(window,0,h,viewer_notice::track_rgb)==0);
+    const std::string title=SDL_GetWindowTitle(window->handle);
+    window->quit_hold.press(viewer_sdl::Clock::now()-std::chrono::milliseconds(700)); // about half way
+    CHECK(render_frame(window) && title==SDL_GetWindowTitle(window->handle));
+    const int size=viewer_notice::quit_letter_size(view.h);
+    const auto text=viewer_notice::one_line(viewer_controls::quit_hold_text(),size,view.w-8-2*size);
+    CHECK(text.lines.size()==1 && text.w<=view.w-8-2*size); // one line, inside the box
+    const auto at=viewer_notice::quit_box(view,size,text.w,text.h(),0);
+    CHECK(pixel_at(window,at.box.x-2,at.box.y-2)==viewer_notice::frame_rgb && pixel_at(window,at.box.x+at.box.w+1,at.box.y+at.box.h+1)==viewer_notice::frame_rgb);
+    CHECK(pixel_at(window,at.box.x,at.box.y)==viewer_notice::paper_rgb);
+    // Bar: gold on the left, dark on the right.
+    CHECK(pixel_at(window,at.track.x,at.track.y)==viewer_notice::frame_rgb);
+    CHECK(pixel_at(window,at.track.x+at.track.w-1,at.track.y+at.track.h-1)==viewer_notice::track_rgb);
+    int ink=0;text.draw(text.w,true,[&](int,int,int rw,int rh){ink+=rw*rh;});
+    CHECK(ink>0 && count_pixels(window,at.box.y,at.track.y,viewer_notice::ink_rgb)==ink && count_pixels(window,0,h,viewer_notice::ink_rgb)==ink);
+    window->quit_hold.release();
+    CHECK(render_frame(window) && count_pixels(window,0,h,viewer_notice::track_rgb)==0);
+}
+// The key help of the Standard window: whole, above the picture and never over it.
+void check_key_help(DevWindow* window){
+    window->notice.clear();
+    for(const auto [w,h,scale]:{std::array<int,3>{512,812,1},{610,959,1},{1280,800,1},{1920,1200,2},{3840,2160,3},{256,428,1}}){
+        SDL_SetWindowSize(window->handle,w,h);pump(window);
+        const viewer_layout::Rect at=stacked_rect(w,h);
+        CHECK(at.y>=44*scale && at.w>0 && std::abs(at.h*2-at.w*3)<=2 && viewer_notice::band_scale(h)==scale);
+        CHECK(render_frame(window));
+        viewer_notice::Text text;text.scale=scale;text.line_h=13*scale;
+        text.lines=viewer_notice::wrap(viewer_notice::key_help(viewer_notice::xbox_names),scale,w);
+        const bool whole=text.h()<=44*scale-2;CHECK(whole==(w>256) && (!whole || text.lines.size()==2));
+        int ink=0;text.draw(w,true,[&](int,int,int rw,int rh){ink+=rw*rh;});
+        const int drawn=count_pixels(window,0,at.y,viewer_notice::help_rgb);
+        CHECK(whole?drawn==ink:drawn>0 && drawn<ink);
+        CHECK(count_pixels(window,at.y,h,viewer_notice::help_rgb)==0);
+    }
+    // No gamepad: the names on SteamOS handhelds. The words are the ones Windows shows.
+    CHECK(std::strcmp(pad_names(window).start,"Menu")==0);
 }
 // v0.4.3 widescreen on Linux: the same 16:9 card rule as the Windows viewer (a ready card fills the
 // 16:9 box), the classic two-screen view, and the developer capture switch writing the presented picture.
@@ -201,10 +294,13 @@ void check_widescreen() {
     CHECK(pixel_at(window,640,10)==0 && pixel_at(window,640,790)==0);
     // A card button press reaches the game as a latched DS button only through the card's own map.
     CHECK(menu_button_at(window,box.w,box.h,-1,10)==0);
+    check_notice(window,box); // over a drawn page: near the top of the 16:9 box
+    check_quit_box(window,box);
     // Classic view (I / R3): both original screens side by side, upper left, lower (stylus) right.
     window->jobs_cards.visible=false;window->layout.info=true;
     CHECK(classic_view(window) && render_frame(window));
     CHECK(pixel_at(window,320,400)==0xff0000 && pixel_at(window,960,400)==0x0000ff);
+    check_notice(window,box);
     window->layout.info=false;
     // Capture: the requested frames are written once, at the presented size.
     std::array<uint32_t,256*192> upper{},lower{};upper.fill(0x00ff0000);lower.fill(0x000000ff);

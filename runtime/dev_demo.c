@@ -169,6 +169,26 @@ int main(int argc,char** argv){
         if(bios_report.cpu_instructions[cpu]!=1)dev_fail("authored single access did not execute");
         dev_boot_shutdown();puts("DEV_BOOT_PASS boot-rom-bus");return 0;
     }
+    if(!strcmp(mode,"boot-rom-dma")){ /* SOURCE DESTINATION CONTROL [mapped]: one ARM7 DMA0 transfer through the real bus */
+        if(argc<6)return 2;
+        const uint32_t source=(uint32_t)strtoul(argv[3],NULL,0),destination=(uint32_t)strtoul(argv[4],NULL,0),control=(uint32_t)strtoul(argv[5],NULL,0);
+        const int mapped=argc>6 && !strcmp(argv[6],"mapped");
+        static const uint8_t word[4]={0x44,0x33,0x22,0x11};
+        images[1]=(DevImageSegment){0x02050000,3,word,sizeof(word)};profile.image_count=2;
+        if(mapped){
+            memcpy(readonly_reference_ram,ram,sizeof(ram));
+            readonly_reference_ram[3]=(DevRamRegion){0,0x4000,2,DEV_R|DEV_W};
+            profile.ram=readonly_reference_ram;profile.ram_count=4;
+            images[2]=(DevImageSegment){source,2,word,sizeof(word)};profile.image_count=3;
+        }
+        profile.cycle_scheduler=1;profile.cpu[0].R[15]=profile.stops[0].pc;
+        profile.cpu[1].R[15]=BASE+672;profile.cpu[1].R[14]=profile.stops[1].pc=BASE+668;
+        profile.cpu[1].R[0]=source;profile.cpu[1].R[1]=destination;profile.cpu[1].R[2]=control;profile.cpu[1].R[4]=0x040000b0;
+        DevBootReport dma_report;dev_boot_run(&profile,&dma_report);
+        printf("control=%08x flags=%08x",dev_boot_device_read32(1,0x040000b8),dev_boot_device_read32(1,0x04000214));
+        if(mapped || destination>=0x02000000u)printf(" stored=%08x",dev_boot_peek_ram(1,destination,4));
+        dev_boot_shutdown();puts(" DEV_BOOT_PASS boot-rom-dma");return 0;
+    }
     if(wide_limit){profile.instruction_limit=DEV_MAX_NATIVE_INSTRUCTIONS;printf("configured_instruction_limit=%llu\n",profile.instruction_limit);}
     if(!strncmp(mode,"save-native",11)){
         authored_save=dev_save_create_blank();if(!authored_save)dev_fail("authored save allocation");

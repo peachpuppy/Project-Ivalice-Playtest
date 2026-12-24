@@ -23,19 +23,9 @@ namespace viewer_auction_preview {
 constexpr uint32_t preview_resume=0x0213d3b8u; // auction task: inside the lot-preview call
 constexpr uint32_t preview_widget=0x021381f0u; // the lot preview's first widget (map page)
 
-inline bool widget_open(const uint8_t* ram,uint32_t vtable){
-    const viewer_shop::Ram r{ram};
-    constexpr uint32_t widgets=0x02130fc8,count_addr=0x021310a8;
-    const unsigned count=r.u32(count_addr);
-    if(count==0 || count>28)return false;
-    for(unsigned i=0;i<count;++i){
-        const uint32_t p=r.u32(widgets+4*i);
-        if(!(p&3) && r.ok(p,4) && r.u32(p)==vtable)return true;
-    }
-    return false;
-}
 inline bool guest_preview(const uint8_t* ram){
-    return ram && viewer_auction_bidding::round_resume(ram)==preview_resume && widget_open(ram,preview_widget);
+    return ram && viewer_auction_bidding::round_resume(ram)==preview_resume &&
+           viewer_parts::has_part({ram},preview_widget);
 }
 
 // The board's brightness on the DS upper screen: 1..16 while it is drawn (the same art and

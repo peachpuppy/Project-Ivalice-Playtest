@@ -33,12 +33,19 @@ struct Box {int x0=0,y0=0,x1=-1,y1=-1;};
 // edges) in the lower part of the screen, 24..64 rows high.
 inline bool help_box(const Box& b){
     const int h=b.y1-b.y0+1;
-    return b.x0>=0 && b.x0<=4 && b.x1>=250 && b.x1<=255 && b.y0>=96 && b.y1<=191 && h>=24 && h<=64;
+    return b.x0>=0 && b.x0<=4 && b.x1>=251 && b.x1<=255 && b.y0>=96 && b.y1<=191 && h>=24 && h<=64;
 }
 // The page: the help box plus a dialog box of the same texture above it, inside
-// the old 4:3 width (the CONFIG MENU box, DS 31..222, rows 24..104).
+// the old 4:3 width (the CONFIG MENU box, DS 31..223, rows 24..104).
 inline bool config_page(const Box& help,const Box& dialog){
-    return help_box(help) && dialog.y1<help.y0 && dialog.x0>=4 && dialog.x1<=251 && dialog.x1-dialog.x0+1>=96;
+    return help_box(help) && dialog.y1<help.y0 && dialog.x0>=4 && dialog.x1<=252 && dialog.x1-dialog.x0+1>=96;
+}
+
+// Does this piece belong to the box's text? It begins inside the box, on its rows. A character cell is 16 wide with
+// empty columns at its right, so the last letter of a full line reaches past the box (the "u" of "menu" in the French
+// help for the third setting); anything else must end inside.
+inline bool help_piece(const Box& box,const Box& p){
+    return p.y0>=box.y0 && p.y1<=box.y1 && p.x0>=box.x0 && p.x0<=box.x1 && (p.x1<=box.x1 || p.x1-p.x0+1==16);
 }
 
 // One text item in reading order: a character cell or an inline icon.
@@ -113,12 +120,12 @@ inline Flow flow_help(const Item* items,int n,int origin_x,int right_x,int first
 
 // Save / Load pages (owner choice A, 2026-12-01): the "Select a slot to save data." /
 // "Select data to load." header bar is a 9-piece box at the top (966-22 dump, frame 2450:
-// DS x 4..251, rows 5..24, 8-px caps; each piece at its own depth). In 16:9 it spans the
+// DS x 4..252, rows 5..24, 8-px caps; each piece at its own depth). In 16:9 it spans the
 // width with the same inset (wide_help_box); its text stays centred, the slot cards stay
 // where the game draws them (the play-screen scale), the backdrop gradient stays full width.
 inline bool header_bar(const Box& b){
     const int h=b.y1-b.y0+1;
-    return b.x0>=2 && b.x0<=6 && b.x1>=249 && b.x1<=253 && b.y0<=8 && b.y1<=32 && h>=12 && h<=28;
+    return b.x0>=2 && b.x0<=6 && b.x1>=250 && b.x1<=254 && b.y0<=8 && b.y1<=32 && h>=12 && h<=28;
 }
 
 // The help box in 16:9: its left edge keeps its DS inset from the frame's left

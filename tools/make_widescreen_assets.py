@@ -36,8 +36,11 @@ Where the data is (verified on the US cartridge, sha256 below):
   from offset 283788, its tiles from 284336 (tile 0; the page's map uses tiles 0..1000) and its 32x32 map from 319216
   into the upper screen's background memory unchanged (checked byte for byte against that memory, Luso, jobsaccept
   frames 21330 and 21425; the map uses palette banks 3, 9, 10 and 12, the figure is bank 12).
+  The figure is the MVP monument; the plate under it (26x8 at 98, 176) reads MVP. menu/nc_rom/es and menu/nc_rom/fr
+  hold the same page in Spanish and French 32 bytes further on, with AS on the plate (v0.4.7).
 * The same nc.pak holds the Judge (the knight beside the law on the upper screen): 20 sprite tiles (32x40) at
   offset 47892 and their 16-colour palette at 37676 (checked against the upper screen's sprite memory).
+* JD_message_2 and JD_message_3 are the Spanish and French messages: the same groups and entry numbers (v0.4.7).
 * Message group 18 (200 entries), entries 117..199: the game's equipment effect lines, e.g. "Absorb: (fire) Fire",
   "Immune: Stone", "Equip: Reraise once". An item's effect number (item record +0x12, 1..83; 0 = none) is line
   116 + number (Aegis Shield 52 = "Immune: Stone", as the shop's item text shows). The group is in memory in shops
@@ -53,6 +56,16 @@ File format ("IVWA" version 1, little-endian):
   'UIBT' / 'UIBM' / 'UIBP' (optional, v0.4.3): the page's background tiles (1024 x 32 bytes), its 32x32 map (2048
   bytes, the game's 16-bit map entries) and its 16 palettes (512 bytes). Older files have none (no decorations).
   'EQFX': the 83 equipment effect lines, the same layout as 'LAWF'.
+  'LAF2' / 'LAP2' / 'EQF2' / 'LBL2' (optional, v0.4.7): the same three lists in Spanish, and the law header's two
+  labels; 'LAF3' / 'LAP3' / 'EQF3' / 'LBL3' in French. The digit is the game's own language number (RAM 0x02125A1E),
+  which also numbers its message files. The labels are capitals in Windows-1252 bytes (the viewer's panel text). The
+  viewer uses the lists of the language the game is in; a viewer or a file without them stays with the English ones.
+  'MVP2' / 'MVP3' (optional, v0.4.7): the plate under the MVP monument in Spanish and French, 26x8 bytes, each a colour
+  of 'UIBP'. The English one is part of 'UIBT' / 'UIBM'.
+  'UIW2' / 'UIW3' (optional, v0.4.7): the page's two headings and the passive ability's badge in Spanish and French, 20
+  sprite tiles (640 bytes) that take the places of the English ones, 35..50 and 196..199, in 'UIOB'.
+  'WRD2' / 'WRD3' (optional, v0.4.7): the fixed words of the viewer's own pages in Spanish and French, the same layout
+  as 'LAWF'. Each entry is u16 group, u16 number and the word in Windows-1252 bytes.
   'FNTI' / 'FNTC' / 'FNTW': the font image, character table and width table as stored.
   'JDGB' / 'JDGP': the Judge's 20 sprite tiles (640 bytes) and palette (32 bytes).
   'FACE': private Jobs portraits. Count, then origin x/y on the stock lower screen,
@@ -77,6 +90,23 @@ MESSAGES = ('system/rom/JD_message_0.pak', 'system/rom/JD_message_rom_0.idx')
 FORBIDDEN_GROUP, PRIVILEGE_GROUP = 14, 15
 FORBIDDEN_COUNT, PRIVILEGE_COUNT = 72, 65
 EFFECT_GROUP, EFFECT_GROUP_COUNT, EFFECT_FIRST, EFFECT_COUNT = 18, 200, 117, 83
+# The other languages this US cartridge offers (Language in the title menu), by the game's own number.
+LANGUAGES = {2: 'Spanish', 3: 'French'}
+# The DS draws the header's two labels as pictures (menu/nc_rom/<language>/nc.pak, member 8). The same words are in the
+# messages: 9/156 is the first label; 17/76 is the second in the plural (a final S more). Compared by eye, Dec 22.
+LABEL_FORBIDDEN, LABEL_PRIVILEGES = (9, 156), (17, 76)
+# The fixed words of the viewer's own pages: the group and number of each word that `places` in
+# runtime/dev_game_words.hpp takes from the messages. tests/test_make_widescreen_assets_languages.py compares the two.
+PAGE_WORD_PLACES = [
+    *((7, number) for number in range(128, 138)),
+    *((9, number) for number in (19, 27, 28, 29, 30, 32, 113, 125)),
+    *((9, number) for number in range(129, 139)),
+    *((9, number) for number in (151, 155, 158, 171, 183)),
+    (16, 6), (17, 61),
+    *((17, number) for number in range(71, 78)),
+    (18, 14), (24, 0),
+    *((24, number) for number in range(107, 111))]
+PAGE_WORD_ROOM = 39  # letters: viewer_words::Store::cap without the closing zero
 ICON_SHEETS = ('menu/icon_rom/itemicon00.pak', 'menu/icon_rom/itemicon01.pak')
 ICON_PALETTES = 'menu/icon_rom/itemicon.plt'
 ICON_SHEET_BYTES, ICON_PALETTE_BYTES = 256 * 128, 3 * 32
@@ -87,6 +117,13 @@ FONT_FILES = ('menu/font/UseMoji_image.bin', 'menu/font/UseMoji_table.bin', 'men
 JUDGE_TILES_AT, JUDGE_TILE_BYTES, JUDGE_PALETTE_AT = 47892, 20 * 32, 37676
 PAGE_BG_PALETTES_AT, PAGE_BG_TILES_AT, PAGE_BG_MAP_AT = 283788, 284336, 319216
 PAGE_BG_TILE_BYTES, PAGE_BG_MAP_BYTES, PAGE_BG_PALETTE_BYTES = 1024 * 32, 32 * 32 * 2, 16 * 32
+# The page in the other languages: the file, and how much further on the same parts are than in PAGE_ART.
+PAGE_ART_OTHER, PAGE_ART_SHIFT = {2: 'menu/nc_rom/es/nc.pak', 3: 'menu/nc_rom/fr/nc.pak'}, 32
+MVP_PLATE = (98, 176, 26, 8)
+# The page's words that are sprites: two headings of 8 tiles, then the passive ability's badge (4). For each language how
+# much further on its sprite tiles are than in PAGE_ART, and the tiles themselves. French has them in another order.
+PAGE_WORDS_US = [*range(35, 51), *range(196, 200)]
+PAGE_WORDS = {2: (0x48, PAGE_WORDS_US), 3: (0xAC, [*range(7, 11), *range(3, 7), *range(51, 59), *range(196, 200)])}
 # The game's character list starts with space, A-Z, a-z (codes 1..53).
 HEAD = ' ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 
@@ -218,6 +255,54 @@ def effect_lines(groups):
     return effects
 
 
+def panel_word(raw, table):
+    """A plain message (no control codes) as text, by the game's character list (code 1 = first character)."""
+    chars = table[3:].decode('utf-8')
+    if not raw or any(b >= 0xC0 or not 1 <= b <= len(chars) for b in raw):
+        raise ValueError('a label is not plain text')
+    return ''.join(chars[b - 1] for b in raw)
+
+
+def fixed_words(groups, table):
+    """The words of PAGE_WORD_PLACES in one language, each behind its group and number. A picture of a button before a
+    word, or of a coin beside it, is a control code of two bytes: the pages draw their own."""
+    chars = table[3:].decode('utf-8')
+    out = []
+    for number, k in PAGE_WORD_PLACES:
+        raw = group_strings(groups[number])[k]
+        while raw and raw[0] >= 0xC0:
+            raw = raw[2:]
+        while len(raw) > 1 and raw[-2] >= 0xC0:
+            raw = raw[:-2]
+        if not raw or any(not 1 <= b <= len(chars) for b in raw):
+            continue  # not a plain word: the viewer keeps its English one
+        word = ''.join(chars[b - 1] for b in raw).rstrip(' ').encode('cp1252')
+        if 0 < len(word) <= PAGE_WORD_ROOM:
+            out.append(struct.pack('<HH', number, k) + word)
+    if len(out) != len(PAGE_WORD_PLACES):
+        print('widescreen assets: %d fixed words left out' % (len(PAGE_WORD_PLACES) - len(out)), file=sys.stderr)
+    return out
+
+
+def translated_lists(groups, table, forbidden, privilege, effects):
+    """One other language's law lists, effect lines and header labels: the same entries as the English ones."""
+    laws = group_strings(groups[FORBIDDEN_GROUP])
+    grants = group_strings(groups[PRIVILEGE_GROUP])
+    lines = group_strings(groups[EFFECT_GROUP])
+    if len(laws) != FORBIDDEN_COUNT or len(grants) != PRIVILEGE_COUNT or len(lines) != EFFECT_GROUP_COUNT:
+        raise ValueError('lists have unexpected sizes')
+    lines = lines[EFFECT_FIRST:EFFECT_FIRST + EFFECT_COUNT]
+    # Checks: no line is empty where the English one is not, and the lists are not the English ones again.
+    for mine, english in ((laws, forbidden), (grants, privilege), (lines, effects or [])):
+        if any(e and not m for m, e in zip(mine, english)) or mine == english:
+            raise ValueError('lists do not hold the expected lines')
+    labels = [panel_word(group_strings(groups[g])[k], table).upper() for g, k in (LABEL_FORBIDDEN, LABEL_PRIVILEGES)]
+    if not labels[1].endswith('S'):
+        raise ValueError('labels do not hold the expected words')
+    labels[1] = labels[1][:-1]
+    return laws, grants, lines, [label.encode('cp1252') for label in labels]
+
+
 def unit_info_page_art(entry):
     art = entry(PAGE_ART)
     if len(art) != PAGE_ART_SIZE:
@@ -249,6 +334,59 @@ def unit_info_background(entry):
     if colour(12, 12) != 0x3D20 or colour(10, 7) != 0x55A0 or not any(tiles[48 * 32:49 * 32]):
         raise ValueError('Unit Info background does not hold the expected pictures')
     return tiles, tile_map, palettes
+
+
+def mvp_plate(entry, number):
+    """The plate under the MVP monument in language `number`: palette bank * 16 + colour for each of its pixels."""
+    art, english = entry(PAGE_ART_OTHER[number]), entry(PAGE_ART)
+    if not PAGE_ART_SIZE < len(art) < PAGE_ART_SIZE + 4096:
+        raise ValueError('MVP plate: the page has an unexpected size')
+
+    def pixel(page, shift, x, y):
+        cell = struct.unpack_from('<H', page, PAGE_BG_MAP_AT + shift + 2 * (y // 8 * 32 + x // 8))[0]
+        column, row = 7 - x % 8 if cell & 0x400 else x % 8, 7 - y % 8 if cell & 0x800 else y % 8
+        pair = page[PAGE_BG_TILES_AT + shift + (cell & 1023) * 32 + row * 4 + column // 2]
+        return (cell >> 12) * 16 + (pair >> 4 if column & 1 else pair & 15)
+
+    left, top, width, height = MVP_PLATE
+    places = [(left + x, top + y) for y in range(height) for x in range(width)]
+    plate, other = ([pixel(page, shift, x, y) for x, y in places] for page, shift in
+                    ((art, PAGE_ART_SHIFT), (english, 0)))
+    # Checks: the English plate's rim and colours around other letters.
+    rim = [i for i in range(len(places)) if i < width or i >= width * (height - 1) or i % width in (0, width - 1)]
+    if set(plate) != set(other) or any(plate[i] != other[i] for i in rim) or plate == other:
+        raise ValueError('MVP plate does not hold the expected picture')
+    colours = [page[PAGE_BG_PALETTES_AT + shift + 2 * k:][:2] for page, shift in ((art, PAGE_ART_SHIFT), (english, 0))
+               for k in sorted(set(plate))]
+    if colours[:len(colours) // 2] != colours[len(colours) // 2:]:
+        raise ValueError('MVP plate does not have the expected colours')
+    return bytes(plate)
+
+
+def page_words(entry, number):
+    """The Unit Info page's headings and passive badge in language `number`: 20 tiles, for the English ones' places."""
+    art, english = entry(PAGE_ART_OTHER[number]), entry(PAGE_ART)
+    if not PAGE_ART_SIZE < len(art) < PAGE_ART_SIZE + 4096:
+        raise ValueError('page words: the page has an unexpected size')
+    shift, places = PAGE_WORDS[number]
+
+    def tiles(page, first, ids):
+        return [page[first + 32 * k:first + 32 * k + 32] for k in ids]
+
+    def colours(part):
+        return {k for tile in part for b in tile for k in (b & 15, b >> 4)}
+
+    other, own = tiles(art, PAGE_TILES_AT + shift, places), tiles(english, PAGE_TILES_AT, PAGE_WORDS_US)
+    # Checks: the A and R badges (188..195) stand where they must and are the English ones, the palettes too; and each
+    # of the three pictures has the English one's colours but is another picture.
+    badges = range(188, 196)
+    if tiles(art, PAGE_TILES_AT + shift, badges) != tiles(english, PAGE_TILES_AT, badges) or \
+            art[PAGE_PALETTES_AT + PAGE_ART_SHIFT:][:PAGE_PALETTE_BYTES] != english[PAGE_PALETTES_AT:][:PAGE_PALETTE_BYTES]:
+        raise ValueError('page words: the page does not have the expected layout')
+    for part in (slice(0, 8), slice(8, 16), slice(16, 20)):
+        if colours(other[part]) != colours(own[part]) or other[part] == own[part]:
+            raise ValueError('page words do not hold the expected pictures')
+    return b''.join(other)
 
 
 def font(entry):
@@ -315,8 +453,16 @@ def build(rom_path):
     binary = [(b'ICON', sheets[0] + sheets[1]), (b'ICPL', palettes)]
     if page_art:
         binary += [(b'UIOB', page_art[0]), (b'UIOP', page_art[1])]
+        for number, name in sorted(LANGUAGES.items()):
+            words = optional(name + ' page words', lambda: page_words(entry, number))
+            if words:
+                binary.append((b'UIW%d' % number, words))
     if background:
         binary += [(b'UIBT', background[0]), (b'UIBM', background[1]), (b'UIBP', background[2])]
+        for number, name in sorted(LANGUAGES.items()):
+            plate = optional(name + ' MVP plate', lambda: mvp_plate(entry, number))
+            if plate:
+                binary.append((b'MVP%d' % number, plate))
     if font_files:
         binary += [(b'FNTI', font_files[0]), (b'FNTC', font_files[1]), (b'FNTW', font_files[2])]
     if judge:
@@ -326,6 +472,16 @@ def build(rom_path):
     for tag, body in binary:
         sections.append(tag + struct.pack('<I', len(body)) + body)
     lists = [(b'LAWF', forbidden), (b'LAWP', privilege)] + ([(b'EQFX', effects)] if effects else [])
+    for number, name in sorted(LANGUAGES.items()):
+        other = optional(name + ' lines', lambda: translated_lists(
+            read_members(*(entry(part.replace('_0.', '_%d.' % number)) for part in MESSAGES)),
+            entry(FONT_FILES[1]), forbidden, privilege, effects))
+        if other:
+            lists += [(tag + b'%d' % number, names) for tag, names in zip((b'LAF', b'LAP', b'EQF', b'LBL'), other)]
+        words = optional(name + ' page words', lambda: fixed_words(
+            read_members(*(entry(part.replace('_0.', '_%d.' % number)) for part in MESSAGES)), entry(FONT_FILES[1])))
+        if words:
+            lists.append((b'WRD%d' % number, words))
     for tag, names in lists:
         body = struct.pack('<H', len(names)) + b''.join(struct.pack('<H', len(n)) + n for n in names)
         sections.append(tag + struct.pack('<I', len(body)) + body)

@@ -16527,6 +16527,69 @@
    ]
   },
   {
+   "src": "{package}/copy_cpu0_356.c",
+   "out": "{build}/obj/dev_cpu0/copy_cpu0_356.c.obj",
+   "argv": [
+    "{toolchain}/bin/clang.exe",
+    "-fno-auto-import",
+    "-DNDS_PROFILE_MEM_TIMING=1",
+    "-DNDS_STATIC_CPU=0",
+    "-DWINVER=0x0A00",
+    "-D_WIN32_WINNT=0x0A00",
+    "-I{upstream}/recompiler/armv4t",
+    "-I{upstream}/external/arm-recomp-core/common",
+    "-O2",
+    "-UNDEBUG",
+    "-std=c11",
+    "-o",
+    "{build}/obj/dev_cpu0/copy_cpu0_356.c.obj",
+    "-c",
+    "{package}/copy_cpu0_356.c"
+   ]
+  },
+  {
+   "src": "{package}/copy_cpu0_356_dispatch.c",
+   "out": "{build}/obj/dev_cpu0/copy_cpu0_356_dispatch.c.obj",
+   "argv": [
+    "{toolchain}/bin/clang.exe",
+    "-fno-auto-import",
+    "-DNDS_PROFILE_MEM_TIMING=1",
+    "-DNDS_STATIC_CPU=0",
+    "-DWINVER=0x0A00",
+    "-D_WIN32_WINNT=0x0A00",
+    "-I{upstream}/recompiler/armv4t",
+    "-I{upstream}/external/arm-recomp-core/common",
+    "-O2",
+    "-UNDEBUG",
+    "-std=c11",
+    "-o",
+    "{build}/obj/dev_cpu0/copy_cpu0_356_dispatch.c.obj",
+    "-c",
+    "{package}/copy_cpu0_356_dispatch.c"
+   ]
+  },
+  {
+   "src": "{package}/copy_cpu0_356_identity.c",
+   "out": "{build}/obj/dev_cpu0/copy_cpu0_356_identity.c.obj",
+   "argv": [
+    "{toolchain}/bin/clang.exe",
+    "-fno-auto-import",
+    "-DNDS_PROFILE_MEM_TIMING=1",
+    "-DNDS_STATIC_CPU=0",
+    "-DWINVER=0x0A00",
+    "-D_WIN32_WINNT=0x0A00",
+    "-I{upstream}/recompiler/armv4t",
+    "-I{upstream}/external/arm-recomp-core/common",
+    "-O2",
+    "-UNDEBUG",
+    "-std=c11",
+    "-o",
+    "{build}/obj/dev_cpu0/copy_cpu0_356_identity.c.obj",
+    "-c",
+    "{package}/copy_cpu0_356_identity.c"
+   ]
+  },
+  {
    "src": "{package}/regions_cpu0_00.c",
    "out": "{build}/obj/dev_cpu0/regions_cpu0_00.c.obj",
    "argv": [
@@ -24335,6 +24398,7 @@
     "-D_WIN32_WINNT=0x0A00",
     "-I{repo}/runtime",
     "-I{upstream}/runner/src",
+    "-I{build}/dev-soft3d-header",
     "-I{upstream}/runner/src/../vendor/melonds",
     "-O2",
     "-UNDEBUG",
@@ -24348,7 +24412,7 @@
    ]
   },
   {
-   "src": "{upstream}/runner/vendor/melonds/GPU3D.cpp",
+   "src": "{build}/dev-soft3d-source/GPU3D.cpp",
    "out": "{build}/obj/dev_geometry_backend/GPU3D.cpp.obj",
    "argv": [
     "{toolchain}/bin/clang++.exe",
@@ -24358,6 +24422,7 @@
     "-D_WIN32_WINNT=0x0A00",
     "-I{repo}/runtime",
     "-I{upstream}/runner/src",
+    "-I{build}/dev-soft3d-header",
     "-I{upstream}/runner/src/../vendor/melonds",
     "-O2",
     "-UNDEBUG",
@@ -24367,7 +24432,7 @@
     "-o",
     "{build}/obj/dev_geometry_backend/GPU3D.cpp.obj",
     "-c",
-    "{upstream}/runner/vendor/melonds/GPU3D.cpp"
+    "{build}/dev-soft3d-source/GPU3D.cpp"
    ]
   },
   {
@@ -24381,6 +24446,7 @@
     "-D_WIN32_WINNT=0x0A00",
     "-I{repo}/runtime",
     "-I{upstream}/runner/src",
+    "-I{build}/dev-soft3d-header",
     "-I{upstream}/runner/src/../vendor/melonds",
     "-O2",
     "-UNDEBUG",
@@ -24404,6 +24470,7 @@
     "-D_WIN32_WINNT=0x0A00",
     "-I{repo}/runtime",
     "-I{upstream}/runner/src",
+    "-I{build}/dev-soft3d-header",
     "-I{upstream}/runner/src/../vendor/melonds",
     "-O2",
     "-UNDEBUG",
@@ -25423,6 +25490,9 @@
    "{build}/obj/dev_cpu0/copy_cpu0_355.c.obj",
    "{build}/obj/dev_cpu0/copy_cpu0_355_dispatch.c.obj",
    "{build}/obj/dev_cpu0/copy_cpu0_355_identity.c.obj",
+   "{build}/obj/dev_cpu0/copy_cpu0_356.c.obj",
+   "{build}/obj/dev_cpu0/copy_cpu0_356_dispatch.c.obj",
+   "{build}/obj/dev_cpu0/copy_cpu0_356_identity.c.obj",
    "{build}/obj/dev_cpu0/regions_cpu0_00.c.obj",
    "{build}/obj/dev_cpu0/regions_cpu0_01.c.obj",
    "{build}/obj/dev_cpu0/regions_cpu0_02.c.obj",

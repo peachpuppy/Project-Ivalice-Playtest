@@ -8,6 +8,7 @@
  *   dev_window_gpu_present_test --warp     force WARP
  *   dev_window_gpu_present_test --dump DIR also writes gdi-*.bmp / gpu-*.bmp for the compose cases */
 #include "../runtime/dev_window_win32.cpp"
+#include <memory>
 #include <cstdlib>
 #include <random>
 
@@ -71,7 +72,7 @@ Result compare(const std::vector<uint32_t>& a,const std::vector<uint32_t>& b){
 
 // Draw the same steps through both paths at w x h, inside `box` (origin + clip, like compose_frame).
 template<class Draw> void both(viewer_gpu::Presenter& gpu,HDC measure,const char* name,int w,int h,
-                               const viewer_layout::Rect& box,Draw draw,bool keep=false){
+                               const viewer_layout::Rect& box,Draw draw,bool keep=false,int slack=0){ // slack: largest channel difference allowed
     GdiTarget target(w,h);
     {
         Canvas dc{target.dc,nullptr};
@@ -93,7 +94,7 @@ template<class Draw> void both(viewer_gpu::Presenter& gpu,HDC measure,const char
     }
     if(!ok){std::fprintf(stderr,"FAIL %s: GPU drawing failed (%s)\n",name,gpu.why.c_str());++failures;return;}
     const Result r=compare(expected,got);
-    if(r.differ){
+    if(r.differ && r.worst>slack){
         ++failures;
         std::fprintf(stderr,"FAIL %s %dx%d: %lld of %lld pixels differ, largest channel difference %d\n",name,w,h,r.differ,
                      static_cast<long long>(expected.size()),r.worst);
@@ -152,7 +153,7 @@ int main(int argc,char** argv){
             for(int i=0;i<40;++i)fill(dc,{i*45,i*25,30+i,20+i},RGB(i*6,255-i*5,i*3));
             stretch_crisp(dc,1500,100,100,80,b.data(),384,10,10,300,200);    // shrinking
             stretch_crisp(dc,1500,300,300,50,b.data(),384,0,0,100,100);      // mixed direction
-            draw_part(dc,a.data(),{10,20,30,40},{900,50,91,121});
+            stretch_crisp(dc,900,50,91,121,a.data(),256,10,20,30,40);       // a part of a DS screen
         });
     }
     // 3. Text drawn by GDI over its solid box, and the keyed (transparent) queue sprites.
@@ -179,9 +180,34 @@ int main(int argc,char** argv){
             }
         });
     }
+    // 3b. Queue figures on their way out or in, blended over the field: the card's own rounding may differ by one.
+    {
+        const auto field=pattern(342,192,92,true),art=pattern(viewer_hud::sprite_max,viewer_hud::sprite_max,93);
+        const auto window_=std::make_unique<DevWindow>();DevWindow& window=*window_;viewer_hud::Plan p;p.queue=true;p.mini=1;p.queue_area={300,200,400,120};
+        window.hud.queue.count=5;
+        for(int i=0;i<5;++i){
+            auto& s=window.hud.queue.slot[static_cast<size_t>(i)];s.w=60;s.h=80;s.ox0=0;s.ox1=59;s.alpha=i==1?90:i==4?200:i==3?0:255;
+            for(int y=0;y<80;++y)for(int x=0;x<60;++x){const size_t at=static_cast<size_t>(y)*viewer_hud::sprite_max+static_cast<size_t>(x);s.px[at]=(art[at]&0x30u)?0xff000000u|art[at]:0u;}
+            p.place[static_cast<size_t>(i)]={310+i*50,210+i*3};
+        }
+        both(gpu,measure,"queue-fading",1616,909,{0,0,1616,909},[&](Canvas& dc){
+            stretch_crisp(dc,0,0,1616,909,field.data(),342,0,0,342,192);draw_queue(&window,dc,p);},false,1);
+        release_queue(&window);
+    }
+    // 3c. See-through panels: the field laid once more over finished panels (upper screen fading over a bright map).
+    for(const int opacity:{0,1,90,200,254}){
+        const auto field=pattern(342,192,94,true),panel=pattern(100,40,95,true);
+        char name[40];std::snprintf(name,sizeof(name),"field-over-panels-%d",opacity);
+        both(gpu,measure,name,1616,909,{0,0,1616,909},[&](Canvas& dc){
+            const auto draw_field=[&]{stretch_crisp(dc,0,0,1616,909,field.data(),342,0,0,342,192);};
+            dc.set_stretch_mode(HALFTONE);SetBrushOrgEx(dc,0,0,nullptr); // as compose_single
+            draw_field();fill(dc,{20,30,400,90},RGB(10,40,80));stretch_crisp(dc,60,40,471,189,panel.data(),100,0,0,100,40);
+            dc.opacity=opacity;draw_field();fill(dc,{600,300,200,100},RGB(250,10,90));
+            stretch_crisp(dc,1000,300,60,30,panel.data(),100,0,0,100,40);dc.opacity=255;},false,1);
+    }
     // 4. The real compositor (compose_single / compose_stacked) on authored screens.
     {
-        DevWindow window;
+        const auto window_=std::make_unique<DevWindow>();DevWindow& window=*window_;
         const auto screens=pattern(256,384,100,true);
         std::copy(screens.begin(),screens.end(),window.pixels.begin());
         const auto fine=pattern(512,384,101,true);

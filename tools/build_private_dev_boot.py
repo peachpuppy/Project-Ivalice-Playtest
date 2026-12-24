@@ -252,6 +252,10 @@ def build(args):
         executable = build / (args.configuration+'/ivalice_dev_boot.exe' if os.name == 'nt' else 'ivalice_dev_boot')
         snapshot = output / executable.name
         shutil.copy2(executable, snapshot)
+        # Linux: the launcher's message window stands beside the game (tools/linux_launcher.py).
+        message = build / 'ivalice_message'
+        if getattr(args, 'sdl_window', False) and message.is_file():
+            shutil.copy2(message, output / message.name)
         prepared_hashes = {name: digest(data) for name, data in sorted(prepared.items())}
         source_hashes = dict(prepared_hashes)
         for name in migrations:source_hashes[name] = digest(compiled[name])

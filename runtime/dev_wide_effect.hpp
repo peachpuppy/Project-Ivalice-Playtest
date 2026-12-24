@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "GPU3D.h"
+#include "dev_scene_layers.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -9,23 +10,23 @@
 namespace dev_wide_effect {
 
 // The spell uses two orthographic, scrolling, repeat-textured quads. Its centre
-// interpolates 1792 or 1433 texture units across 255 pixels (Gravity Flux). v0.4 next: other
+// interpolates 1792 or 1433 texture units across 256 pixels (Gravity Flux). v0.4 next: other
 // spells draw the same pair with other spans (Veis record 26550, a red field: 1536 x 1153 far,
 // 1485 x 1115 near), so any positive axis-aligned span is accepted; the strips continue each
 // quad at its own slope. v0.4.1: the lightning in "Making Music" (Field of the Fallen, run-222
 // 12565-12680) draws its bright layer as one far-depth quad with another texture (0x1a43, 2048
-// units over 255 px) and no near partner; the backdrop widening could not match its texels and left
+// units over 256 px) and no near partner; the backdrop widening could not match its texels and left
 // it at the DS place (hard seams at the old 4:3 edges). So any whole-screen translucent textured
 // layer at the spell depths is taken (up to max_layers), each continued by its own strips. Expanding the
 // original rectangle would change its texel rounding. Render detached strips
 // beside each original in the same draw order, with the original alpha/depth.
 class SpellWings {
-    struct Strip {
-        melonDS::Polygon polygon{};
-        std::array<melonDS::Vertex, 4> vertices{};
-    };
+    using Strip = scene_layers::Piece<melonDS::Polygon, melonDS::Vertex>;
     static constexpr unsigned max_layers = 4;
-    std::array<Strip, 2*max_layers> strips{};
+    static constexpr unsigned max_strips = 64; // a summon over both screens has up to twelve layers, some of them turned
+    std::array<Strip, max_strips> strips{};
+    std::array<unsigned, max_strips> strip_owner{}; // the place of the layer it continues in the game's list
+    unsigned strip_count = 0;
     std::array<int, max_layers> layer_index{};
     std::array<int, max_layers> layer_kind{};
     unsigned layer_count = 0;
@@ -45,7 +46,7 @@ class SpellWings {
         for (unsigned i = 0; i < 4; ++i) {
             const auto& v = *p.Vertices[i];
             if (p.FinalZ[i] != z || p.FinalW[i] != 4096 ||
-                v.FinalPosition[0] != left + (i >= 2 ? 255 : 0) ||
+                v.FinalPosition[0] != left + (i >= 2 ? 256 : 0) ||
                 v.FinalPosition[1] != (i == 1 || i == 2 ? 192 : 0) ||
                 !std::equal(v.FinalColor, v.FinalColor + 3, p.Vertices[0]->FinalColor)) return -1;
         }
@@ -63,21 +64,21 @@ class SpellWings {
         const int first = source.Vertices[0]->TexCoords[0];
         const int span = source.Vertices[3]->TexCoords[0] - first;
         for (unsigned i = 0; i < 4; ++i) {
-            auto& v = strip.vertices[i];
+            auto& v = strip.corners[i];
             v = *source.Vertices[i];
             const int x = i >= 2 ? x1 : x0;
             const int d = x - left;
             // Round to the nearest 1/16 texel. T, colours, depth and W retain
             // the source layer's values, including its vertical scrolling.
-            const int s = first + (span*d + (d >= 0 ? 127 : -127)) / 255;
+            const int s = first + (span*d + (d >= 0 ? 128 : -128)) / 256;
             if (s < INT16_MIN || s > INT16_MAX) return false;
             v.HiresPosition[0] += (x - v.FinalPosition[0])*16;
             v.FinalPosition[0] = x;
             v.TexCoords[0] = static_cast<int16_t>(s);
             strip.polygon.Vertices[i] = &v;
         }
-        strip.polygon.XTop = strip.vertices[source.VTop].FinalPosition[0];
-        strip.polygon.XBottom = strip.vertices[source.VBottom].FinalPosition[0];
+        strip.polygon.XTop = strip.corners[source.VTop].FinalPosition[0];
+        strip.polygon.XBottom = strip.corners[source.VBottom].FinalPosition[0];
         return true;
     }
 
@@ -119,20 +120,20 @@ public:
             trans |= id;
         }
     }
-    void reset() { original_count = 0; frames = 0; }
+    void reset() { original_count = 0; strip_count = 0; frames = 0; }
 
     // Called at VBlank, after the scanline renderer's preceding frame fence,
     // before the device latches (or reuses) its next game-supplied list.
     void restore(melonDS::GPU3D& gpu) {
         if (!original_count) return;
-        std::copy_n(originals.begin(), original_count + 2*layer_count, gpu.RenderPolygonRAM.begin());
+        std::copy_n(originals.begin(), original_count + strip_count, gpu.RenderPolygonRAM.begin());
         gpu.RenderNumPolygons = original_count;
-        original_count = 0;layer_count = 0;
+        original_count = 0;layer_count = 0;strip_count = 0;
     }
 
     void install(melonDS::GPU3D& gpu, bool wide_open) {
         const int width = static_cast<int>(gpu.GetRenderWidth());
-        if (!wide_open || width <= 256 || gpu.RenderNumPolygons + strips.size() > gpu.RenderPolygonRAM.size()) return;
+        if (!wide_open || width <= 256 || gpu.RenderNumPolygons + 2*max_layers > gpu.RenderPolygonRAM.size()) return;
         const int left = (width - 256) / 2;
         unsigned n = 0;
         for (unsigned i = 0; i < gpu.RenderNumPolygons; ++i) {
@@ -145,25 +146,51 @@ public:
         for (unsigned k = 0; k < n; ++k) {
             const auto& source = *gpu.RenderPolygonRAM[layer_index[k]];
             if (!make_strip(strips[2*k], source, left, 0, left) ||
-                // Right strip from DS column 255: the game's quad ends at 255, so the DS
-                // leaves its last column uncovered. At the 4:3 edge that is invisible; in
-                // 16:9 it was a dark line at the old edge at peak brightness (961-73,
-                // frames 12350-12380). Same one-column fill as the widened backdrop.
-                !make_strip(strips[2*k+1], source, left, left+255, width)) return;
+                !make_strip(strips[2*k+1], source, left, left+256, width)) return;
+            strip_owner[2*k] = strip_owner[2*k+1] = static_cast<unsigned>(layer_index[k]);
         }
         layer_count = n;
+        insert_strips(gpu, 2*n);
+    }
+
+    // A summon over both DS screens (dev_two_screen_scene.hpp), drawn in the width of that whole scene: every flat
+    // layer that repeats is continued, whatever its depth, also a turned one.
+    void install_scene(melonDS::GPU3D& gpu) {
+        const int width = static_cast<int>(gpu.GetRenderWidth());
+        const int left = (width - scene_layers::ds_width) / 2;
+        if (gpu.RenderNumPolygons + strips.size() > gpu.RenderPolygonRAM.size()) {
+            return;
+        }
+        unsigned count = 0;
+        for (unsigned i = 0; i < gpu.RenderNumPolygons; ++i) {
+            const melonDS::Polygon& layer = *gpu.RenderPolygonRAM[i];
+            const bool has_room = count + scene_layers::max_corners <= strips.size();
+            if (!has_room || !scene_layers::is_layer(layer, left)) {
+                continue;
+            }
+            const unsigned added = scene_layers::continue_layer(layer, width, &strips[count]);
+            std::fill_n(strip_owner.begin() + count, added, i);
+            count += added;
+        }
+        if (count) {
+            insert_strips(gpu, count);
+        }
+    }
+
+private:
+    // Each strip goes right after its layer, so that everything is drawn in the game's order.
+    void insert_strips(melonDS::GPU3D& gpu, unsigned count) {
+        strip_count = count;
         original_count = gpu.RenderNumPolygons;
-        std::copy_n(gpu.RenderPolygonRAM.begin(), original_count + 2*n, originals.begin());
-        unsigned dst = 0, k = 0;
+        std::copy_n(gpu.RenderPolygonRAM.begin(), original_count + strip_count, originals.begin());
+        unsigned place = 0, strip = 0;
         for (unsigned i = 0; i < original_count; ++i) {
-            gpu.RenderPolygonRAM[dst++] = originals[i];
-            if (k < n && static_cast<int>(i) == layer_index[k]) { // its strips right after it (same draw order)
-                gpu.RenderPolygonRAM[dst++] = &strips[2*k].polygon;
-                gpu.RenderPolygonRAM[dst++] = &strips[2*k+1].polygon;
-                ++k;
+            gpu.RenderPolygonRAM[place++] = originals[i];
+            while (strip < strip_count && strip_owner[strip] == i) {
+                gpu.RenderPolygonRAM[place++] = &strips[strip++].polygon;
             }
         }
-        gpu.RenderNumPolygons = dst;
+        gpu.RenderNumPolygons = place;
         ++frames;
     }
 };

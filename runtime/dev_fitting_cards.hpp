@@ -11,6 +11,7 @@
 #include "dev_money_line.hpp"
 #include "dev_page_dissolve.hpp"
 #include "dev_page_under_message.hpp"
+#include "dev_picture_limits.hpp"
 #include "dev_shop_cards.hpp"
 #include "dev_text_flow.hpp"
 #include "dev_window_fitting.hpp"
@@ -98,7 +99,7 @@ inline void native_change(Canvas& c,const uint32_t* upper,int row,int edge,int y
             if(!adjacent)continue;
             ink=0x563323;
         }else continue;
-        c[(y+3+j)*width+edge-121+x]=ink;
+        picture_limits::set_page_pixel(c,edge-121+x,y+3+j,ink);
     }
 }
 inline void stats(Canvas& c,const DrawData& d,const Tracker& t,int x,int y,int dy,int edge,bool changes,
@@ -447,7 +448,7 @@ inline void page_sprite(Canvas& c,const viewer_shop::PageArt& art,const viewer_s
     for(int j=0;j<s.h;j++)for(int i=0;i<s.w;i++){
         if(x+i<0 || x+i>=width || y+j<0 || y+j>=height)continue;
         const int index=art.at(s.tile,s.w,i,j);
-        if(index)c[(y+j)*width+x+i]=art.rgb[s.pal*16+index];
+        if(index)picture_limits::set_page_pixel(c,x+i,y+j,art.rgb[s.pal*16+index]);
     }
 }
 // Keep the roster, stats and ability columns fixed as party members change.
@@ -497,7 +498,7 @@ inline void roster_page(Canvas& c,Layout& h,const DrawData& d,const Tracker& t,
         else viewer_shop_cards::ink(upper,c,{138,sy,16,16},260,y,[](uint32_t v){return v!=0x3071db && v!=0x1859ba;});
         for(int j=0;j<14;++j)for(int x=0;x<97;++x){
             const auto v=px(upper,154+x,sy+j);
-            if(v==0xcbe3db || v==0x182038)c[(y+j)*width+277+x]=v==0xcbe3db?0x492923:0xe8cc90;
+            if(v==0xcbe3db || v==0x182038)picture_limits::set_page_pixel(c,277+x,y+j,v==0xcbe3db?0x492923:0xe8cc90);
         }
 
     }

@@ -34,6 +34,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from python_command import python_command  # noqa: E402
 import tester_recipe as R  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -113,8 +114,9 @@ def translate(translator, work, entry, rom_files, patches):
         binary.write_bytes(rom_files[entry['bin']])
         out = folder / 'out'
         out.mkdir()
-        result = subprocess.run([str(translator), '--config', str(config), '--bin', str(binary), '--out', str(out),
-                                 '--bank', bank, *R.TRANSLATOR_FLAGS], capture_output=True, timeout=600,
+        # Names inside its own folder: the translator cannot open a path with a letter such as é or Ł on Windows.
+        result = subprocess.run([str(translator), '--config', config.name, '--bin', binary.name, '--out', out.name,
+                                 '--bank', bank, *R.TRANSLATOR_FLAGS], capture_output=True, timeout=600, cwd=folder,
                                 env=dict(os.environ, **R.TRANSLATOR_ENV), **low_priority())
         if result.returncode:
             raise RuntimeError('translator failed for %s: %s' % (bank, result.stdout[-400:] + result.stderr[-400:]))
@@ -215,8 +217,7 @@ def regenerate(recipe, rom, ndsrecomp, translator, out, jobs):
                 say('translated %d/%d banks' % (done, len(banks)))
     shutil.rmtree(work, ignore_errors=True)
     stitch = manifest['stitch']
-    command = [sys.executable, '-B', str(REPO / 'tools' / 'prepare_region_blocks.py'), '--package', str(pre),
-               '--out', str(final)]
+    command = python_command(REPO / 'tools' / 'prepare_region_blocks.py', '--package', pre, '--out', final)
     for counts in stitch['counts']:
         command += ['--counts', str(pre / counts)]
     command += stitch['options']
@@ -508,9 +509,9 @@ def main(argv=None):
     if a.no_build:
         return
     if a.portable_toolchain:
-        command = [sys.executable, '-B', str(REPO / 'tools' / 'build_game_portable.py'), '--package', str(final),
-                   '--upstream', str(ndsrecomp), '--toolchain', str(a.portable_toolchain.resolve()),
-                   '--build', str(out / 'portable-build'), '--jobs', str(max(1, a.jobs))]
+        command = python_command(REPO / 'tools' / 'build_game_portable.py', '--package', final,
+                                 '--upstream', ndsrecomp, '--toolchain', a.portable_toolchain.resolve(),
+                                 '--build', out / 'portable-build', '--jobs', max(1, a.jobs))
         code = run_with_heartbeat(command, 'compiling')
         if code:
             raise SystemExit('portable compile failed (exit %d)' % code)
@@ -524,11 +525,11 @@ def main(argv=None):
     # Widescreen panels: names the game does not keep in memory (the battle laws), read from this cartridge dump
     # into a private file beside the game (tools/make_widescreen_assets.py). Optional: without it the viewer keeps
     # its previous panels, so a failure here never fails the build.
-    assets = subprocess.run([sys.executable, '-B', str(REPO / 'tools' / 'make_widescreen_assets.py'), '--rom',
-                             str(a.rom.resolve()), '--out', str(final / 'wide-assets.ivwa')], **low_priority())
+    assets = subprocess.run(python_command(REPO / 'tools' / 'make_widescreen_assets.py', '--rom', a.rom.resolve(),
+                                           '--out', final / 'wide-assets.ivwa'), **low_priority())
     say('widescreen assets', 'written' if assets.returncode == 0 else 'skipped (exit %d)' % assets.returncode)
-    catalog = subprocess.run([sys.executable, '-B', str(REPO / 'tools' / 'make_clan_quest_catalog.py'), '--rom',
-                              str(a.rom.resolve()), '--out', str(final / 'clan-quests.bin')], **low_priority())
+    catalog = subprocess.run(python_command(REPO / 'tools' / 'make_clan_quest_catalog.py', '--rom', a.rom.resolve(),
+                                            '--out', final / 'clan-quests.bin'), **low_priority())
     say('Clan quest previews', 'written' if catalog.returncode == 0 else 'skipped')
     say('total %.0f s' % (time.time() - started))
 

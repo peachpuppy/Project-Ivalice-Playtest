@@ -1,6 +1,7 @@
 #pragma once
 // Lays the words of one of the game's questions out anew when its box is wider than the place our page has for it.
 // Used by the Change Jobs page (dev_jobs_cards.hpp). The letters stay the game's own pixels; only their places change.
+#include "dev_picture_limits.hpp"
 #include "dev_window_layout.hpp"
 
 #include <algorithm>
@@ -31,7 +32,7 @@ struct Word {
 inline void add_words_of_line(const uint32_t* screen, Rect line, std::vector<Word>& words) {
     const auto has_letter = [&](int x) {
         for (int y = line.y; y < line.y + line.h; ++y) {
-            if (is_letter(screen[y * screen_width + x])) {
+            if (is_letter(picture_limits::ds_pixel(screen, x, y))) {
                 return true;
             }
         }

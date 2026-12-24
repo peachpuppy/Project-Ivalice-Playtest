@@ -28,6 +28,7 @@
 // a moment, the last panel stays; on a black lower screen it goes black.
 // Pure logic (no Win32/SDL): tests/dev_window_auction_test.cpp.
 #include "dev_auction_bidding.hpp"
+#include "dev_picture_limits.hpp"
 #include "dev_window_auction.hpp"
 #include <array>
 #include <vector>
@@ -51,7 +52,7 @@ constexpr int page_row=55,page_step=32;             // the DS page's rows (upper
 // The page's palette (DS upper screen, 966-25 / run-282 / run-63 captures).
 constexpr uint32_t ground=0x924959,band=0x692849,band_shadow=0x200810,bar=0x612841,champ_pill=0x8a4159,
                    own_pill=0xa24951,own_edge=0xf3a259,title_ground=0xb26971,gold=0xc38220;
-inline uint32_t px(Screen s,int x,int y){return s[y*256+x]&0xffffffu;}
+inline uint32_t px(Screen s,int x,int y){return picture_limits::ds_pixel(s,x,y);}
 // The page's white text (outline, fill). The Areas page draws the same text in a second palette (main PC build 53,
 // route au2 frame 4190: title, Tokens and champ names were missing): 0x382018 / 0xe3dbd3.
 inline bool text_ink(uint32_t p){return p==0x381818 || p==0xdbd3cb || p==0x382018 || p==0xe3dbd3;}

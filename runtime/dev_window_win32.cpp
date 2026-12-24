@@ -299,8 +299,8 @@ static bool clan_prototype(const DevWindow* window){
     return window->clan_menu_prototype && hud_mode(window) && window->clan_transition.visible && !window->layout.info;
 }
 static bool system_panel(const DevWindow* window){
-    return window->system_page!=DevWindow::SystemPage::none && window->wide_mode &&
-           hud_mode(window) && !window->layout.info;
+    return window->system_page!=DevWindow::SystemPage::none && viewer_clan::is_drawn(window->system_canvas) &&
+           window->wide_mode && hud_mode(window) && !window->layout.info;
 }
 // Save, Load, Config: a page for the whole window. The popups of the System menu leave the map around them.
 static bool has_whole_system_page(const DevWindow* window) {
@@ -364,7 +364,7 @@ static bool new_item_page(const DevWindow* window){
 }
 static bool new_item_view(const DevWindow* window){return new_item_page(window) && window->new_item.visible && window->frame_presented==5;}
 // The cards that are ready this frame (no held picture; see menu_view).
-static MenuView ready_menu_view(const DevWindow* window){
+static MenuView open_menu_view(const DevWindow* window){
     if(window->bazaar_cards.visible && !window->bazaar_cards.above && window->wide_mode && hud_mode(window) && !window->layout.info)
         return {&window->bazaar_cards.canvas,&window->bazaar_cards.hits};
     if(window->dispatch.visible)return {&window->dispatch.canvas,&window->dispatch.hits};
@@ -397,6 +397,11 @@ static MenuView ready_menu_view(const DevWindow* window){
     if(window->plain_roster.visible && window->wide_mode && hud_mode(window) && !window->layout.info)
         return {&window->plain_roster.canvas,&window->plain_roster.hits};
     return {};
+}
+// The open card, once it has a picture. Until then the game's own screens are shown.
+static MenuView ready_menu_view(const DevWindow* window){
+    const MenuView card=open_menu_view(window);
+    return card.canvas && !viewer_clan::is_drawn(*card.canvas)?MenuView{}:card;
 }
 // QA only (IVALICE_DEV_CARD_DROP): inside a chosen frame range a ready Shop / Fitting Room card
 // counts as not ready, so a test run can show what the window does when such a card drops out.
@@ -2206,10 +2211,10 @@ DevWindow* dev_window_create(DevWindowReadAudio read_audio){
         window->hud.clan_side=window->wide_mode; // widescreen menus: the Clan Menu's clan page beside the play view
         if(window->wide_mode){ // Judge panel names: IVALICE_DEV_WIDE_ASSETS, else wide-assets.ivwa beside the game's folder
             char path[1024]{};size_t length=0;
-            auto load_assets=[&](const char* path){
-                if(!window->law_assets.load(path))return false;
+            auto load_assets=[&](const char* file){
+                if(!window->law_assets.load(file))return false;
                 if(window->clan_menu_prototype){
-                    const auto catalog=std::filesystem::u8path(path).parent_path()/"clan-quests.bin";
+                    const auto catalog=std::filesystem::u8path(file).parent_path()/"clan-quests.bin";
                     window->clan_catalog.load(catalog.string().c_str());
                 }
                 return true;

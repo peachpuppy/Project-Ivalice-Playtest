@@ -1,4 +1,5 @@
 #pragma once
+#include "dev_picture_limits.hpp"
 #include "dev_window_clan.hpp"
 #include "dev_window_shop.hpp"
 
@@ -85,7 +86,7 @@ inline void restore_moved(Canvas& c,const uint32_t* wide,int stride,const viewer
         if(g.scene || !g.dx)continue;
         for(int y=std::max(0,g.y0);y<=std::min(191,g.y1);++y)for(int x=std::max(0,g.x0);x<=std::min(255,g.x1);++x){
             const int sx=x+g.dx+side;
-            if(sx>=0 && sx<stride)c[static_cast<size_t>(page_y+y)*width+page_x+x]=wide[y*stride+sx];
+            if(sx>=0 && sx<stride)picture_limits::set_page_pixel(c,page_x+x,page_y+y,wide[y*stride+sx]);
         }
     }
 }

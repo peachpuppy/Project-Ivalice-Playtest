@@ -194,14 +194,14 @@ static void test_pub_ledger(){
 
 // The footer pieces: one run of their colours from each edge, copied whole to the 16:9 corners, at rest and on the way.
 static void test_footers(){
-    const auto pill=[](Screen& s,int x,int y,int w,int h){ // cut at the screen's edges, as the game's are
+    const auto draw_pill=[](Screen& s,int x,int y,int w,int h){ // cut at the screen's edges, as the game's are
         const auto put=[&](int px,int py,uint32_t v){if(px>=0 && px<256 && py<192)s[static_cast<size_t>(py*256+px)]=v;};
         for(int j=0;j<h;++j)for(int i=0;i<w;++i)put(x+i,y+j,j==0 || j==h-1 || i==0 || i==w-1?0x652c0c:i>6 && i<20 && j==6?0x3c1c1c:0xe7a634);
     };
     for(const int moved:{0,30,70}){
         Screen s(256*192,0x142c2c);
         for(int x=0;x<20;++x)s[165*256+x]=0;           // black room pixels at the edge are no footer
-        pill(s,-4-moved,177,106,14);pill(s,222+moved/3,173,60,19);
+        draw_pill(s,-4-moved,177,106,14);draw_pill(s,222+moved/3,173,60,19);
         const Screen plain=s;                          // a page's words right beside the pieces stay behind
         for(int y=178;y<188;++y)for(int x=0;x<256;++x)if(s[static_cast<size_t>(y*256+x)]==0x142c2c && x>=103-moved && x<120-moved)s[static_cast<size_t>(y*256+x)]=0xdfd7cf;
         Canvas c(static_cast<size_t>(width)*height,clear);Layout hits;
@@ -956,14 +956,14 @@ int main(){
             State t;at_once(t,good_list,on_list);
             if(settled_before)at_once(t,good,ram);
             else for(unsigned i=0;i<=State::short_hold;++i)t.update(room.data(),closed.data()); // the page opens anew
-            unsigned first=0;
+            unsigned first_pair=0;
             for(unsigned i=1;i<=90;++i){
                 at_once(t,bad,bad_ram);
                 CHECK(t.visible!=t.native_pair && t.bare && t.hits.pieces.empty());
-                if(t.native_pair && !first)first=i;
-                CHECK(!first || t.native_pair);                 // once up, the pair stays
+                if(t.native_pair && !first_pair)first_pair=i;
+                CHECK(!first_pair || t.native_pair);                 // once up, the pair stays
             }
-            CHECK(first && first<=State::slide_limit+1);
+            CHECK(first_pair && first_pair<=State::slide_limit+1);
             at_once(t,good,ram);
             CHECK(t.visible && !t.native_pair && t.page==Page::notice);
             at_once(t,bad,bad_ram);CHECK(t.visible);            // a new count after every settled page
@@ -971,7 +971,7 @@ int main(){
             CHECK(t.native_pair);
             for(unsigned i=0;i<=State::visit_frames;++i)at_once(t,room,closed);
             CHECK(!t.visible && !t.native_pair && !t.bare && !t.visit);
-            return first;
+            return first_pair;
         };
         CHECK(stuck(feet_notice,on_notice,true)==State::long_hold+1);
         CHECK(stuck(feet_notice,on_notice,false)==State::slide_limit+1);
@@ -1049,13 +1049,13 @@ int main(){
             CHECK(t.page==Page::moving && at(t.canvas,45,42+far)==0xdfd7cf && at(t.canvas,19,42+far)==0xffffef);
             // The bar comes down (tops at -15, -8, -3 and 6 of its 17 rows): the words and both arrows are in the card from the
             // same picture on, and none is gone again later. The arrows' ink begins in row 7, the words' in row 10.
-            Screen first=settled;fill(first,3,7,10,9,0xffffef);fill(first,237,7,10,9,0xffffef);
+            Screen with_arrows=settled;fill(with_arrows,3,7,10,9,0xffffef);fill(with_arrows,237,7,10,9,0xffffef);
             State u;
             for(int visit=0;visit<2;++visit){
                 int before=0;
                 for(const int up:{-24,-15,-11,-10,-9,-8,-7,-3,0}){
-                    const int pan=-up*5,low=(pan*9+2)/5+std::min(pan,11);
-                    at_once(u,up?moved(first,up,pan):first,way(pan));
+                    const int distance=-up*5,low=(distance*9+2)/5+std::min(distance,11);
+                    at_once(u,up?moved(with_arrows,up,distance):with_arrows,way(distance));
                     const auto dot=[&](int x,int y){return y<height?at(u.canvas,x,y):clear;};
                     const bool word=dot(45,42+low)==0xdfd7cf,left=dot(19,40+low)==0xffffef,right=dot(207,40+low)==0xffffef;
                     CHECK(word==(up>=-10) && left==word && right==word && word>=before);before=word;
@@ -1077,11 +1077,11 @@ int main(){
         // The words on the parchment and the Quests Accepted strip travel with the panel: each picture of the way shows
         // the settled one, moved. On the way back from a quest a row that is still off screen has its last words.
         const Screen sheet=clan_sheet();
-        const auto on_paper=[&](const Canvas& rest,const Canvas& c,int up,bool words){
+        const auto on_paper=[&](const Canvas& rest,const Canvas& shown,int up,bool is_whole){
             int seen=0;
             for(int y=30;y+up<176;++y)for(int x=233;x<370;++x){ // above the footers, whose places are fixed
                 const bool ink=at(rest,x,y)==0x512e27;seen+=ink;
-                if(words?at(c,x,y+up)!=at(rest,x,y):ink && at(c,x,y+up)==0x512e27)return -1;
+                if(is_whole?at(shown,x,y+up)!=at(rest,x,y):ink && at(shown,x,y+up)==0x512e27)return -1;
             }
             return seen;
         };
@@ -1108,14 +1108,14 @@ int main(){
             const Screen from=list_frame(5);
             State turned;at_once(turned,from,on_list);
             const Canvas rest=turned.canvas;
-            Screen first=notice_frame(false),second=first;
-            fill(first,10,18,40,2,0xdfd7cf);fill(second,10,18,60,2,0xdfd7cf);
+            Screen first_quest=notice_frame(false),second_quest=first_quest;
+            fill(first_quest,10,18,40,2,0xdfd7cf);fill(second_quest,10,18,60,2,0xdfd7cf);
             const auto back=moved(from,-15,72);
             const int up=(72*9+2)/5+11;
-            turned.update(first.data(),on_notice.data());turned.update(first.data(),on_notice.data());
+            turned.update(first_quest.data(),on_notice.data());turned.update(first_quest.data(),on_notice.data());
             State same=turned;at_once(same,back,way(72));
             CHECK(same.row==5 && on_paper(rest,same.canvas,up,true)>=0);
-            turned.update(second.data(),on_notice.data());at_once(turned,back,way(72));
+            turned.update(second_quest.data(),on_notice.data());at_once(turned,back,way(72));
             CHECK(turned.row==-1 && turned.note.row==-1 && turned.page==Page::moving);
         }
         {

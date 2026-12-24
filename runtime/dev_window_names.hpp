@@ -55,7 +55,7 @@ struct Names {
     int place=1;                      // of the unit in the ring, 1 = acting
     std::vector<uint32_t> last;       // the strip's rows of the previous frame
     std::array<Bits,10> digit;        // the game's own figures, taken from numbers seen whole
-    std::map<int,viewer_hud::Sprite> small; // figures by place, as the queue draws them
+    std::map<int,viewer_hud::Sprite> figures; // the small ones by place, as the queue draws them
     viewer_hud::Sprite actor;
     std::vector<viewer_hud::Sprite> free; // small figures seen standing free, in this battle
     std::vector<int> centers;         // of the previous frame
@@ -125,7 +125,7 @@ struct Names {
             }
             if(free.size()>=most)free.erase(free.begin());
             free.push_back(s);
-            for(auto& [at,k]:small)if(!k.whole && &k!=&s){(void)at;mend(k);changed=true;}
+            for(auto& [at,k]:figures)if(!k.whole && &k!=&s){(void)at;mend(k);changed=true;}
             return;
         }
         const viewer_hud::Sprite* best=nullptr;int most_equal=0;
@@ -154,7 +154,7 @@ struct Names {
         // Unit Info lies over the battle: no turn passes there. The words wait for the way back, where the DS brings the
         // whole page out of the dark at once; in full light they are read again.
         if(!on && upper && hud.page==viewer_hud::Page::info && hud.battle_open && (name.shown || mine)){if(turning>0)settle(hud);return;}
-        if(!on || !upper){if(name.shown || mine || !small.empty()){release(hud);reset();}return;}
+        if(!on || !upper){if(name.shown || mine || !figures.empty()){release(hud);reset();}return;}
         if(hud.fading || hud.leaving>0){if(turning>0)slide(hud);return;} // the strip goes dark: name and queue stay as they were and go
                                                         // dark with it; a slide under way goes on with what is known
         const uint32_t* from=upper+art_y0*screen_w;
@@ -190,7 +190,7 @@ private:
         draw_out(key_l,left,wide==0);draw_out(key_r,right,wide==0);
         if(name.shown || wide==0)aim=holding?std::max(tab_width(held),tab_width(name)):tab_width(name); // room for the longer words first
         if(wide==0)wide=aim;
-        const int d=aim-wide,left=std::max(1,half+1-turning),step=holding?(std::abs(d)+left-1)/left:stride; // ready when the words change
+        const int d=aim-wide,frames_left=std::max(1,half+1-turning),step=holding?(std::abs(d)+frames_left-1)/frames_left:stride; // ready when the words change
         wide=std::max(wide+std::clamp(d,-step,step),tab_width(words()));
     }
     void release(viewer_hud::Tracker& hud){
@@ -281,9 +281,9 @@ private:
             if(at)++on;else if(u.center>2*ds_slot[1] && u.center<2*ds_slot[7] && !u.big)return; // between two places
         }
         if(on<4)return;
-        for(int k=-3;k<=3;++k)if(k!=0 && place+k>=2 && !small.count(place+k)){
+        for(int k=-3;k<=3;++k)if(k!=0 && place+k>=2 && !figures.count(place+k)){
             const auto at=[&](const viewer_strip::Unit& u){return !u.hidden && std::abs(u.center-2*ds_slot[static_cast<size_t>(4+k)])<=6;};
-            if(std::any_of(s.units.begin(),s.units.end(),at)){mend(small[place+k]=window(s.art,s.middle,ds_slot[static_cast<size_t>(4+k)]));changed=true;}
+            if(std::any_of(s.units.begin(),s.units.end(),at)){mend(figures[place+k]=window(s.art,s.middle,ds_slot[static_cast<size_t>(4+k)]));changed=true;}
         }
     }
     int by_digits(const Bits& number,int before) const{ // past the marks' edge the number itself decides
@@ -309,18 +309,18 @@ private:
     void take(const viewer_strip::Strip& s){
         using namespace viewer_strip;
         if(place==1)return;
-        for(int k=-3;k<=3;++k)if(k!=0 && place+k>=2)mend(small[place+k]=window(s.art,s.middle,viewer_roster::ds_slot[static_cast<size_t>(4+k)]));
+        for(int k=-3;k<=3;++k)if(k!=0 && place+k>=2)mend(figures[place+k]=window(s.art,s.middle,viewer_roster::ds_slot[static_cast<size_t>(4+k)]));
         if(place<=4){auto a=window(s.art,s.middle,viewer_roster::ds_slot[static_cast<size_t>(5-place)]);mend(a);actor=doubled(a);}
         for(const Unit& u:s.units){ // the ring's figure at its small size, standing where a small one stands
             if(!u.big || std::abs(u.center-2*viewer_roster::ds_ring)>28)continue;
-            if(u.hidden && small.count(place))continue; // a badge lies over it: the whole one from before
+            if(u.hidden && figures.count(place))continue; // a badge lies over it: the whole one from before
             std::vector<uint32_t> one(s.art.size(),0u);
             for(int y=0;y<u.px.h;++y)for(int x=0;x<u.px.w;++x)if(const uint32_t v=u.px.get(x,y)){
                 const int dx=u.px.x+2*x-128,dy=u.px.y+2*y-170;
                 const int tx=128+(dx>=0?dx/2:-((1-dx)/2)),ty=178+(dy>=0?dy/2:-((1-dy)/2));
                 if(tx>=0 && tx<screen_w && ty>=art_y0 && ty<art_y1)one[static_cast<size_t>((ty-art_y0)*screen_w+tx)]=v;
             }
-            mend(small[place]=window(one,{},viewer_roster::ds_ring));
+            mend(figures[place]=window(one,{},viewer_roster::ds_ring));
         }
         changed=true;
     }
@@ -338,19 +338,19 @@ private:
         const auto went=[&](size_t i,int from,int to){const int d=centers[i]-now[i];return d>=from && d<=to;}; // half pixels
         if(std::abs(centers[0]-2*viewer_roster::ds_ring)>28 || !went(0,20,40) || !went(1,6,14))return false;
         for(size_t i=2;i<centers.size();++i)if(!went(i,2,10))return false;
-        const auto it=small.find(2);return it!=small.end() && !it->second.empty();
+        const auto it=figures.find(2);return it!=figures.end() && !it->second.empty();
     }
     // The figures known from before move up: the next unit at the size of the acting one, the others one place on.
     void begin(){
-        acted=actor;called=small[2];actor=doubled(called);turning=1;arrived=0;
+        acted=actor;called=figures[2];actor=doubled(called);turning=1;arrived=0;
         std::map<int,viewer_hud::Sprite> on;
-        for(int k:{3,4})if(const auto it=small.find(k);it!=small.end())on[k-1]=it->second;
-        small=std::move(on);scroll={2,0};mark={};pace_scroll=pace_mark=0;
+        for(int k:{3,4})if(const auto it=figures.find(k);it!=figures.end())on[k-1]=it->second;
+        figures=std::move(on);scroll={2,0};mark={};pace_scroll=pace_mark=0;
     }
     // The new turn's queue as far as it is known, every figure whole and in its place.
     void settle(viewer_hud::Tracker& hud){
         viewer_hud::Queue q;q.slot[0]=actor;q.count=1;
-        for(int k=2;k<=4;++k)if(const auto it=small.find(k);it!=small.end())q.slot[static_cast<size_t>(q.count++)]=it->second;
+        for(int k=2;k<=4;++k)if(const auto it=figures.find(k);it!=figures.end())q.slot[static_cast<size_t>(q.count++)]=it->second;
         turning=0;show(hud,q);
     }
     void show(viewer_hud::Tracker& hud,viewer_hud::Queue& q){
@@ -358,8 +358,10 @@ private:
     }
     void slide(viewer_hud::Tracker& hud){
         const int t=std::min(turning,steps);
-        const auto last=small.find(4);
-        if(t==steps && last!=small.end())arrived=last->second.empty()?coming:std::min(coming,arrived+1);
+        const auto last_figure=figures.find(4);
+        if(t==steps && last_figure!=figures.end()){
+            arrived=last_figure->second.empty()?coming:std::min(coming,arrived+1);
+        }
         if(t==1 && name.shown && !waiting){waiting=holding=true;held=name;held_status=status;} // the same words again (two of a kind)
         if(t>=half && name.shown)waiting=holding=false;
         if((arrived==coming && resting) || place>1 || turning>120){settle(hud);return;}
@@ -369,21 +371,23 @@ private:
             q.slot[5]=acted;q.slot[5].alpha=255*(steps-t)/steps;
         }
         q.slot[1]=called;q.slot[1].alpha=std::clamp(255*(2*steps-3*t)/(2*steps),0,255);
-        for(int k=2;k<=4;++k)if(const auto it=small.find(k);it!=small.end())q.slot[static_cast<size_t>(k)]=it->second;
+        for(int k=2;k<=4;++k){
+            if(const auto it=figures.find(k);it!=figures.end())q.slot[static_cast<size_t>(k)]=it->second;
+        }
         q.slot[4].alpha=255*arrived/coming;
         ++turning;show(hud,q);
     }
     void follow(viewer_hud::Tracker& hud){
         if(!hud.inspect && hud.queue.count>0 && !(mine && hud.queue.key==serial) && hud.queue.key!=taken){ // the acting unit's own picture
-            if(moved && resting && place==1 && !mine && turning==0 && !actor.empty())if(const auto it=small.find(2);it!=small.end() && !it->second.empty()){acted=actor;called=it->second;turning=1;arrived=0;}
+            if(moved && resting && place==1 && !mine && turning==0 && !actor.empty())if(const auto it=figures.find(2);it!=figures.end() && !it->second.empty()){acted=actor;called=it->second;turning=1;arrived=0;}
             moved=false;taken=hud.queue.key;actor=hud.queue.slot[0];
             for(int k=1;k<=3;++k){
-                if(k>=hud.queue.count){small[k+1]=viewer_hud::Sprite{};continue;}
+                if(k>=hud.queue.count){figures[k+1]=viewer_hud::Sprite{};continue;}
                 viewer_hud::Sprite& q=hud.queue.slot[static_cast<size_t>(k)];
                 const bool cut=!q.whole;mend(q);if(cut && q.whole)++hud.version;
-                small[k+1]=q;
+                figures[k+1]=q;
             }
-            if(scroll.place<=2 && scroll.part==0)small.erase(small.upper_bound(4),small.end());
+            if(scroll.place<=2 && scroll.part==0)figures.erase(figures.upper_bound(4),figures.end());
             changed=true;
         }
         if(turning>0){slide(hud);return;}
@@ -391,9 +395,9 @@ private:
         if(place>1 && resting)waiting=holding=false;
         const int first=std::max(0,place-4);
         bool known=!actor.empty();
-        for(int k=2;k<=4;++k)known=known && small.count(first+k)>0;
+        for(int k=2;k<=4;++k)known=known && figures.count(first+k)>0;
         std::vector<int> tape{1};
-        for(const auto& s:small)tape.push_back(s.first);
+        for(const auto& s:figures)tape.push_back(s.first);
         const auto where=[&](At p){ // on the tape, in steps
             const auto it=std::lower_bound(tape.begin(),tape.end(),p.place);
             const int i=static_cast<int>(std::min<ptrdiff_t>(it-tape.begin(),static_cast<ptrdiff_t>(tape.size())-1));
@@ -413,7 +417,7 @@ private:
         away=std::abs(at_mark-where({place,0}))>=steps;
         if(actor.empty() || (place==1 && at_scroll==0 && at_mark==0)){
             if(mine){ // back on the acting unit: the tracker's queue again
-                for(int k=1;k<hud.queue.count;++k)if(const auto it=small.find(k+1);it!=small.end())hud.queue.slot[static_cast<size_t>(k)]=it->second;
+                for(int k=1;k<hud.queue.count;++k)if(const auto it=figures.find(k+1);it!=figures.end())hud.queue.slot[static_cast<size_t>(k)]=it->second;
                 mine=false;hud.queue.shift=0;hud.queue.browse=-1;hud.queue.key=0;++hud.version;taken=0;
             }
             changed=false;return;
@@ -425,7 +429,7 @@ private:
         q.shift=sub;
         for(int k=0;k<(sub>0?4:3);++k){
             const size_t i=static_cast<size_t>(1+from+k);if(i>=tape.size())break;
-            viewer_hud::Sprite& to=q.slot[static_cast<size_t>(q.count++)];to=small.at(tape[i]);
+            viewer_hud::Sprite& to=q.slot[static_cast<size_t>(q.count++)];to=figures.at(tape[i]);
             // The one leaving is gone after two thirds of the way, the one arriving begins after one third.
             if(sub>0 && (k==0 || k==3))to.alpha=std::clamp(255*(k==0?2*steps-3*part:3*part-steps)/(2*steps),0,255);
         }

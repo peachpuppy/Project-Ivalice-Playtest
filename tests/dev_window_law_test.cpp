@@ -212,7 +212,7 @@ int main(){
         std::vector<uint8_t> with=file;int count=2;
         auto section=[&](const char* tag,const std::vector<std::string>& lines){
             std::vector<uint8_t> body={static_cast<uint8_t>(lines.size()),0};
-            for(const std::string& s:lines){body.push_back(static_cast<uint8_t>(s.size()));body.push_back(0);body.insert(body.end(),s.begin(),s.end());}
+            for(const std::string& line:lines){body.push_back(static_cast<uint8_t>(line.size()));body.push_back(0);body.insert(body.end(),line.begin(),line.end());}
             with.insert(with.end(),tag,tag+4);
             for(int k=0;k<4;++k)with.push_back(static_cast<uint8_t>(body.size()>>(8*k)));
             with.insert(with.end(),body.begin(),body.end());with[6]=static_cast<uint8_t>(++count);
@@ -264,7 +264,14 @@ int main(){
         CHECK(f.index(' ')==0 && f.index('A')==1 && f.index(0x2191u)==2 && f.index('B')==-1 && f.advance(1)==5);
         CHECK(f.level(1,0,3)==1 && f.level(1,1,3)==3 && f.level(1,2,3)==3 && f.level(1,0,4)==0 && f.level(1,0,2)==0);
         CHECK(f.level(2,0,2)==2 && codepoint(ch_up)==0x2191u);
-        std::vector<uint8_t> broken=img;broken[2+4]=0xFF;Font g;CHECK(!g.set(broken.data(),broken.size(),tab.data(),tab.size(),wid.data(),wid.size()) && !g.ok());
+        std::vector<uint8_t> broken=img;broken[2+4]=0xFF;Font broken_font;CHECK(!broken_font.set(broken.data(),broken.size(),tab.data(),tab.size(),wid.data(),wid.size()) && !broken_font.ok());
+        // A place so near the end of the numbers that place + 4 is small again.
+        std::vector<uint8_t> wrapped = img;
+        std::fill_n(wrapped.begin() + 2 + 4, 4, uint8_t{0xff});
+        Font wrapped_font;
+        CHECK(!wrapped_font.set(wrapped.data(), wrapped.size(), tab.data(), tab.size(), wid.data(), wid.size()));
+        for(size_t at=6;at<10;++at)broken[at]=0xFF; // the last place that 32 bits can name
+        CHECK(!broken_font.set(broken.data(),broken.size(),tab.data(),tab.size(),wid.data(),wid.size()) && !broken_font.ok());
         std::vector<uint8_t> tiles(JudgeArt::tiles*32,0),pal(32,0);
         tiles[3*32]=0x02;pal[4]=0xFF;pal[5]=0x77;                   // sword tip (tile 3, top-left pixel) in colour 2
         tiles[16*32]=0x01;pal[2]=0x1F;                              // the lower 32x8 part, colour 1 = red
@@ -286,8 +293,10 @@ int main(){
             l.update(bar("AAAA",0x581814).data(),f);CHECK(l.text=="AA A AAA");              // faded: nothing new
             auto odd=bar("AA",k_bar);odd[5*256+60]=ink_objective.ink;l.update(odd.data(),f);CHECK(l.text=="AA A AAA"); // no letter fits: not half a line
             l.update(bar("A A",k_bar).data(),f);CHECK(l.text=="A A");
-            std::vector<uint8_t> ram(viewer_shop::ram_size,0);Ram r{ram.data()};               // no text group in memory
-            CHECK(!read(r,0,a).ok);const State s=read(r,0,a,l.text);CHECK(s.ok && !std::strcmp(s.objective,"A A"));
+            std::vector<uint8_t> second_ram(viewer_shop::ram_size,0);Ram second_memory{second_ram.data()};               // no text group in memory
+            CHECK(!read(second_memory,0,a).ok);
+            const State from_bar=read(second_memory,0,a,l.text);
+            CHECK(from_bar.ok && !std::strcmp(from_bar.objective,"A A"));
             {   // After a broken law the bar is teal and its letters are pale; the card there is as wide as the line needs.
                 std::vector<uint32_t> ds(256*192,viewer_broken::k_bar);card_text(Painter{ds.data(),256,192},f,32,0,"A AA",viewer_broken::ink_objective,252);
                 l.update(ds.data(),f);CHECK(l.text=="A AA");
@@ -295,11 +304,12 @@ int main(){
                 std::vector<uint32_t> px(236u*80u,0);viewer_broken::render({},t.c_str(),f,px.data(),236,80);
                 CHECK(px[3u*236u+32u+199u-2u]==viewer_broken::ink_objective.ink);
             }
-            l.reset();CHECK(l.text.empty() && !read(r,0,a,l.text).ok);
+            l.reset();CHECK(l.text.empty() && !read(second_memory,0,a,l.text).ok);
             // Another text that looks valid in the same place: the bar wins, memory counts only before the bar was read.
-            const auto w32=[&](uint32_t at,uint32_t v){for(int i=0;i<4;++i)ram[at-0x02000000u+static_cast<uint32_t>(i)]=static_cast<uint8_t>(v>>(8*i));};
-            w32(objective_ptr_addr,0x02200000u);ram[0x200000]=1;w32(0x02200002u,2);w32(0x02200006u,12);ram[0x20000C]=2;ram[0x20000D]=3; // "AB"
-            CHECK(!std::strcmp(read(r,0,a).objective,"AB") && !std::strcmp(read(r,0,a,"A A").objective,"A A"));
+            const auto w32=[&](uint32_t address,uint32_t v){for(int i=0;i<4;++i)second_ram[address-0x02000000u+static_cast<uint32_t>(i)]=static_cast<uint8_t>(v>>(8*i));};
+            w32(objective_ptr_addr,0x02200000u);second_ram[0x200000]=1;w32(0x02200002u,2);w32(0x02200006u,12);second_ram[0x20000C]=2;second_ram[0x20000D]=3; // "AB"
+            CHECK(!std::strcmp(read(second_memory,0,a).objective,"AB"));
+            CHECK(!std::strcmp(read(second_memory,0,a,"A A").objective,"A A"));
         }
         CHECK(at(4,6)==k_tab || at(4,6)==k_bang || at(4,6)==k_bang_shade);                // the "!" tab
         int judge_px=0;for(int y=0;y<66;++y)for(int x=150;x<222;++x)judge_px+=at(x,y)==0xff0000u;
@@ -336,7 +346,7 @@ int main(){
                 State gl=ls;std::memcpy(gl.grant,"A",2);std::memcpy(gl.grant_label,"HEH",4);
                 std::vector<uint32_t> plain(wide.size(),0),grave(wide.size(),0);render_card(gl,ca,plain.data(),lw,66);
                 gl.grant_label[1]='\xC8';render_card(gl,ca,grave.data(),lw,66);
-                auto row=[&](const std::vector<uint32_t>& v,int y){std::string r;for(int x=32;x<37;++x)r+=v[static_cast<size_t>(y)*lw+x]==k_label_grant?'#':'.';return r;};
+                auto row=[&](const std::vector<uint32_t>& v,int y){std::string pattern;for(int x=32;x<37;++x)pattern+=v[static_cast<size_t>(y)*lw+x]==k_label_grant?'#':'.';return pattern;};
                 CHECK(row(plain,42)=="....." && row(plain,43)=="#####" && row(plain,46)=="####." && row(plain,49)=="#####");
                 CHECK(row(grave,42)==".##.." && row(grave,43)=="....." && row(grave,44)=="#####" && row(grave,46)=="####." && row(grave,49)=="#####");
                 int outside=0;for(int y=0;y<66;++y)for(int x=0;x<lw;++x)if(x<32 || x>=37 || y<42 || y>49){const size_t i=static_cast<size_t>(y)*lw+x;outside+=plain[i]!=grave[i];}

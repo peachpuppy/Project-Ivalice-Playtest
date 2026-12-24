@@ -560,7 +560,8 @@ int main(){
         auto shape=[](int d,int y){return static_cast<uint8_t>(((d*29+y*13+3)%127)|2);};
         std::vector<uint8_t> tiles(static_cast<size_t>(viewer_shop::page_art_tiles*viewer_shop::page_art_tile_bytes),0),pals(viewer_shop::page_art_palettes*32u,0);
         auto set_px=[&](int tile,int x,int y,int v){
-            const int t=tile+y/8;uint8_t& b=tiles[static_cast<size_t>(t*viewer_shop::page_art_tile_bytes+(y%8)*4+x/2)];
+            const int row_tile=tile+y/8;
+            uint8_t& b=tiles[static_cast<size_t>(row_tile*viewer_shop::page_art_tile_bytes+(y%8)*4+x/2)];
             b=static_cast<uint8_t>(x&1?(b&0x0f)|(v<<4):(b&0xf0)|v);
         };
         for(int d=0;d<10;++d)for(int y=0;y<16;++y)for(int x=0;x<8;++x){
@@ -613,11 +614,11 @@ int main(){
         const uint32_t pbg=page[static_cast<size_t>(ph-3)*pw+pw/2];
         auto P=[&](int x,int y){return page[static_cast<size_t>(y)*pw+x];};
         // A block pixel matches: the page's fill became the teal fill or its soft edge, an empty slot the teal disc, the rest exact.
-        auto same=[&](uint32_t w,uint32_t v){
-            if(v==page_slot_blue)return w==wide_slot || w==v;
-            if(v!=pbg)return w==v;
-            if(w==wide_fill)return true;
-            for(int d=0;d<dev_ui_fade::steps;++d)if(w==dev_ui_fade::mix(wide_bevel,wide_fill,dev_ui_fade::weights[d]))return true;
+        auto same=[&](uint32_t wide_pixel,uint32_t page_pixel){
+            if(page_pixel==page_slot_blue)return wide_pixel==wide_slot || wide_pixel==page_pixel;
+            if(page_pixel!=pbg)return wide_pixel==page_pixel;
+            if(wide_pixel==wide_fill)return true;
+            for(int d=0;d<dev_ui_fade::steps;++d)if(wide_pixel==dev_ui_fade::mix(wide_bevel,wide_fill,dev_ui_fade::weights[d]))return true;
             return false;
         };
         auto W=[&](int x,int y){return wide[static_cast<size_t>(y)*ww+x];};

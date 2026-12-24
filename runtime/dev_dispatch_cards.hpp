@@ -2,6 +2,7 @@
 #include "dev_window_clan.hpp"
 #include "dev_window_shop.hpp"
 #include "dev_jobs_portrait.hpp"
+#include "dev_picture_limits.hpp"
 #include <array>
 #include <cstdlib>
 
@@ -107,7 +108,7 @@ inline void lower_piece(Canvas& c,Layout& hits,const uint32_t* lower,Rect r,int 
         for(int y=0;y<r.h;++y)for(int x=0;x<r.w;++x){
             const int cx=dx+x,cy=dy+y;
             if(cx<0 || cy<0 || cx>=viewer_clan::width || cy>=viewer_clan::height || hidden(r.x+x,r.y+y))continue;
-            c[size_t(cy)*viewer_clan::width+cx]=px(lower,r.x+x,r.y+y);
+            picture_limits::set_page_pixel(c,cx,cy,px(lower,r.x+x,r.y+y));
         }
     }else copy(c,lower,r,dx,dy);
     hits.map(r,dx,dy);
@@ -189,17 +190,17 @@ inline bool draw(Canvas& c,Layout& hits,const uint32_t* upper,const uint32_t* lo
         lower_piece(c,hits,lower,{0,160,198,32},0,184);
         lower_piece(c,hits,lower,{224,160,32,32},352,34);
     }
-    const int y=place?52:75;
-    viewer_clan::rounded(c,card_x,y,roster_width+6,132,4,0x53372b);
-    viewer_clan::rounded(c,card_x+1,y+1,roster_width+4,130,3,0xa88455);
-    viewer_clan::rounded(c,card_x+2,y+2,roster_width+2,128,2,0xebd38a);
-    copy(c,upper,{0,0,roster_width,26},card_content_x,y+3);
+    const int card_y=place?52:75;
+    viewer_clan::rounded(c,card_x,card_y,roster_width+6,132,4,0x53372b);
+    viewer_clan::rounded(c,card_x+1,card_y+1,roster_width+4,130,3,0xa88455);
+    viewer_clan::rounded(c,card_x+2,card_y+2,roster_width+2,128,2,0xebd38a);
+    copy(c,upper,{0,0,roster_width,26},card_content_x,card_y+3);
     // The whole last scanline is part of the original markers. Leave a pixel
     // of parchment below their dark edge even at this compact card size.
-    copy(c,upper,{roster,91,roster_width,101},card_content_x,y+29);
+    copy(c,upper,{roster,91,roster_width,101},card_content_x,card_y+29);
     for(int i=0;i<roster_width;++i){
         const auto p=px(upper,roster+i,191);
-        if(pip(p))c[(y+130)*viewer_clan::width+card_content_x+i]=0x102828;
+        if(pip(p))c[(card_y+130)*viewer_clan::width+card_content_x+i]=0x102828;
     }
     if(hidden.box.w){
         // The native question, whole, where the field puts it; its answers stay tappable.
@@ -215,7 +216,7 @@ inline bool draw(Canvas& c,Layout& hits,const uint32_t* upper,const uint32_t* lo
             if(cy>=viewer_clan::height)continue;
             const auto v=px(lower,x,y);
             const bool plate=hidden.plate(x,y) && v!=px(lower,192+x%32,y<160?y:128+(y-128)%32);
-            if(hidden.portrait(x,y) || plate)c[size_t(cy)*viewer_clan::width+x]=v;
+            if(hidden.portrait(x,y) || plate)picture_limits::set_page_pixel(c,x,cy,v);
         }
         (void)f;
     }

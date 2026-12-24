@@ -6,6 +6,7 @@
 // picture and puts it over the page, at its size and in its place on the DS. Both windows (Windows and Linux) call it
 // once for each picture, after the pages are drawn. A page that shows a message itself says so (ShownByPage).
 #include "dev_message_windows.hpp"
+#include "dev_picture_limits.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -67,7 +68,7 @@ private:
 // One of the two DS screens as it is now.
 struct Screen {
     const uint32_t* pixels = nullptr;
-    uint32_t at(int x, int y) const { return pixels[static_cast<size_t>(y * ds_width + x)] & 0xffffffu; }
+    uint32_t at(int x, int y) const { return picture_limits::ds_pixel(pixels, x, y); }
 };
 
 // The game draws a box with a black outline, a light line inside it at the left and at the top, and one ground colour.

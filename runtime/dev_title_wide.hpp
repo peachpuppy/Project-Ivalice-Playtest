@@ -26,7 +26,10 @@ template<class Polygon,class Vertex> struct Light {
     Polygon polygon{};std::array<Vertex,10> vertices{};
     template<class X,class Y> bool place(const Polygon& from,X&& map_x,Y&& map_y,int width){
         struct Point {double v[4];};   // x, y, s, t
-        std::array<Point,20> a{},b{};unsigned n=0;
+        // Ten corners, and each of the four cuts can make half as many again when the piece crosses itself: 10, 15, 22, 33, 49.
+        constexpr size_t most_corners = 49;
+        std::array<Point, most_corners> a{}, b{};
+        unsigned n = 0;
         for(unsigned i=0;i<from.NumVertices;++i){const Vertex& q=*from.Vertices[i];
             a[n++]={{map_x(q.FinalPosition[0]),map_y(q.FinalPosition[1]),static_cast<double>(q.TexCoords[0]),static_cast<double>(q.TexCoords[1])}};}
         const auto cut=[&](unsigned axis,double limit,double side){   // keeps side*(v-limit)>=0

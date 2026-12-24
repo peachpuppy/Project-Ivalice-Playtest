@@ -269,6 +269,47 @@ void check_key_help(DevWindow* window){
 }
 // v0.4.3 widescreen on Linux: the same 16:9 card rule as the Windows viewer (a ready card fills the
 // 16:9 box), the classic two-screen view, and the developer capture switch writing the presented picture.
+// A picture that cannot be drawn is left out, and the next one is there again. Only a lasting failure ends the game.
+void check_lost_pictures() {
+    DevWindow* window=dev_window_create(nullptr);CHECK(window);pump(window);
+    const std::vector<uint32_t> screen(256*192,0x00123456);
+    const auto present=[&](uint64_t frame){return dev_window_present(window,screen.data(),screen.data(),frame);};
+    key(window,SDL_SCANCODE_TAB,true); // as fast as possible
+    CHECK(present(1));
+
+    SDL_DestroyTexture(window->texture);window->texture=nullptr;
+    window->fast_paint={};
+    CHECK(present(2) && !window->closing && window->texture);
+    window->fast_paint={};
+    CHECK(present(3) && window->lost_pictures==0);
+
+    // The renderer itself is gone: the third picture is there again.
+    const auto lose_renderer = [&] {
+        window->painter.release();
+        if (window->texture) SDL_DestroyTexture(window->texture);
+        if (window->renderer) SDL_DestroyRenderer(window->renderer);
+        window->texture = nullptr;
+        window->renderer = nullptr;
+        window->painter.renderer = nullptr;
+    };
+    lose_renderer();
+    for (uint64_t frame = 4; frame < 7; ++frame) {
+        window->fast_paint = {};
+        CHECK(present(frame) && !window->closing);
+    }
+    CHECK(window->renderer && window->lost_pictures == 0);
+    // The new one fails as well: the processor draws.
+    window->lost_pictures = 2;
+    lose_renderer();
+    CHECK(!give_up_after_lost_picture(window));
+    SDL_RendererInfo info{};
+    CHECK(SDL_GetRendererInfo(window->renderer, &info) == 0 && (info.flags & SDL_RENDERER_SOFTWARE) != 0);
+    window->lost_pictures = 0;
+
+    for(int i=1;i<300;++i)CHECK(!give_up_after_lost_picture(window));
+    CHECK(give_up_after_lost_picture(window));
+    dev_window_destroy(window);
+}
 void check_widescreen() {
     SDL_setenv("IVALICE_DEV_LAYOUT","single-hud",1);SDL_setenv("IVALICE_DEV_WIDE","1",1);
     SDL_setenv("IVALICE_DEV_WIDE_ASSETS","/nonexistent/wide-assets.ivwa",1);
@@ -292,6 +333,14 @@ void check_widescreen() {
     CHECK(pixel_at(window,640,400)==0x123456 && pixel_at(window,1279,759)==0x123456);
     CHECK(pixel_at(window,0,40)==0xabcdef && pixel_at(window,2,42)==0xabcdef);
     CHECK(pixel_at(window,640,10)==0 && pixel_at(window,640,790)==0);
+    // A page without a picture yet: the game's screens stay, and nothing is read from the empty canvas.
+    std::vector<uint32_t> jobs_picture;jobs_picture.swap(window->jobs_cards.canvas);
+    CHECK(!menu_view(window).canvas && render_frame(window));
+    window->system_page=DevWindow::SystemPage::slots;
+    CHECK(!system_panel(window) && render_frame(window));
+    window->system_page=DevWindow::SystemPage::none;
+    jobs_picture.swap(window->jobs_cards.canvas);
+    CHECK(render_frame(window));
     // A card button press reaches the game as a latched DS button only through the card's own map.
     CHECK(menu_button_at(window,box.w,box.h,-1,10)==0);
     check_notice(window,box); // over a drawn page: near the top of the 16:9 box
@@ -316,7 +365,8 @@ void check_widescreen() {
     // A held frame (previous picture kept on screen) is saved as the last presented picture.
     {
         viewer_capture::Frames held;held.directory=dir;held.pending={20,30,400};
-        CHECK(!held.near(150) && held.near(19) && held.near(30) && !held.near(31,100));
+        CHECK(!held.is_due_within(150) && held.is_due_within(19));
+        CHECK(held.is_due_within(30) && !held.is_due_within(31,100));
         CHECK(!held.save_kept(20) && held.pending.size()==2); // nothing presented yet: dropped, not invented
         const std::array<uint32_t,4> px{1,2,3,4};held.keep(px.data(),2,2);
         CHECK(held.save_kept(30) && held.pending.size()==1);
@@ -352,6 +402,7 @@ int main() {
     window=dev_window_create(nullptr);CHECK(window);
     CHECK(std::strcmp(std::getenv("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD"),"1")==0);
     dev_window_destroy(window);
+    check_lost_pictures();
     check_widescreen();
     CHECK(SDL_WasInit(SDL_INIT_VIDEO|SDL_INIT_GAMECONTROLLER|SDL_INIT_AUDIO)==0);
     std::puts("SDL viewer authored pixels, input, pacing, audio, widescreen cards, capture and lifecycle: PASS");

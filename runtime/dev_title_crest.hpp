@@ -130,7 +130,7 @@ struct TitleWide {
         if(file.size()<head || std::memcmp(file.data(),"IVT3",4)!=0)return false;
         int32_t v[9];std::memcpy(v,file.data()+4,sizeof(v));
         if(v[0]!=3 || v[1]<256 || v[1]>4096 || v[2]<192 || v[2]>4096 || v[5]<1 || v[5]>8 || v[8]<64)return false;
-        if(v[3]<0 || v[4]<0 || v[3]+ds_w*v[5]>v[1] || v[4]+ds_h*v[5]>v[2])return false;
+        if(v[3]<0 || v[4]<0 || v[3]>v[1]-ds_w*v[5] || v[4]>v[2]-ds_h*v[5])return false;
         if(file.size()!=head+static_cast<size_t>(v[1])*v[2]*4)return false;
         w=v[1];h=v[2];text_x=v[3];text_y=v[4];text_scale=v[5];crest_x=v[6];crest_y=v[7];crest_scale=v[8];
         std::memcpy(signature.data(),file.data()+4+9*4,6*4);

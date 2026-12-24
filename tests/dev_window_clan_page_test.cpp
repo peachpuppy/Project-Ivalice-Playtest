@@ -17,7 +17,7 @@ static void fill(Screen& s,int x,int y,int w,int h,uint32_t v){
     for(int j=0;j<h;++j)for(int i=0;i<w;++i)s[static_cast<size_t>((y+j)*256+x+i)]=v;
 }
 static uint32_t at(const Canvas& c,int x,int y){return c[static_cast<size_t>(y)*width+static_cast<size_t>(x)];}
-static size_t count(const Canvas& c,Rect r,uint32_t v){
+static size_t count_pixels(const Canvas& c,Rect r,uint32_t v){
     size_t n=0;
     for(int y=r.y;y<r.y+r.h;++y)for(int x=r.x;x<r.x+r.w;++x)n+=at(c,x,y)==v;
     return n;
@@ -92,14 +92,15 @@ static void strip(){
         CHECK(l.box.x>=8 && l.box.x+l.box.w==edge_right);
         Canvas c(static_cast<size_t>(width)*height,clear);
         draw_strip(s.data(),c,l);
-        CHECK(count(c,l.box,0x491810)==static_cast<size_t>(size.second*8)); // every digit pixel, once
-        CHECK(count(c,l.box,0x188259)==13*8-9*3 && count(c,l.box,0xc3d392)==9*3);
+        CHECK(count_pixels(c,l.box,0x491810)==static_cast<size_t>(size.second*8)); // every digit pixel, once
+        CHECK(count_pixels(c,l.box,0x188259)==13*8-9*3 && count_pixels(c,l.box,0xc3d392)==9*3);
         size_t ink=0;for(int y=163;y<175;++y)for(int x=36;x<150;++x)ink+=s[static_cast<size_t>(y*256+x)]==0x381818;
-        CHECK(count(c,l.box,0x381818)==ink);
+        CHECK(count_pixels(c,l.box,0x381818)==ink);
         // A closed border: every edge row and column belongs to the plate, and nothing is drawn outside the box.
         CHECK(at(c,l.box.x,l.box.y+8)==0x91623e && at(c,l.box.x+l.box.w-1,l.box.y+8)==0x91623e);
         CHECK(at(c,l.box.x+20,l.box.y)==0x91623e && at(c,l.box.x+20,l.box.y+strip_h-1)==0x91623e);
-        CHECK(drawn(c)==static_cast<size_t>(l.box.w*l.box.h)-count(c,l.box,clear) && count(c,l.box,clear)<40);
+        const size_t clear_pixels=count_pixels(c,l.box,clear);
+        CHECK(drawn(c)==static_cast<size_t>(l.box.w*l.box.h)-clear_pixels && clear_pixels<40);
     }
     // On the big world map in two lines: the date over the Gil, both ending at the same column, clear of the land.
     for(const auto& size:{std::pair<int,int>{20,8},{70,30},{78,60},{114,60}}){
@@ -111,10 +112,11 @@ static void strip(){
         draw_strip(s.data(),c,l);
         const Rect upper{l.box.x+4,l.box.y+3,l.box.w-8,13},lower{l.box.x+4,l.box.y+17,l.box.w-8,11};
         size_t ink=0;for(int y=163;y<175;++y)for(int x=36;x<150;++x)ink+=s[static_cast<size_t>(y*256+x)]==0x381818;
-        CHECK(count(c,upper,0x381818)==ink && count(c,lower,0x381818)==0);
-        CHECK(count(c,lower,0x491810)==static_cast<size_t>(size.second*8) && count(c,upper,0x491810)==0);
-        CHECK(count(c,{edge_right-9,l.box.y+3,1,13},0x381818)>0 && count(c,{edge_right-9,l.box.y+17,1,11},0x188259)>0);
-        CHECK(count(c,{edge_right-8,l.box.y+6,6,19},0xe8cc90)==6*19); // the same margin at the end of both
+        CHECK(count_pixels(c,upper,0x381818)==ink && count_pixels(c,lower,0x381818)==0);
+        CHECK(count_pixels(c,lower,0x491810)==static_cast<size_t>(size.second*8) && count_pixels(c,upper,0x491810)==0);
+        CHECK(count_pixels(c,{edge_right-9,l.box.y+3,1,13},0x381818)>0);
+        CHECK(count_pixels(c,{edge_right-9,l.box.y+17,1,11},0x188259)>0);
+        CHECK(count_pixels(c,{edge_right-8,l.box.y+6,6,19},0xe8cc90)==6*19); // the same margin at the end of both
     }
     Screen none=sheet();fill(none,150,140,106,28,0xd3c379);
     CHECK(strip_layout(none.data(),area_place(138)).box.w==0);           // Gil not readable: no strip rather than a guess
@@ -127,13 +129,13 @@ static void page(){
     CHECK(at(c,r.x,r.y+90)==0x91623e && at(c,r.x+r.w-1,r.y+90)==0x91623e); // both side borders
     for(int y=0;y<height;++y)for(int x=0;x<width;++x)
         if(at(c,x,y)!=clear)CHECK(x>=r.x && x<r.x+r.w && y>=r.y-3 && y<r.y+r.h+2);
-    CHECK(count(c,r,0x491810)==60*8);
-    CHECK(count(c,r,0x206949)==40*6);
-    CHECK(count(c,{272,53,101,100},0xc39261)>=101*100);       // all four talent rows
+    CHECK(count_pixels(c,r,0x491810)==60*8);
+    CHECK(count_pixels(c,r,0x206949)==40*6);
+    CHECK(count_pixels(c,{272,53,101,100},0xc39261)>=101*100);       // all four talent rows
     // The date and the countdown do not fit on one line here: neither is lost and neither covers the other.
     size_t ink=0;for(int y=163;y<187;++y)for(int x=36;x<240;++x)ink+=s[static_cast<size_t>(y*256+x)]==0x381818;
-    CHECK(count(c,{r.x,r.y+40,r.w,r.h-40},0x381818)==ink);
-    CHECK(count(c,{r.x,r.y+r.h-18,r.w,16},0x381818)<ink);
+    CHECK(count_pixels(c,{r.x,r.y+40,r.w,r.h-40},0x381818)==ink);
+    CHECK(count_pixels(c,{r.x,r.y+r.h-18,r.w,16},0x381818)<ink);
     // The Clan Home card and this page are one drawing.
     std::vector<uint32_t> home(static_cast<size_t>(width)*height,0xe8cc90);
     viewer_clan::Layout hits;viewer_clan::home_ledger(s.data(),nullptr,home,{},hits);
@@ -201,7 +203,7 @@ static void hint(){
         const Screen s=sheet();
         Canvas c(static_cast<size_t>(width)*height,clear);
         draw_page(s.data(),c,data,pad);
-        CHECK(count(c,full,0xffcf55)>40 && count(c,full,0xffffef)>=60 && at(c,full.x,full.y+8)==0x652c0c && at(c,full.x+full.w-1,full.y+8)==0x652c0c);
+        CHECK(count_pixels(c,full,0xffcf55)>40 && count_pixels(c,full,0xffffef)>=60 && at(c,full.x,full.y+8)==0x652c0c && at(c,full.x+full.w-1,full.y+8)==0x652c0c);
     }
     CHECK(hint_rect(data,true,0).w>hint_rect(data,false,0).w);
 }
@@ -280,7 +282,7 @@ static void world_map(){
     CHECK(b.x==edge_right-130 && b.y==20 && b.h==31 && k.y==57); // as wide as the wider of the two lines
     CHECK(at(v.canvas,b.x+20,b.y)==0x91623e && at(v.canvas,b.x+20,b.y-1)==clear);
     CHECK(at(v.canvas,b.x+20,b.y+b.h)==0x795637 && at(v.canvas,b.x+20,b.y+b.h+1)==0x795637 && at(v.canvas,b.x+20,b.y+b.h+2)==clear);
-    CHECK(count(v.canvas,b,0x491810)==60*8);
+    CHECK(count_pixels(v.canvas,b,0x491810)==60*8);
     CHECK(v.hit(width,height,k.x+10,k.y+10)==Hit::toggle && v.hit(width,height,k.x+10,k.y-3)==Hit::none);
     CHECK(v.hit(width,height,b.x+5,b.y+5)==Hit::block && v.hit(width,height,b.x-3,b.y+5)==Hit::none); // not to the map
     const Canvas rest=v.canvas;
@@ -410,10 +412,10 @@ static void spots(){
         set_open_part_count(put, i);
     };
     constexpr uint32_t manager=0x02001000,node=0x02002000;
-    enum Step{opening,open,closing};
+    enum Step{opening,opened,closing};
     const auto window=[&](bool system,Step step,uint32_t row,uint32_t answer){
-        put(0x021299ec,manager);put(manager,node);put(0x021299f0,step==open?node:0);
-        put(node+0x10,(4u<<16)|180);put(node+0x14,(system?56u<<16:65u<<16)|72);put(node+0x270,step==open?0x16:0x20);
+        put(0x021299ec,manager);put(manager,node);put(0x021299f0,step==opened?node:0);
+        put(node+0x10,(4u<<16)|180);put(node+0x14,(system?56u<<16:65u<<16)|72);put(node+0x270,step==opened?0x16:0x20);
         put(node+0x1a0,step==opening?1:step==closing?3:4);put(node+0x68c,0x0303u|row<<16);
         put(node+0x69c,system?0x23462345:0x10000);put(node+0x6a0,system?0x2348:2);put(node+0x830,answer);
     };
@@ -426,7 +428,7 @@ static void spots(){
     CHECK(read()==Spot::none && read(true)==Spot::key); // the map alone; Config over it
     for(const bool system:{false,true}){
         window(system,opening,0,0);CHECK(read()==Spot::menu);
-        window(system,open,0,0);CHECK(read()==Spot::menu);
+        window(system,opened,0,0);CHECK(read()==Spot::menu);
         for(const auto card:{SystemCard::menu,SystemCard::overlay})CHECK(on(card)==Spot::menu);
         for(const auto card:{SystemCard::cover,SystemCard::slots,SystemCard::quick_save,SystemCard::wide_sheet}) // a full card still hides the menu
             CHECK(on(card)==Spot::none);
@@ -437,12 +439,12 @@ static void spots(){
         window(!system,opening,0,0);CHECK(read()==Spot::menu);
         window(!system,closing,0,2);put(node+0x270,6);CHECK(read()==(system?Spot::none:Spot::menu));
     }
-    window(true,open,0,0);put(0x021299f0,0);put(node+0x270,6);CHECK(read()==Spot::menu); // complete, not yet asking
+    window(true,opened,0,0);put(0x021299f0,0);put(node+0x270,6);CHECK(read()==Spot::menu); // complete, not yet asking
     window(false,closing,0,2);CHECK(read()==Spot::none);  // B on the Main Menu
     window(false,closing,2,2);CHECK(read()==Spot::none);  // B with the last command chosen
     window(false,closing,0,1);CHECK(read()==Spot::none);  // Unit Info
     window(true,closing,2,1);CHECK(read()==Spot::none && read(true)==Spot::key); // Config
-    window(false,open,0,0);widgets({memory::map_widget_first});CHECK(read()==Spot::none); // no map under it
+    window(false,opened,0,0);widgets({memory::map_widget_first});CHECK(read()==Spot::none); // no map under it
     // The Pub: menu, a page on its way in, a list, a notice, back in the list, and the farewell.
     put(memory::scene_addr,viewer_clan_spots::room_scene);
     widgets({0x020def9c,viewer_clan_spots::pub_room});
@@ -478,10 +480,10 @@ static void menus(){
     v.update(on(Spot::key));CHECK(!v.blocks() && v.spot()==Spot::menu);
     for(int i=0;i<12;++i)v.update(on(Spot::key));
     CHECK(v.spot()==Spot::key && v.visible() && !v.open);
-    CHECK(count(v.canvas,{0,0,width,height},clear)==static_cast<size_t>(width)*height); // nothing to see
+    CHECK(count_pixels(v.canvas,{0,0,width,height},clear)==static_cast<size_t>(width)*height); // nothing to see
     for(int y=0;y<height;y+=5)for(int x=0;x<width;x+=5)CHECK(v.hit(width,height,x,y)==Hit::none);
     CHECK(v.toggle());for(int i=0;i<12;++i)v.update(on(Spot::key));
-    CHECK(v.blocks() && count(v.canvas,{0,0,width,height},clear)<static_cast<size_t>(width)*height);
+    CHECK(v.blocks() && count_pixels(v.canvas,{0,0,width,height},clear)<static_cast<size_t>(width)*height);
     // Another DS upper screen: no page and no key.
     State q;for(int i=0;i<12;++i){Input none=input(black,-1);none.spot=Spot::menu;q.update(none);}
     CHECK(!q.visible() && !q.toggle());

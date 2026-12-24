@@ -2,6 +2,7 @@
 #include "dev_window_clan.hpp"
 #include "dev_list_with_jobs.hpp"
 #include "dev_money_line.hpp"
+#include "dev_picture_limits.hpp"
 #include "dev_text_flow.hpp"
 #include "dev_window_shop.hpp"
 
@@ -75,7 +76,7 @@ inline void ink(const uint32_t* src,Canvas& c,Rect r,int x,int y,Accept ok){
     const int nx=std::min({r.w,256-r.x,width-x}),ny=std::min({r.h,192-r.y,height-y});
     for(int j=std::max({0,-r.y,-y});j<ny;++j)for(int i=std::max({0,-x,-r.x});i<nx;++i){
         const uint32_t v=px(src,r.x+i,r.y+j);
-        if(ok(v))c[(y+j)*width+x+i]=v;
+        if(ok(v))picture_limits::set_page_pixel(c,x+i,y+j,v);
     }
 }
 // The columns of the DS picture that hold a word: from x, up to its last letter (a word space is at most 5 columns).
@@ -284,7 +285,7 @@ inline void stock_name(const uint32_t* l,Canvas& c,int sy,int x0,int dy,int end)
             for(int j=0;j<16;++j)blank&=!stock_letter(px(l,x,sy+j));
             if(blank){last=x;break;}
         }
-        for(int x=last+2;x<last+7;x+=2)c[(dy+11)*width+x0+x-first_letter-1]=0xdfd7cf;
+        for(int x=last+2;x<last+7;x+=2)picture_limits::set_page_pixel(c,x0+x-first_letter-1,dy+11,0xdfd7cf);
     }
     ink(l,c,{first_letter,sy,last-first_letter,16},x0,dy,stock_letter);
 }
@@ -376,7 +377,7 @@ inline void paper_line(const uint32_t* l,Canvas& c,Rect r,int dx,int dy,bool ele
     }
     for(int j=std::max(0,-dy);j<r.h && j+dy<height;++j)for(int i=0;i<r.w && dx+i<width;++i){
         const auto v=px(l,r.x+i,r.y+j);
-        if(lettering(v))c[(dy+j)*width+dx+i]=v==0xdfd7cf?0x492923:0xe8cc90;
+        if(lettering(v))picture_limits::set_page_pixel(c,dx+i,dy+j,v==0xdfd7cf?0x492923:0xe8cc90);
     }
 }
 inline int stat_count(const viewer_shop::Item& it){
@@ -434,9 +435,9 @@ inline void paper_ap(const uint32_t* u,Canvas& c,const DrawData& d,int sy,int x,
     // An older asset pack or unfamiliar source font still displays its
     // exact live numerals, with paper-coloured ink instead of a blue box.
     for(int j=0;j<11;++j)for(int i=0;i<26;++i)
-        if(px(u,26+i,sy+12+j)==0xfbfbeb)c[(y+j+1)*width+x+i+1]=0xb38c5f;
+        if(px(u,26+i,sy+12+j)==0xfbfbeb)picture_limits::set_page_pixel(c,x+i+1,y+j+1,0xb38c5f);
     for(int j=0;j<11;++j)for(int i=0;i<26;++i)
-        if(px(u,26+i,sy+12+j)==0xfbfbeb)c[(y+j)*width+x+i]=0x492923;
+        if(px(u,26+i,sy+12+j)==0xfbfbeb)picture_limits::set_page_pixel(c,x+i,y+j,0x492923);
 }
 inline void details(const uint32_t* u,const uint32_t* rows,const uint32_t* l,Canvas& c,const DrawData& d,
                     const viewer_shop::Item& it,int row,int y,const Description& desc,bool info=false,bool compact=false){

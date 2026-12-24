@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dev_input.h"
+#include "dev_picture_limits.hpp"
 #include "dev_window_clan.hpp"
 #include <array>
 
@@ -20,7 +21,7 @@ inline constexpr Rect pass_slot{262,189,43,25},retire_slot{307,189,67,25};
 namespace drawing {
 constexpr int w=viewer_clan::width,h=viewer_clan::height;
 constexpr uint32_t orange=0xeb6938,cream=0xdbd3cb,outline=0x381818;
-inline uint32_t pixel(Screen s,int x,int y){return s[y*256+x]&0xffffff;}
+inline uint32_t pixel(Screen s,int x,int y){return picture_limits::ds_pixel(s,x,y);}
 
 // Same six-bit/channel rounding used by the game's master brightness control.
 inline uint32_t shade(uint32_t rgb,int level){
@@ -64,13 +65,13 @@ struct Paint {
     template<class Filter> void stamp(Rect r,int x,int y,Filter filter){
         for(int j=0;j<r.h;++j)for(int i=0;i<r.w;++i){
             const auto p=pixel(lower,r.x+i,r.y+j);
-            if(filter(p))out[(y+j)*w+x+i]=p;
+            if(filter(p))picture_limits::set_page_pixel(out,x+i,y+j,p);
         }
     }
     void type(Rect r,int x,int y,uint32_t ink){
         const auto color=shade(ink,light);
         for(int j=0;j<r.h;++j)for(int i=0;i<r.w;++i)
-            if(pixel(lower,r.x+i,r.y+j)==token_ink)out[(y+j)*w+x+i]=color;
+            if(pixel(lower,r.x+i,r.y+j)==token_ink)picture_limits::set_page_pixel(out,x+i,y+j,color);
     }
     void token(int index,int x,int y){
         stamp(tokens[index],x,y,[&](uint32_t p){return p!=button_surround && p!=ledger_ground;});

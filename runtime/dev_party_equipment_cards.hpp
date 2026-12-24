@@ -6,6 +6,7 @@
 #include "dev_box_content.hpp"
 #include "dev_scroll_bar.hpp"
 #include "dev_element_sign.hpp"
+#include "dev_picture_limits.hpp"
 
 namespace viewer_party_equipment {
 using viewer_clan::DrawData;
@@ -217,7 +218,7 @@ inline void inventory_header(Canvas& c,Layout& hits,const uint32_t* lower,bool w
             if(!wide_header && x>=split && x<icons)continue;
             const auto colour=px(lower,x,y);
             if(std::find(backing.begin(),backing.end(),colour)==backing.end())
-                c[(top+y)*viewer_clan::width+x+(!wide_header && x>=icons?icons_shift:left)]=colour;
+                picture_limits::set_page_pixel(c,x+(!wide_header && x>=icons?icons_shift:left),top+y,colour);
         }
     }
     hits.map({0,0,split,21},left,top);
@@ -560,14 +561,14 @@ inline bool question_box(Canvas& c,Layout& hits,const uint32_t* lower,const Stat
     hits.pieces.clear();
     const int x=s.box_x,y=s.box_y,w=s.box_w,h=s.box_h;
     if(!lower || w<64 || h<32 || x<0 || y<0 || x+w>255 || y+h>192)return false;
-    auto at=[&](int px,int py){return lower[py*256+px]&0xffffffu;};
+    auto at=[&](int px,int py){return picture_limits::ds_pixel(lower,px,py);};
     for(int py=y+3;py<y+h-4;++py)if(at(x+1,py) || at(x+w-2,py))return false;
     for(int px=x+3;px<x+w-4;++px)if(at(px,y+1) || at(px,y+h-2))return false;
     for(int py=y+1;py<y+h;++py){
         const auto left=at(x,py),right=at(x+w,py);
         for(int px=x+1;px<x+w;++px){
             const auto p=at(px,py);
-            if(p!=left && p!=right)c[py*viewer_clan::width+px]=p;
+            if(p!=left && p!=right)picture_limits::set_page_pixel(c,px,py,p);
         }
     }
     hits.map({x+1,y+1,w-2,h-2},x+1,y+1);

@@ -39,7 +39,7 @@ viewer_law::Assets wide_letters() {
     // All of them share one picture. Its place follows the list of places, four bytes for each letter.
     const auto picture = static_cast<uint8_t>(2 + 4 * count);
     assets.font.image = {count, 0};
-    for (int letter = 0; letter < count; ++letter) {
+    for (int i = 0; i < count; ++i) {
         assets.font.image.insert(assets.font.image.end(), {picture, 0, 0, 0});
     }
     assets.font.image.insert(assets.font.image.end(), {24, 0x80, 0, 0});

@@ -4,6 +4,7 @@
 #include "dev_window_clan.hpp"
 #include "dev_window_shop.hpp"
 #include "dev_page_parts.hpp"
+#include "dev_picture_limits.hpp"
 #include "dev_prompt_motion.hpp"
 #include "dev_quest_page_content.hpp"
 #include "dev_quest_signs.hpp"
@@ -73,7 +74,7 @@ inline void ink(const Src& s,Canvas& c,Rect r,int x,int y,Keep keep){
             const int dx=x+i;
             if(dx<0 || dx>=width)continue;
             const uint32_t v=s.at(r.x+i,r.y+j);
-            if(v!=outside && keep(v))c[static_cast<size_t>(dy)*width+dx]=v;
+            if(v!=outside && keep(v))picture_limits::set_page_pixel(c,dx,dy,v);
         }
     }
 }
@@ -357,7 +358,7 @@ inline void draw_page_content(const Src& s, Canvas& canvas, Off body) {
             const int column = x + right_by;
             if (column < 0 || column >= width || !content.has(x, y)) continue;
             if (is_footer(x, y) || is_scroll_bar(x, y)) continue;
-            canvas[static_cast<size_t>(row * width + column)] = s.at(x, y);
+            picture_limits::set_page_pixel(canvas, column, row, s.at(x, y));
         }
     }
 }
@@ -471,7 +472,8 @@ inline void draw_message(const uint32_t* lower,Canvas& c,Layout& hits,const Mess
         while(x0<b && x0<a+5 && !edge(x0,y))++x0;
         while(x1>a && x1>b-5 && !edge(x1,y))--x1;
         if(x0==a+5 && x1==b-5)continue; // above or below it
-        for(int x=x0;x<=x1;++x)c[static_cast<size_t>(y+message_y)*width+x+message_x]=lower[static_cast<size_t>(y)*256+x]&0xffffffu;
+        for(int x=x0;x<=x1;++x)
+            picture_limits::set_page_pixel(c,x+message_x,y+message_y,picture_limits::ds_pixel(lower,x,y));
     }
     hits.map(at,at.x+message_x,at.y+message_y);
 }

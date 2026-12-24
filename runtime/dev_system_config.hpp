@@ -1,4 +1,5 @@
 #pragma once
+#include "dev_picture_limits.hpp"
 #include "dev_window_clan.hpp"
 
 namespace viewer_system_config {
@@ -16,7 +17,7 @@ inline int value_column(const uint32_t* lower,const Rect& box){
     int last=box.x+16;
     for(int x=box.x+16;x<box.x+box.w-5;++x){
         bool marked=false;
-        for(int y=39;y<101 && !marked;++y)marked=(lower[y*256+x]&0xffffffu)!=ground;
+        for(int y=39;y<101 && !marked;++y)marked=picture_limits::ds_pixel(lower,x,y)!=ground;
         if(!marked)continue;
         if(x>box.x+60 && x-last>=12)return x+1; // after the outline of its first letter
         last=x;
@@ -38,7 +39,7 @@ inline void ink(const uint32_t* src,int stride,Rect r,std::vector<uint32_t>& c,i
             if(p==0xdfd7cf || p==0xffcf6d)p=style==Ink::detail?0x573b2e:0x834634;
             else if(p==0x3c1c1c || p==0xff4d0c)p=0xe0c483;
         }
-        c[(y+j)*width+x+i]=p;
+        picture_limits::set_page_pixel(c,x+i,y+j,p);
     }
 }
 
@@ -120,7 +121,7 @@ inline void back(const uint32_t* wide,int stride,std::vector<uint32_t>& c,Layout
         const int edge=inset[j];
         for(int i=edge;i<w-edge;++i){
             const int sx=i>=w-1-edge-3?left+w-1-i:std::min(left+i,stride-1);
-            c[(dy+j)*width+dx+i]=wide[j*stride+sx]&0xffffffu;
+            picture_limits::set_page_pixel(c,dx+i,dy+j,wide[j*stride+sx]&0xffffffu);
         }
         const int n=std::min(w-edge,32)-edge;
         hits.map({224+edge,j,n,1},dx+edge,dy+j);
@@ -134,7 +135,7 @@ inline void change_hint(std::vector<uint32_t>& c,const viewer_law::Font& font,in
     constexpr uint32_t palette[]={0,0x8a432c,0x98482d,0xffe6ac};
     for(int j=0;j<16;++j)for(int i=0;i<16;++i){
         const int level=font.level(glyph,i,j);
-        if(level)c[(y+j)*width+x+i]=palette[level];
+        if(level)picture_limits::set_page_pixel(c,x+i,y+j,palette[level]);
     }
 }
 

@@ -22,6 +22,7 @@
 #include <climits>
 #include <cstdlib>
 #include <cstdint>
+#include <numeric>
 
 namespace dev_ui {
 
@@ -193,13 +194,40 @@ inline bool find_haze(const Card* cards,int n,std::array<bool,max_cards>& haze){
 // Tiles of one picture lie close together in depth (at most 8,192 apart in portraits). A letter of a description can have a
 // letter of a footer exactly below it, but on another layer, 53,248 or more away: it is no part of that letter.
 constexpr int picture_depth_step=16384;
-inline bool goes_on_below(const Card* cards,int n,const Card& c,int last){
-    if(!c.tex || c.clear || bar_core(c))return false; // a portrait is never see-through; a bar and its ends are
-    for(int k=0;k<n;++k){
-        const Card& d=cards[k];
-        if(std::abs(d.z-c.z)<=picture_depth_step && (d.tex&0xffffu)==(c.tex&0xffffu) && d.x0>=c.x0 && d.x1<=c.x1 && d.y0==c.y1+1 && (d.y1>last || goes_on_below(cards,n,d,last)))return true;
+inline bool is_next_tile_below(const Card& tile, const Card& below) {
+    // A window that shrinks away leaves pieces without height. The row below such a piece is its own first row, so it
+    // would be the next tile of itself. (v0.4.7 looked for it again and again until the stack was full.)
+    const bool has_height = below.y1 >= below.y0;
+    const bool same_picture = ((below.tex ^ tile.tex) & 0xffffu) == 0;
+    const bool same_layer = std::abs(below.z - tile.z) <= picture_depth_step;
+    const bool inside_columns = below.x0 >= tile.x0 && below.x1 <= tile.x1;
+    return has_height && same_picture && same_layer && inside_columns && below.y0 == tile.y1 + 1;
+}
+// For every card the last row of the picture that goes on below it, tile after tile; no_row if nothing does. All cards
+// at once and from the bottom up, so that each looks only at its own next tiles: asked for one card and one bar at a time,
+// a list full of small tiles took three seconds for one picture.
+constexpr int no_row = INT_MIN;
+inline std::array<int, max_cards> last_rows_below(const Card* cards, int count) {
+    count = std::min(count, max_cards);
+    std::array<int, max_cards> from_the_bottom{};
+    std::iota(from_the_bottom.begin(), from_the_bottom.begin() + count, 0);
+    std::sort(from_the_bottom.begin(), from_the_bottom.begin() + count,
+              [&](int a, int b) { return cards[a].y1 > cards[b].y1; });
+    std::array<int, max_cards> last_row;
+    last_row.fill(no_row);
+    for (int done = 0; done < count; ++done) {
+        const int k = from_the_bottom[static_cast<size_t>(done)];
+        const Card& tile = cards[k];
+        const bool can_be_a_tile = tile.tex && !tile.clear && !bar_core(tile); // a portrait is never see-through
+        for (int earlier = 0; can_be_a_tile && earlier < done; ++earlier) { // a next tile ends lower, so it is done already
+            const int next = from_the_bottom[static_cast<size_t>(earlier)];
+            if (is_next_tile_below(tile, cards[next])) {
+                int& row = last_row[static_cast<size_t>(k)];
+                row = std::max({row, cards[next].y1, last_row[static_cast<size_t>(next)]});
+            }
+        }
     }
-    return false;
+    return last_row;
 }
 // The attack preview: the attacker's card and portrait, the HIT arrow with its numbers, the target's card and portrait.
 // A wide portrait touches the arrow; the three were then one group over the whole width, which stayed in the middle, and
@@ -354,6 +382,7 @@ inline void plan(const Card* cards, int n, int extra, Result& r, const Moved* mo
             }
         }
     }
+    const std::array<int,max_cards> last_row_below=last_rows_below(cards,n);
     for(int k=0;k<n;++k){
         const Card& c=cards[k];
         if(c.pointer || button[static_cast<size_t>(k)])continue;
@@ -363,7 +392,7 @@ inline void plan(const Card* cards, int n, int extra, Result& r, const Moved* mo
                 // Outside the band's own span only end caps on an old edge belong to it (ws6:
                 // the area map preview plate beside the info strip is a card, not a cap).
                 const bool inside=c.x0>=o.x0 && c.x1<=o.x1,cap=c.x0<=3 || c.x1>=253;
-                if((inside || cap) && !goes_on_below(cards,n,c,o.y1)){r.bar[static_cast<size_t>(k)]=true;break;}
+                if((inside || cap) && last_row_below[static_cast<size_t>(k)]<=o.y1){r.bar[static_cast<size_t>(k)]=true;break;}
             }
             // v0.3: a tab the bar runs through (Pub quest notice, 966-73 dump frame 16900:
             // "Available" tab 0..87 x 0..14 over the header 7..247 x 7..12) belongs to the
@@ -378,7 +407,7 @@ inline void plan(const Card* cards, int n, int extra, Result& r, const Moved* mo
             // A border on top of a bar is as wide as the bar or cut from the same picture, and still belongs to it.
             const int ox=std::min(c.x1,o.x1)-std::max(c.x0,o.x0)+1;
             const bool touch=c.y0<=0 && c.y1==o.y0 && c.tex!=band_tex[static_cast<size_t>(b)] && 2*(c.x1-c.x0+1)<o.x1-o.x0+1;
-            if(!touch && c.y0<=o.y1 && o.y0<=c.y1 && ox>=32 && !goes_on_below(cards,n,c,o.y1)){r.bar[static_cast<size_t>(k)]=true;break;}
+            if(!touch && c.y0<=o.y1 && o.y0<=c.y1 && ox>=32 && last_row_below[static_cast<size_t>(k)]<=o.y1){r.bar[static_cast<size_t>(k)]=true;break;}
         }
     }
     // 2. Everything else: groups of touching cards. The parts of an attack preview never join each other.

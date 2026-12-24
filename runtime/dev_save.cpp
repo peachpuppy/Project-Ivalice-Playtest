@@ -4,12 +4,15 @@
 #include "dev_save.h"
 #include "dev_snapshot.h"
 #include "cart_backup.h"
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <string>
+constexpr size_t page_bytes = 128; // the chip takes at most this many bytes in one write
+
 struct DevSave {
     NdsCartBackup chip;
     FILE* file=nullptr;
@@ -18,14 +21,36 @@ struct DevSave {
     uint16_t page=0,pending_page=0;
     uint8_t initial_status=0,pending_status=0;
     bool ignored=false,had_data=false;
-    ~DevSave(){if(file)std::fclose(file);}
+    // The disk can refuse a write while the game runs: it is full, the drive was pulled out, a network folder is gone.
+    // The chip in memory has the save all the same, so the game goes on, and the next write brings the whole file.
+    bool file_is_behind = false;
+    bool failure_is_new = false; // the player has not been told yet
+
+    ~DevSave() {
+        if (!file) {
+            return;
+        }
+        if (file_is_behind) {
+            write_to_file(0);
+        }
+        std::fclose(file);
+    }
+
+    void write_to_file(uint16_t changed_page) {
+        const size_t start = file_is_behind ? 0 : changed_page;
+        const size_t count = file_is_behind ? chip.sram.size() : page_bytes;
+        std::clearerr(file);
+        const bool is_written = std::fseek(file, static_cast<long>(start), SEEK_SET) == 0 &&
+                                std::fwrite(chip.sram.data() + start, 1, count, file) == count && std::fflush(file) == 0;
+        file_is_behind = !is_written;
+        failure_is_new = failure_is_new || !is_written;
+    }
 };
 static DevCardResult advance(void* context,uint64_t ticks){
     auto& s=*static_cast<DevSave*>(context);if(ticks<s.time)return DEV_CARD_CLOCK;s.time=ticks;
     if(s.pending && ticks>=s.deadline){
-        if(s.pending==1 && s.file){
-            if(std::fseek(s.file,s.pending_page,SEEK_SET) ||
-               std::fwrite(s.chip.sram.data()+s.pending_page,1,128,s.file)!=128 || std::fflush(s.file))return DEV_CARD_SOURCE;
+        if (s.pending == 1 && s.file) {
+            s.write_to_file(s.pending_page);
         }
         s.pending=0;s.chip.status&=static_cast<uint8_t>(~3u);
     }
@@ -134,6 +159,11 @@ extern "C" DevSave* dev_save_create_run(){
 }
 extern "C" DevCardSerial dev_save_interface(DevSave* s){return {s,advance,transfer,release};}
 extern "C" void dev_save_destroy(DevSave* s){delete s;}
+extern "C" int dev_save_take_failure(DevSave* save) {
+    const bool is_new = save->failure_is_new;
+    save->failure_is_new = false;
+    return is_new;
+}
 // Developer snapshots (dev_snapshot.h): the chip, the transfer in progress and the bytes of
 // the run's save file. The file can lag the chip by one pending 128-byte page program, so
 // its bytes are kept separately and written back as they were.
@@ -153,8 +183,12 @@ static void walk_save(DevSave* s,DevSnap* snap,FILE* file,bool restore_file){
     if(!file)return;
     std::array<uint8_t,65536> bytes{};
     if(dev_snap_saving(snap)){
-        if(std::fflush(file) || std::fseek(file,0,SEEK_SET) || std::fread(bytes.data(),1,bytes.size(),file)!=bytes.size())
-            dev_snap_fail(snap,"snapshot: save file unreadable");
+        const bool is_read = std::fflush(file) == 0 && std::fseek(file, 0, SEEK_SET) == 0 &&
+                             std::fread(bytes.data(), 1, bytes.size(), file) == bytes.size();
+        if (!is_read) { // the drive is gone; the chip has what the file should have
+            std::clearerr(file);
+            std::copy(s->chip.sram.begin(), s->chip.sram.end(), bytes.begin());
+        }
     }
     dev_snap_blob(snap,"save.file",bytes.data(),bytes.size());
     if(!dev_snap_saving(snap) && restore_file &&
@@ -170,9 +204,8 @@ extern "C" void dev_save_snapshot(DevSave* s,DevSnap* snap){
     // clock follows the restored machine.
     DevSave scratch;scratch.chip.sram.assign(65536,0xff);
     walk_save(&scratch,snap,s->file,false);
-    if(s->pending==1 && s->file){
-        if(std::fseek(s->file,s->pending_page,SEEK_SET) || std::fwrite(s->chip.sram.data()+s->pending_page,1,128,s->file)!=128 || std::fflush(s->file))
-            dev_snap_fail(snap,"snapshot: save file unwritable");
+    if (s->pending == 1 && s->file) {
+        s->write_to_file(s->pending_page);
     }
     s->pending=0;s->chip.status&=static_cast<uint8_t>(~3u);
     s->position=0;s->command=0;s->ignored=false;s->had_data=false;s->chip.cmd=0;s->chip.addr=0;

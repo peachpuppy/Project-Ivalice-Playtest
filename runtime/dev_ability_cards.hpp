@@ -2,6 +2,7 @@
 #include "dev_ability_list.hpp"
 #include "dev_game_language.hpp"
 #include "dev_jobs_cards.hpp"
+#include "dev_picture_limits.hpp"
 #include "dev_scroll_bar.hpp"
 
 namespace viewer_ability_cards {
@@ -24,17 +25,37 @@ using viewer_jobs_cards::box;
 // own (recorded Dec 22: the panel's edge at 38, 36 and 31, the bars at 178, 173 and 175). The slot list is the same.
 // The Spanish mark of a mastered set is a star alone, left of the bars (156-170): `star`, where such a row's mark begins.
 // `bar`: the whole place of the scroll bar.
+//
+// All three are written out as constants, without default values: Microsoft's compiler 19.52 crashed on the two tests
+// that call list_columns() while the function built its answer from default values and braces.
 struct ListColumns {
-    int left=38,name=42,name_w=132,progress=176,progress_w=67,star=0;
-    Rect bar{244,89,viewer_scroll_bar::arrow_columns,80};
+    int left;
+    int name;
+    int name_w;
+    int progress;
+    int progress_w;
+    int star;
+    Rect bar;
 };
-inline ListColumns list_columns(dev_game_language::Language language){
-    using Language=dev_game_language::Language;
-    if(language==Language::french)return {36,40,131,172,69,0,{242,88,viewer_scroll_bar::arrow_columns,80}};
-    if(language==Language::spanish)return {31,35,137,173,68,155,{243,88,viewer_scroll_bar::arrow_columns,80}};
-    return {};
+constexpr int list_bar_height = 80;
+constexpr Rect english_list_bar{244, 89, viewer_scroll_bar::arrow_columns, list_bar_height};
+constexpr Rect french_list_bar{242, 88, viewer_scroll_bar::arrow_columns, list_bar_height};
+constexpr Rect spanish_list_bar{243, 88, viewer_scroll_bar::arrow_columns, list_bar_height};
+constexpr ListColumns english_list{38, 42, 132, 176, 67, 0, english_list_bar};
+constexpr ListColumns french_list{36, 40, 131, 172, 69, 0, french_list_bar};
+constexpr ListColumns spanish_list{31, 35, 137, 173, 68, 155, spanish_list_bar};
+
+inline const ListColumns& list_columns(dev_game_language::Language language) {
+    using dev_game_language::Language;
+    if (language == Language::french) {
+        return french_list;
+    }
+    if (language == Language::spanish) {
+        return spanish_list;
+    }
+    return english_list;
 }
-inline bool landed(const uint32_t* lower,bool chooser,const ListColumns& at={}){
+inline bool landed(const uint32_t* lower,bool chooser,const ListColumns& at=english_list){
     if(!lower)return false;
     int x=chooser?at.left:131,y=chooser?172:154;
     return px(lower,x,145)==0x0c1424 && px(lower,x+1,145)==0x1ce7e7 &&
@@ -134,7 +155,7 @@ inline void pill(Canvas& c,const uint32_t* lower,Rect dest,Rect glyph,int sample
         viewer_clan::band(c,dest.x+inset[j]+1,dest.y+j,dest.w-2*inset[j]-2,1,fill);
         for(int i=0;i<glyph.w;++i){
             uint32_t v=px(lower,glyph.x+i,glyph.y+j);
-            if(v!=fill)c[(dest.y+j)*viewer_clan::width+text_x+i]=v;
+            if(v!=fill)picture_limits::set_page_pixel(c,text_x+i,dest.y+j,v);
         }
     }
 }
@@ -213,7 +234,7 @@ inline void draw_scroll_bar(Canvas& canvas, const uint32_t* lower, const ListCol
 inline bool render(Canvas& c,Layout& hits,std::vector<uint32_t>& scratch,const uint32_t* upper,
                    const uint32_t* lower,const viewer_fitting_room::Tracker& t,
                    const viewer_law::Assets& assets,const viewer_jobs::UnitMenuState& page,bool input,
-                   bool show_chooser_header=true,Buttons* places=nullptr,const ListColumns& at={},const Kept* kept=nullptr){
+                   bool show_chooser_header=true,Buttons* places=nullptr,const ListColumns& at=english_list,const Kept* kept=nullptr){
     using Page=viewer_jobs::UnitMenuPage;
     bool chooser=page.page==Page::ability_choices;
     if((!chooser && page.page!=Page::ability_slots) || !upper || !landed(lower,chooser,at) ||

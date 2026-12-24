@@ -134,7 +134,7 @@ inline void quest_run(std::vector<uint32_t>& canvas,const viewer_law::Font& font
         for(size_t i=start;i<end && pen<right;++i){
             const int glyph=quest_glyph(text[i]);
             for(int j=0;j<16;++j)for(int k=0;k<16 && pen+k<right;++k)
-                if(font.level(glyph,k,j)==shade)canvas[(y+j)*width+pen+k]=colors[shade];
+                if(font.level(glyph,k,j)==shade)paint(canvas,pen+k,y+j,colors[shade]);
             pen+=font.advance(glyph);
         }
     }
@@ -201,7 +201,7 @@ inline void quest_tabs(const uint32_t* lower,std::vector<uint32_t>& canvas,Layou
                 (v==0 || v==0x455545 || v==0xae5d14 || v==0xe7a634 ||
                  v==0xf76524 || v==0xffcf55 || v==0xffffef):
                 (v==0x3c1c1c || v==0xdfd7cf || v==0x1c0c0c || v==0x6d6965);
-            if(ink)canvas[(y+18)*width+dx+i]=v;
+            if(ink)paint(canvas,dx+i,y+18,v);
         }
     };
     rounded(canvas,175,23,188,19,4,0xb1784c);
@@ -267,7 +267,7 @@ inline void draw_quest_signs(const uint32_t* lower, std::vector<uint32_t>& canva
         for (int y = row_y + sign.y; y < row_y + sign.y + sign.h; ++y) {
             for (int x = sign.x; x < sign.x + sign.w; ++x) {
                 const uint32_t pixel = lower[y * 256 + x] & 0xffffffu;
-                if (is_sign(pixel)) canvas[(y + list_rows_down) * width + x + by] = pixel;
+                if (is_sign(pixel)) paint(canvas, x + by, y + list_rows_down, pixel);
             }
         }
     };
@@ -301,7 +301,7 @@ inline void draw_quests(const uint32_t*,const uint32_t* lower,std::vector<uint32
                 (v==0x3c1c1cu || v==0xdfd7cfu || v==0xffffe7u || v==0xffffffu);
             const bool icon=icons && sx>=8 && sx<33 &&
                 !quest_panel_pixel(v) && v!=0x4d1c1cu && v!=0x965234u;
-            if(letter || icon)canvas[(dy+j)*width+dx+i]=v;
+            if(letter || icon)paint(canvas,dx+i,dy+j,v);
         }
     };
     content({8,30,137,13},18,52,false,true);

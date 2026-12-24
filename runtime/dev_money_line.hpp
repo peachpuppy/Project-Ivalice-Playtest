@@ -3,6 +3,7 @@
 // currency. The digits and the coin are the DS screen's own picture; the words are drawn in the game's font, and their
 // width is measured, because "guiles" is three times as wide as "Gil".
 // Used by the Fitting Room (dev_fitting_cards.hpp) and the Shop (dev_shop_list_page.hpp).
+#include "dev_picture_limits.hpp"
 #include "dev_window_clan.hpp"
 
 #include <algorithm>
@@ -89,7 +90,7 @@ public:
         for (int row = 0; row < text_rows; ++row) {
             for (int column = 0; column < used_columns; ++column) {
                 if (dots[index(row, column)]) {
-                    canvas[static_cast<size_t>((y + row) * viewer_clan::width + x + column)] = dark_ink;
+                    picture_limits::set_page_pixel(canvas, x + column, y + row, dark_ink);
                 }
             }
         }
@@ -126,7 +127,7 @@ public:
         for (int row = 0; row < text_rows; ++row) {
             for (int column = 0; column < columns; ++column) {
                 if (const uint32_t pixel = pixels[static_cast<size_t>(row * columns + column)]) {
-                    canvas[static_cast<size_t>((y + row) * viewer_clan::width + x + column)] = pixel;
+                    picture_limits::set_page_pixel(canvas, x + column, y + row, pixel);
                 }
             }
         }

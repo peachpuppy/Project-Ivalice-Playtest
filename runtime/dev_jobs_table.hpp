@@ -1,6 +1,7 @@
 #pragma once
 // The table of the jobs that can wear an item, which L opens on the upper DS screen: is it there, how bright is it, and
 // how it is drawn on our pages. The Item List, the shop, the Fitting Room and Change Equipment use it.
+#include "dev_picture_limits.hpp"
 #include "dev_window_clan.hpp"
 
 #include <algorithm>
@@ -36,7 +37,7 @@ constexpr int words_y = 116;
 constexpr int height = 130;
 
 inline uint32_t pixel_at(Screen screen, int x, int y) {
-    return screen[y * 256 + x] & 0xffffffu;
+    return picture_limits::ds_pixel(screen, x, y);
 }
 
 struct JobPalette {
@@ -104,7 +105,7 @@ void copy_ink(Canvas& canvas, Screen screen, viewer_clan::Rect area, int left, i
             const int colour = colour_of(pixel_at(screen, area.x + x, area.y + y));
             const bool is_on_page = left + x < viewer_clan::width && top + y < viewer_clan::height;
             if (colour >= 0 && is_on_page) {
-                canvas[static_cast<size_t>((top + y) * viewer_clan::width + left + x)] = static_cast<uint32_t>(colour);
+                picture_limits::set_page_pixel(canvas, left + x, top + y, static_cast<uint32_t>(colour));
             }
         }
     }

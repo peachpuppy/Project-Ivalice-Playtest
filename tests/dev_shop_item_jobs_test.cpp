@@ -128,7 +128,7 @@ void test_the_panel_beside_the_jobs_changes_softly() {
 void test_the_strip_of_categories_stands_still_after_r() {
     const auto list_with_strip = [](int rows_above_its_place) {
         constexpr uint32_t strip_ground = 0x752c24;
-        constexpr uint32_t letter = 0xffffff;
+        constexpr uint32_t strip_letter = 0xffffff;
         Canvas screen = shop_list();
         const int top = shop::category_top - rows_above_its_place;
         const auto paint_row = [&](int y, int x, int columns, uint32_t colour) {
@@ -140,7 +140,7 @@ void test_the_strip_of_categories_stands_still_after_r() {
             paint_row(top + row, 0, 256, strip_ground);
         }
         for (int row = 4; row < 11; ++row) {
-            paint_row(top + row, 30, 60, letter);
+            paint_row(top + row, 30, 60, strip_letter);
         }
         paint_row(top - 1, 0, 256, 0);
         paint_row(top + shop::category_rows, 0, 256, 0);

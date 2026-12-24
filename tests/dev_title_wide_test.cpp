@@ -20,7 +20,26 @@ static Shown show(const List& out,unsigned n,const List& game,unsigned count){
     return s;
 }
 
+// A piece that crosses itself gains many corners at the edges of the picture: these ten become 27 on the way. The game's
+// own lights have four corners and do not do this.
+static void check_piece_that_crosses_itself() {
+    constexpr int places[10][2] = {{700, -200}, {-300, 400}, {400, -200}, {-50, 230}, {400, -40},
+                                   {-50, 400},  {700, -200}, {-300, 230}, {700, 150}, {-300, 230}};
+    std::array<Vertex, 10> vertices{};
+    Polygon piece;
+    piece.NumVertices = 10;
+    for (unsigned i = 0; i < 10; ++i) {
+        vertices[i].FinalPosition[0] = places[i][0];
+        vertices[i].FinalPosition[1] = places[i][1];
+        piece.Vertices[i] = &vertices[i];
+    }
+    const auto same = [](int value) { return static_cast<double>(value); };
+    Light<Polygon, Vertex> light;
+    CHECK(!light.place(piece, same, same, 342)); // more corners than a piece can have: it is left out
+}
+
 int main(){
+    check_piece_that_crosses_itself();
     Made crest(page_texture,43,0,299,192,0,0,4096,3072);
     Made logo(texture(6,5,3,0x42000),43,1,260,51,0,0,3488,800),a2(texture(1,4,3,0x40000),198,0,300,56,0,47,1609,960);
     Made ring(texture(6,4,4,0x47400),107,13,235,141,0,0,2048,2048),mote(texture(6,2,2,0x46000),50,150,60,160,0,0,512,512);

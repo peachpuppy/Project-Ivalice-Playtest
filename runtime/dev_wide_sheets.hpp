@@ -2,6 +2,7 @@
 #include "dev_message_windows.hpp"
 #include "dev_quick_save.hpp"
 #include "dev_auction_house.hpp"
+#include "dev_picture_limits.hpp"
 #include "dev_shop_cards.hpp"
 
 // The end-of-round ledger is a different page from Records inside the lobby.
@@ -13,7 +14,7 @@ using Canvas=std::vector<uint32_t>;
 using Screen=const uint32_t*;
 using viewer_auction_house::distance;
 using viewer_auction_house::fade;
-inline uint32_t at(Screen s,int x,int y){return s[y*256+x]&0xffffffu;}
+inline uint32_t at(Screen s,int x,int y){return picture_limits::ds_pixel(s,x,y);}
 
 inline void title(Canvas& c,const DrawData& d,const char* text){
     c.resize(width*height);
@@ -90,11 +91,11 @@ inline void records(Screen s,int light,const DrawData& d,Canvas& c,Layout& hits)
         // on its DS columns (dev_wide_clip.hpp).
         const int left=first>128?19:20;
         for(int dy=-7;dy<=7;dy++)for(int dx=first;dx<=150;dx++)
-            if(ink(dx,dy))c[(y+8+dy)*width+x+left+dx]=fade(0x6e291b,light);
+            if(ink(dx,dy))picture_limits::set_page_pixel(c,x+left+dx,y+8+dy,fade(0x6e291b,light));
         if(i>=5 && i<9){
             for(int dy=-7;dy<=7;++dy)for(int dx=coin.first;dx<=coin.last;++dx){
                 const auto p=at(s,dx,sy+dy);
-                if(p!=at(s,17,sy+dy))c[(y+8+dy)*width+x+dx+coin.to]=p;
+                if(p!=at(s,17,sy+dy))picture_limits::set_page_pixel(c,x+dx+coin.to,y+8+dy,p);
             }
         }
         for(int u=0;u<150;u++){
@@ -105,7 +106,7 @@ inline void records(Screen s,int light,const DrawData& d,Canvas& c,Layout& hits)
         for(int dy=-7;dy<=7;dy++)for(int dx=159;dx<246;dx++){
             const auto v=at(s,dx,sy+dy);
             if(((v>>8)&255)>unsigned(12*light) && (v>>16)>unsigned(13*light))
-                c[(y+19+dy)*width+x+11+(dx-167)*150/72]=v;
+                picture_limits::set_page_pixel(c,x+11+(dx-167)*150/72,y+19+dy,v);
         }
     }
     if(back){

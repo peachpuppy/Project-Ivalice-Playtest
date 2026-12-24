@@ -1062,15 +1062,15 @@ static void test_unit_menu_layers(){
         auto tab=bare;
         for(int x=160;x<256;++x){tab[177*256+x]=fr::c_tab_edge;tab[178*256+x]=fr::c_tab_light;tab[182*256+x]=fr::c_tab_body;
             tab[189*256+x]=fr::c_tab_shade;tab[190*256+x]=fr::c_tab_black;}
-        std::vector<uint32_t> roster;
-        CHECK(!su::draw_roster(roster,h,t,assets,icons,upper.data(),bare.data(),f.data(),frame_w,none,lang));
-        CHECK(su::draw_roster(roster,h,t,assets,icons,upper.data(),tab.data(),f.data(),frame_w,none,lang));
+        std::vector<uint32_t> roster_page;
+        CHECK(!su::draw_roster(roster_page,h,t,assets,icons,upper.data(),bare.data(),f.data(),frame_w,none,lang));
+        CHECK(su::draw_roster(roster_page,h,t,assets,icons,upper.data(),tab.data(),f.data(),frame_w,none,lang));
         int gone=0,panels=0;
         for(size_t i=0;i<hand.size();++i){
             const int x=static_cast<int>(i%384),y=static_cast<int>(i/384);
             const auto in=[&](viewer_clan::Rect r){return x>=r.x && x<r.x+r.w+2 && y>=r.y && y<r.y+r.h+2;};
             const bool button=in(su::roster_pills.select) || in(su::roster_pills.items);
-            if(button){CHECK(hand[i]==alone[i]);gone+=roster[i]!=alone[i];}else CHECK(hand[i]==roster[i]);
+            if(button){CHECK(hand[i]==alone[i]);gone+=roster_page[i]!=alone[i];}else CHECK(hand[i]==roster_page[i]);
             panels+=hand[i]!=alone[i];
         }
         CHECK(gone>1000 && panels>25000);
@@ -1092,32 +1092,44 @@ static void test_unit_menu_layers(){
      {
         namespace su=viewer_selected_unit;
         constexpr uint32_t bench_list=0x0203f200,unit=0x0203f300;
-        const auto at=[&](int bench,int slot){w8(unit+0x6e,static_cast<uint8_t>(slot));w8(unit+0x6f,static_cast<uint8_t>(2*bench+2));
+        const auto put_unit_at=[&](int bench,int slot){w8(unit+0x6e,static_cast<uint8_t>(slot));w8(unit+0x6f,static_cast<uint8_t>(2*bench+2));
             w16(unit+0x24,static_cast<uint16_t>(480-32*bench+16*slot));w16(unit+0x26,static_cast<uint16_t>(272+16*bench+8*slot));};
         w32(party+0x7c,bench_list);w32(unit,t.unit.record);
         for(uint32_t i:{1u,2u,3u})w32(bench_list+4*i,unit+0x100*(4-i)); // other units first, then the one in the hand
         w32(bench_list+16,unit);w32(bench_list+20,0);
         const viewer_shop::Ram r{ram.data()};
-        for(int b=0;b<4;++b)for(int s=0;s<6;++s){at(b,s);CHECK(su::hand_place(r,t.unit.record)==6*b+s && su::behind_stats(6*b+s)==(b==3 && s<2));}
+        for(int b=0;b<4;++b)for(int s=0;s<6;++s){put_unit_at(b,s);CHECK(su::hand_place(r,t.unit.record)==6*b+s && su::behind_stats(6*b+s)==(b==3 && s<2));}
         CHECK(su::hand_place(r,t.unit.record+4)==-1);                      // another unit's entry
         w16(unit+0x24,481);CHECK(su::hand_place(r,t.unit.record)==-1);     // not on a place
-        at(2,0);w8(unit+0x6f,7);CHECK(su::hand_place(r,t.unit.record)==-1);
+        put_unit_at(2,0);w8(unit+0x6f,7);CHECK(su::hand_place(r,t.unit.record)==-1);
         const int full=su::side_for(su::stats_panel({&assets}));
         CHECK(full==28 && su::hidden_left+full==su::roster_stats.x+su::roster_stats.w+2); // clear of the panel and its shadow
-        at(2,0);tick(low);CHECK(v.room()==scene_room::Room{});
-        at(3,0);int was=0,most=0;
+        put_unit_at(2,0);tick(low);CHECK(v.room()==scene_room::Room{});
+        put_unit_at(3,0);int was=0,most=0;
         for(int i=0;i<8;++i){tick(low);const int now=v.room().side;CHECK(now>=was && now-was<=6 && v.canvas==hand && v.why==16);was=now;most=std::max(most,now);}
         CHECK(was==full && !v.room().grown);
-        at(3,1);for(int i=0;i<3;++i){tick(low);CHECK(v.room().side==full && v.canvas==hand);}   // from one to the other: no step
+        put_unit_at(3,1);for(int i=0;i<3;++i){tick(low);CHECK(v.room().side==full && v.canvas==hand);}   // from one to the other: no step
         // Clicks reach the same point of every unit, where it stands now; the hidden places too.
         for(int b=0;b<4;++b)for(int s=0;s<6;++s){
             const int x=194+(b?1:0)-32*b+16*s+full,y=64+16*b+8*s;const auto hit=touch(x,y);
             if((x<292 || y>=110) && (x<268 || y<134))CHECK(hit.x==x-full-43 && hit.y==192+y-24);
         }
         // Back, and half way there again: from where it stands, never a jump.
-        at(2,1);for(int i=0;i<4;++i){tick(low);const int now=v.room().side;CHECK(now<=was && was-now<=6);was=now;}
+        put_unit_at(2,1);
+        for(int i=0;i<4;++i){
+            tick(low);
+            const int now=v.room().side;
+            CHECK(now<=was && was-now<=6);
+            was=now;
+        }
         CHECK(was>0 && was<full);
-        at(3,0);for(int i=0;i<4;++i){tick(low);const int now=v.room().side;CHECK(now>=was && now-was<=6);was=now;}
+        put_unit_at(3,0);
+        for(int i=0;i<4;++i){
+            tick(low);
+            const int now=v.room().side;
+            CHECK(now>=was && now-was<=6);
+            was=now;
+        }
         CHECK(was==full);
         // Put down there: SORT BY's own room takes over once it is as wide, and the units never go back in between.
         {auto down=v;
@@ -1126,7 +1138,13 @@ static void test_unit_menu_layers(){
          for(int i=0;i<16;++i){down.room_drawn=down.room();down.update(upper.data(),bare.data(),f.data(),frame_w,t,assets,icons,ram.data());
              const int now=scene_room::shift(down.room(),0).x;CHECK(down.why==15 && now>=x && now-x<=6);x=now;}
          CHECK(x==scene_room::right && down.room().side==0);w32(menu+4,0);w32(0x021299f0,0);w32(list+0x270,0x206);}
-        at(0,0);for(int i=0;i<10;++i){tick(low);const int now=v.room().side;CHECK(now<=was && was-now<=6);was=now;}
+        put_unit_at(0,0);
+        for(int i=0;i<10;++i){
+            tick(low);
+            const int now=v.room().side;
+            CHECK(now<=was && was-now<=6);
+            was=now;
+        }
         CHECK(was==0 && v.room()==scene_room::Room{} && touch(43+150,24+80).x==150);
         w32(party+0x7c,0);
      }
@@ -1231,17 +1249,17 @@ static void test_unit_menu_layers(){
         const auto go=[&](const std::vector<uint32_t>& low){flip.update(upper.data(),low.data(),f.data(),frame_w,t,assets,icons,ram.data());};
         w32(menu+0x68c,0x03030505);w32(menu+4,desc);w32(desc+0x270,0x1066);w32(desc+0x288,2);w32(menu+0x270,0x616);w16(menu+0x10,156);
         w32(0x021299f0,menu);go(lower);CHECK(flip.visible && flip.interactive);
-        const auto words=flip.canvas;
+        const auto with_words=flip.canvas;
         w32(0x021299f0,0);w32(menu+0x270,0x606);w32(desc+0x288,1);go(bare);
-        CHECK(flip.visible && !flip.interactive && flip.canvas!=words);
+        CHECK(flip.visible && !flip.interactive && flip.canvas!=with_words);
         const auto blank=flip.canvas;
         w32(desc+0x288,2);go(bare);CHECK(flip.visible && flip.canvas==blank);
-        go(lower);CHECK(flip.visible && !flip.interactive && flip.canvas==words);
-        w32(desc+0x270,0x1067);go(bare);CHECK(flip.why==10 && flip.canvas==words);   // A or B: that window closes
+        go(lower);CHECK(flip.visible && !flip.interactive && flip.canvas==with_words);
+        w32(desc+0x270,0x1067);go(bare);CHECK(flip.why==10 && flip.canvas==with_words);   // A or B: that window closes
         w32(desc+0x270,0x1066);
         // X for the Item List (2454-2459): the list leaves with the focus while the description closes. Our box closes with
         // it and stays away while the list waits outside, instead of standing there empty until the Item List comes.
-        w32(menu+0x270,0x616);w32(0x021299f0,menu);go(lower);CHECK(flip.interactive && flip.canvas==words);
+        w32(menu+0x270,0x616);w32(0x021299f0,menu);go(lower);CHECK(flip.interactive && flip.canvas==with_words);
         const auto wide_box=[&]{
             const Rect b=viewer_selected_unit::words_box;const int row=b.y+b.h/2;int n=0;
             for(int x=b.x;x<b.x+b.w;++x)n+=flip.canvas[static_cast<size_t>(row*384+x)]==0x124d61u;
@@ -1259,7 +1277,7 @@ static void test_unit_menu_layers(){
         w16(menu+0x10,256);w32(menu+0x270,0x610);go(bare);CHECK(flip.why==14 && flip.holding_parent && wide_box()==0);
         // In French the list is narrower and out while the description is still at 256 (2454-2458): it closes all the same.
         w32(menu+4,desc);w32(desc+0x270,0x1066);w16(desc+0x1a8,4096);w32(menu+0x270,0x616);w16(menu+0x10,156);go(lower);
-        CHECK(flip.interactive && flip.canvas==words);
+        CHECK(flip.interactive && flip.canvas==with_words);
         w32(desc+0x270,0x1067);size=wide_box();
         for(const auto& m:{std::array<int,2>{2560,211},{1792,227},{1024,243},{256,256}}){
             w16(desc+0x1a8,static_cast<uint16_t>(m[0]));w16(menu+0x10,static_cast<uint16_t>(m[1]));
@@ -1274,7 +1292,7 @@ static void test_unit_menu_layers(){
         go(bare);CHECK(!flip.visible && flip.why==14 && flip.holding_parent && flip.canvas==at_end);
         // Back on the page the words are there again, in their whole box.
         w32(menu+4,desc);w32(desc+0x270,0x1066);w16(desc+0x1a8,4096);w32(menu+0x270,0x616);w16(menu+0x10,156);go(lower);
-        CHECK(flip.interactive && flip.canvas==words);
+        CHECK(flip.interactive && flip.canvas==with_words);
         w16(desc+0x1a8,0);
     }
     // Nor does the page stay for ever when nothing comes: Manual Sort's then.

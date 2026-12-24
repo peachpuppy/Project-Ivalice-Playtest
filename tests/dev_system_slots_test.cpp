@@ -211,6 +211,17 @@ void test_message_of_three_lines() {
     CHECK(viewer.hits.pieces.empty());
 }
 
+// No message of the game has more than four lines. For a taller one our page has no room, and the game's own picture shows.
+void test_message_that_is_too_tall() {
+    for (const auto& [rows, has_room] : {std::pair{72, true}, {81, true}, {82, false}, {150, false}}) {
+        Viewer viewer;
+        viewer.read();
+        viewer.memory.open({{{saving_message.x, 20, saving_message.w, rows}, whole, false, standing}});
+        viewer.read();
+        CHECK(viewer.state.visible == has_room);
+    }
+}
+
 // While a box moves, the page stays and its bar has no words. No picture shows the game's own page.
 void test_no_picture_without_our_page() {
     for (const bool has_answers : {false, true}) {
@@ -363,6 +374,7 @@ int main() {
     test_answers_of_a_question();
     test_question_of_two_lines();
     test_message_of_three_lines();
+    test_message_that_is_too_tall();
     test_no_picture_without_our_page();
     test_question_keeps_its_pointer_until_it_goes();
     test_fading_page();

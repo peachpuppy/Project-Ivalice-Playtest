@@ -292,8 +292,14 @@ static void test_equipment_question(){
     for(int size:{768,1536,2304,3072,3840,4096}){
         std::fill(c.begin(),c.end(),0x808080);gear::dim(c,size);gear::moving_box(c,outline,size);
         CHECK(std::abs(int(c[0]&255)-(128-64*size/4096))<=1);
-        int l=-1,r=-1;for(int x=0;x<256;++x)if(c[51*viewer_clan::width+x]==0x123449){if(l<0)l=x;r=x;}
-        CHECK(r-l+1>seen_w && std::abs(r-l+1-224*size/4096)<=1);seen_w=r-l+1;
+        int left_rim=-1,right_rim=-1;
+        for(int x=0;x<256;++x)if(c[51*viewer_clan::width+x]==0x123449){
+            if(left_rim<0)left_rim=x;
+            right_rim=x;
+        }
+        const int box_width=right_rim-left_rim+1;
+        CHECK(box_width>seen_w && std::abs(box_width-224*size/4096)<=1);
+        seen_w=box_width;
     }
     CHECK(seen_w==224);
     // One layout for the presenter: no eight-picture dissolve beside the game's own six.
@@ -509,17 +515,24 @@ static void test_covered_part_is_drawn_again_after_a_change() {
     CHECK(is_seen(texels[0x800]) && is_seen(texels[0x800 + 127]) && is_seen(palettes[32]) && is_seen(palettes[63]));
     CHECK(!is_seen(texels[0x800 + 128]) && !is_seen(palettes[64])); // another piece's
 
+    // 1024x1024 with 16 bits is four times the memory there is. It is read once, from its address round to the same place.
+    piece.TexParam = 7u << 26 | 7u << 20 | 7u << 23 | 0x100;
+    const uint64_t before_large = print();
+    ++texels.back();
+    CHECK(print() != before_large);
+    --texels.back();
+
     under::Fingerprint fingerprint;
     piece.TexParam = under::block_format << 26;
     CHECK(!under::add_piece(fingerprint, piece, texels.data(), palettes.data())); // unknown texture: always drawn again
 }
 
 static std::vector<uint32_t> page_without_help_box;
-static int copy_page_without_help_box(uint32_t* pixels) {
+static int copy_page_without_help_box(uint32_t* page) {
     if (page_without_help_box.empty()) {
         return 0;
     }
-    std::copy(page_without_help_box.begin(), page_without_help_box.end(), pixels);
+    std::copy(page_without_help_box.begin(), page_without_help_box.end(), page);
     return 1;
 }
 
@@ -1075,7 +1088,7 @@ static void test_item_page(){
         {   // The heading of the abilities is ten rows high, with its shadow: all of them stay under Help (Dec 22, 4073).
             const auto heading=[&]{panel(3,1);fill(lower,{120,53,40,10},0x004575);};
             heading();go();const auto whole=view.canvas;
-            const auto rows=[&](const std::vector<uint32_t>& c){int n=0;for(int y=0;y<216;++y){bool any=false;for(int x=130;x<240;++x)any|=c[size_t(y*384+x)]==0x004575;n+=any;}return n;};
+            const auto rows=[&](const std::vector<uint32_t>& c){int rows_found=0;for(int y=0;y<216;++y){bool any=false;for(int x=130;x<240;++x)any|=c[size_t(y*384+x)]==0x004575;rows_found+=any;}return rows_found;};
             CHECK(rows(whole)==10);
             heading();fill(lower,{2,4,252,52},0x207a80);go();CHECK(view.canvas==whole);
             panel(3,1);go();
@@ -1524,8 +1537,8 @@ static void test_item_dialogs(const Canvas& background){
             for(int y=0;y<216;++y){int n=0;for(int x=42;x<342;++x)n+=s.canvas[static_cast<size_t>(y*width+x)]==0x563323 || s.canvas[static_cast<size_t>(y*width+x)]==0xffcf6d;
                 if(n>=90){++question;last=y;}else if(n>=30)answer=y;}
             CHECK(question==lines && answer>last+16);
-            const auto yes=viewer_clan::touch(s.hits,width,viewer_clan::height,100,answer),no=viewer_clan::touch(s.hits,width,viewer_clan::height,240,answer);
-            CHECK(yes.y>=192+18+16*lines && yes.y<192+18+16*lines+16 && no.y>=yes.y+16-2);
+            const auto yes_answer=viewer_clan::touch(s.hits,width,viewer_clan::height,100,answer),no_answer=viewer_clan::touch(s.hits,width,viewer_clan::height,240,answer);
+            CHECK(yes_answer.y>=192+18+16*lines && yes_answer.y<192+18+16*lines+16 && no_answer.y>=yes_answer.y+16-2);
         }
         word(node+0x318,0);word(node+0x320,0xffffffff);word(node+0x350,1);word(node+0x354,0xffff0009);word(node+0x270,0x106);word(node+0x288,2);
         word(0x021299f0,0);word(node+0x10,0x00100020);word(node+0x14,0x002800c0);

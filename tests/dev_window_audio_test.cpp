@@ -245,6 +245,30 @@ static void check_endpoint_recovery(){
     player.close();player.close();CHECK(device.closes==3);
 }
 
+// Any error of an output that has played: silence for a second, then sound again, never silence for good.
+static void check_recovery_after_playing(Failure failure){
+    pending=0;
+    FakeOutput device;
+    Player player(device);
+    player.enable(read_pcm);player.present(true);
+    pending=4096;player.present(true);CHECK(device.running);
+
+    device.failure=failure;
+    device.queued=0; // all played: the next call has to write
+    pending=4096;player.present(true);player.suspend();
+    CHECK(player.enabled() && device.closes==1 && !device.running);
+    device.failure=Failure::open; // the new output is not ready yet
+    TestClock::current+=std::chrono::seconds(1);
+    player.present(true);
+    CHECK(player.enabled() && device.opens==2 && device.closes==2);
+
+    device.failure=Failure::none;
+    TestClock::current+=std::chrono::seconds(1);
+    player.present(true); // what was mixed meanwhile is dropped
+    pending=4096;player.present(true);
+    CHECK(device.opens==3 && device.running && device.queued);
+}
+
 static void check_lifecycle(){
     pending=0;
     FakeOutput device;
@@ -275,7 +299,7 @@ static void check_lifecycle(){
     pending=4096;low_capacity.present(true);CHECK(small_device.queued==128 && small_device.running);
     low_capacity.close();low_capacity.close();CHECK(small_device.closes==1);
 
-    for(Failure failure:{Failure::open,Failure::padding,Failure::write,Failure::start,Failure::clear}){
+    for(Failure failure:{Failure::open,Failure::padding,Failure::write,Failure::start}){
         FakeOutput bad;bad.failure=failure;
         Player player(bad);
         player.enable(read_pcm);player.present(true);pending=4096;player.present(true);player.suspend();
@@ -410,6 +434,7 @@ int main(){
     check_tuning();
     check_lifecycle();
     check_endpoint_recovery();
+    for(const Failure failure:{Failure::padding,Failure::write,Failure::clear})check_recovery_after_playing(failure);
     for(double speed:{1.0,0.94,0.57,0.35})check_speed(speed,0);
     check_speed(0.57,547);  // whole guest frames at a time
     check_speed(1.0,547);

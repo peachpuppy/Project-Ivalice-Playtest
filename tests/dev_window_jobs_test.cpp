@@ -1389,16 +1389,16 @@ int main(){
                 w32(viewer_fitting_room::fitting_room_step_addr,viewer_jobs::change_jobs_step);step(first,2);
                 CHECK(f.active && f.step==viewer_fitting_room::Step::change_job && f.unit.record==rec);
             }
-            const auto& before=to_second?first:second;const auto& after=to_second?second:first;
+            const auto& old_page=to_second?first:second;const auto& new_page=to_second?second:first;
             const auto& old=to_second?first_sheet:second_sheet;const auto& now=to_second?second_sheet:first_sheet;
             w32(viewer_fitting_room::unit_ptr_addr,to_second?other:rec);
             for(int i=0;i<(jobs?4:1);++i){                                 // the pointer alone: still the old unit, whole
-                step(before);const auto still=accept::from_tracker(f,before.data());
+                step(old_page);const auto still=accept::from_tracker(f,old_page.data());
                 CHECK(f.active && still.stat==old.stat && still.item==old.item && still.job==old.job);
             }
             auto s=old;
             for(int i=0;i<7;++i){
-                step(after);s=accept::from_tracker(f,after.data());
+                step(new_page);s=accept::from_tracker(f,new_page.data());
                 CHECK(f.active && s.stat==now.stat && s.item==now.item && s.job==now.job);
             }
         }

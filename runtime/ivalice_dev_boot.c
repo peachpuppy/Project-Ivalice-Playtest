@@ -2493,6 +2493,7 @@ void dev_boot_run(const DevBootProfile* p,DevBootReport* report){
                  dev_geometry_set_page_under_help(help[0],help[1],help[2],help[3]);}
                 dev_geometry_set_scene_view(dev_window_shows_scenes(host_window));
                 presented_frame=frame;
+                tell_of_unwritten_save();
                 /* Player save state (F5/F8, dev_snapshot.inc): at the first turn boundary after a
                  * frame completes, like the developer snapshots. A load shows its frame next. */
                 if(state_request){player_state(state_request);if(state_request==2)presented_frame=~(uint64_t)0;state_request=0;saved_cpu=NO_SAVED_CPU;}

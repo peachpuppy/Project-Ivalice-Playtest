@@ -13,6 +13,7 @@
  * [u16 name length][name][u64 size][bytes] in walk order, then a u64 FNV-1a of
  * everything before it. The same image is the player's F5/F8 save state (end). */
 #include "dev_snapshot.h"
+#include "dev_replace_file.h"
 #include "dev_save.h"
 #if defined(_MSC_VER)
 #pragma warning(push)
@@ -220,9 +221,11 @@ static int snapshot_write(const DevSnapFile* f,const char* path,int replace){
     if(snprintf(temporary,sizeof(temporary),"%s.partial",path)>=(int)sizeof(temporary))return 0;
     FILE* file=fopen(temporary,"wb");if(!file)return 0;
     const int ok=fwrite(f->data,1,f->size,file)==f->size && !fflush(file);fclose(file);
-    if(ok && replace)remove(path);
-    if(!ok || rename(temporary,path)){remove(temporary);return 0;}
-    return 1;
+    if (ok && (replace ? dev_replace_file(temporary, path) : rename(temporary, path) == 0)) {
+        return 1;
+    }
+    remove(temporary);
+    return 0;
 }
 static void snapshot_take(void){
     const uint64_t frame=dev_video_frames();
@@ -328,6 +331,16 @@ static int player_state_path(char* path,size_t capacity){
     n=snprintf(folder+n,sizeof(folder)-(size_t)n,"%cstates",sep);if(n<=0)return 0;
     snap_mkdir(folder);
     n=snprintf(path,capacity,"%s%cstate-1.ivsnap",folder,sep);return n>0 && (size_t)n<capacity;
+}
+/* Once per picture. The game believes that it has saved, so the player must hear that the disk refused it. */
+static void tell_of_unwritten_save(void) {
+    if (!dev_save_owns(profile->card_backup)) {
+        return;
+    }
+    if (dev_save_take_failure((DevSave*)profile->card_backup.context)) {
+        fputs("DEV_SAVE_NOT_WRITTEN\n", stderr);
+        dev_window_notice(host_window, "Your save could not be written to the disk. Check the drive, then save again.");
+    }
 }
 /* Called between two turns with a viewer request (1 save, 2 load). Never stops the game. */
 static void player_state(unsigned request){

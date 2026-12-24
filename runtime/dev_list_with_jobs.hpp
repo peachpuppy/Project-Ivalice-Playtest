@@ -6,6 +6,7 @@
 // all the time. Called by the Shop (Buy and Sell, dev_shop_list_page.hpp), by the Item List (dev_item_cards.hpp) and by
 // the Fitting Room (dev_fitting_cards.hpp); each of them says how its rows are drawn.
 #include "dev_jobs_table.hpp"
+#include "dev_picture_limits.hpp"
 #include "dev_scroll_bar.hpp"
 #include "dev_window_clan.hpp"
 #include "dev_window_shop.hpp"
@@ -177,7 +178,7 @@ constexpr int description_x = 130;
 template <class IsLetter>
 int columns_of_kind(Screen screen, Rect line, IsLetter is_letter) {
     constexpr int word_space = 3;
-    constexpr int room = kind_end_x - kind_x;
+    constexpr int kind_columns = kind_end_x - kind_x;
     const auto has_letter = [&](int column) {
         for (int row = 0; row < line.h; ++row) {
             if (is_letter(viewer_shop::px(screen, line.x + column, line.y + row))) {
@@ -192,12 +193,12 @@ int columns_of_kind(Screen screen, Rect line, IsLetter is_letter) {
         if (!has_letter(column)) {
             continue;
         }
-        if (column - end_of_last_word >= word_space && end_of_last_word <= room) {
+        if (column - end_of_last_word >= word_space && end_of_last_word <= kind_columns) {
             columns_that_fit = end_of_last_word;
         }
         end_of_last_word = column + 1;
     }
-    const bool is_one_line = end_of_last_word <= room || columns_that_fit == 0;
+    const bool is_one_line = end_of_last_word <= kind_columns || columns_that_fit == 0;
     return is_one_line ? line.w : columns_that_fit;
 }
 
@@ -285,7 +286,7 @@ void draw_moved_down(Canvas& canvas, viewer_clan::Layout& hits, int rows, Draw d
         for (int x = 0; x < viewer_clan::width; ++x) {
             const size_t place = static_cast<size_t>(y * viewer_clan::width + x);
             if (drawn[place] != before[place]) {
-                canvas[static_cast<size_t>(to_y * viewer_clan::width + x)] = drawn[place];
+                picture_limits::set_page_pixel(canvas, x, to_y, drawn[place]);
             }
         }
     }
@@ -319,13 +320,14 @@ inline void draw_table(Canvas& canvas, Screen upper, const Motion& motion) {
 template <class Source>
 class ListPanel {
 public:
-    ListPanel(Canvas& page, viewer_clan::Layout& touch_areas, const Source& rows, const Motion& card_motion)
-        : canvas(page), hits(touch_areas), source(rows), motion(card_motion), now(between(rows.places, card_motion)) {}
+    ListPanel(Canvas& target, viewer_clan::Layout& touch_areas, const Source& rows, const Motion& card_motion)
+        : canvas(target), hits(touch_areas), source(rows), motion(card_motion),
+          now(between(rows.places, card_motion)) {}
 
     void draw() {
-        const Rect& panel = now.panel;
-        viewer_clan::card(canvas, panel.x, panel.y, panel.w, panel.h);
-        viewer_clan::rounded(canvas, panel.x + 2, panel.y + 2, panel.w - 4, panel.h - 4, 4, source.colours.panel);
+        const Rect& place = now.panel;
+        viewer_clan::card(canvas, place.x, place.y, place.w, place.h);
+        viewer_clan::rounded(canvas, place.x + 2, place.y + 2, place.w - 4, place.h - 4, 4, source.colours.panel);
         draw_headings();
         draw_rows();
         draw_scroll_bar();
@@ -346,10 +348,10 @@ private:
     // Without the table fewer rows may fit. The others come out from under the panel's edges as the card grows.
     void draw_rows() {
         const Canvas empty = canvas;
-        const int first_row = motion.early(source.first_row, source.open_first_row) * now.row_step;
+        const int scrolled_height = motion.early(source.first_row, source.open_first_row) * now.row_step;
         for (int row = 0; row < most_ds_rows; ++row) {
             if (source.has_row(row)) {
-                draw_row(row, now.row_y + row * now.row_step - first_row);
+                draw_row(row, now.row_y + row * now.row_step - scrolled_height);
             }
         }
         const int rows_begin_y = std::max(now.row_y - now.mark_above, now.heading_band.y + now.heading_band.h);
@@ -379,8 +381,8 @@ private:
     // A row is higher here than on the DS screen: the rows it has more belong to it too.
     void map_row(Rect ds_row, int y) {
         for (int done = 0; done < now.mark_height; done += ds_row.h) {
-            const int height = std::min(ds_row.h, now.mark_height - done);
-            hits.map({ds_row.x, ds_row.y, now.mark_width, height}, now.mark_x, y + done);
+            const int mapped_height = std::min(ds_row.h, now.mark_height - done);
+            hits.map({ds_row.x, ds_row.y, now.mark_width, mapped_height}, now.mark_x, y + done);
         }
     }
 
@@ -407,7 +409,7 @@ private:
             for (int column = first_column; column < first_column + arrow_width; ++column) {
                 if (ds_pixel(column, ds_row) == viewer_scroll_bar::arrow_colour) {
                     const int x = middle_x - arrow_columns / 2 + column;
-                    canvas[static_cast<size_t>(y * viewer_clan::width + x)] = viewer_scroll_bar::arrow_colour;
+                    picture_limits::set_page_pixel(canvas, x, y, viewer_scroll_bar::arrow_colour);
                 }
             }
             if (pixel == source.colours.scroll_thumb) {

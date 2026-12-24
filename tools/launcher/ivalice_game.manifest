@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- The game's own Windows manifest. It says one thing: names of files are UTF-8. Without it the C runtime reads them in
+     the letters of the PC's language, and a folder like C:\Users\Łukasz cannot be opened: no save, no Quick Save.
+     Windows 10 version 1903 or newer knows this setting; older ones ignore it. -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="ProjectIvalice.Game" version="0.4.8.0" processorArchitecture="amd64"/>
+  <description>Project Ivalice game</description>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+</assembly>

@@ -323,10 +323,10 @@ int main(){
     {   // The same way back with a strip that stands on its places every other frame, as the game's does: every unit
         // passes in the queue, nobody is left out.
         Game g;Scene p;p.many=14;g.show(p,3);
-        p.place=11;p.l=true;g.show(p,60);CHECK(g.names->small.count(7)==0);
+        p.place=11;p.l=true;g.show(p,60);CHECK(g.names->figures.count(7)==0);
         p.tab=false;p.ring_scale=8;
         for(int at=10;at>=2;--at){p.place=at;p.shift=-25;g.show(p);p.shift=0;g.show(p);}
-        for(int at=2;at<=14;++at)CHECK(g.names->small.count(at)==1);
+        for(int at=2;at<=14;++at)CHECK(g.names->figures.count(at)==1);
         p.place=1;p.l=false;p.tab=true;p.ring_scale=16;g.show(p,60);
         CHECK(g.holds(0,1) && g.holds(1,2) && g.holds(3,4) && g.hud->queue.shift==0 && g.hud->queue.browse<0);
     }

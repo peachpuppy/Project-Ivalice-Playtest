@@ -11,6 +11,7 @@
 #include "dev_text_baseline.hpp"
 #include "dev_shop_cards.hpp"
 #include "dev_message_layer.hpp"
+#include "dev_picture_limits.hpp"
 #include "dev_prompt_motion.hpp"
 #include "dev_unit_pages.hpp"
 
@@ -115,7 +116,7 @@ inline ItemDialog item_dialog(const uint8_t* ram){
     }
     found.inspected=true;return found;
 }
-inline uint32_t at(Screen s,int x,int y){return s[y*256+x]&0xffffffu;}
+inline uint32_t at(Screen s,int x,int y){return picture_limits::ds_pixel(s,x,y);}
 inline bool glyph(uint32_t p){return p==0x1c243c || p==0xcfe7df;}
 // The name of an item that is being moved: A picks it up, Up and Down carry it along, A puts it down. Its icon and
 // numbers keep their colours.
@@ -281,7 +282,7 @@ struct Painter {
     template<class F>void mask(Screen s,Rect r,int dx,int dy,F color){
         for(int j=0;j<r.h;++j)for(int i=0;i<r.w;++i){
             const int ink=color(at(s,r.x+i,r.y+j));
-            if(ink>=0)c[(dy+j)*width+dx+i]=static_cast<uint32_t>(ink);
+            if(ink>=0)picture_limits::set_page_pixel(c,dx+i,dy+j,static_cast<uint32_t>(ink));
         }
     }
     void letters(Screen s,Rect r,int x,int y,bool light){
@@ -340,7 +341,8 @@ struct Painter {
         for (int place = 0; place < columns * rows; ++place) {
             const int column = place % columns, row = place / columns;
             if (!is_ground[place]) {
-                c[(to_y - 1 + row) * width + to_x + column] = at(lower_screen, source_x + column, source_y + row);
+                picture_limits::set_page_pixel(c, to_x + column, to_y - 1 + row,
+                                               at(lower_screen, source_x + column, source_y + row));
             }
         }
     }
@@ -369,7 +371,7 @@ struct Painter {
         for (int y = 0; y <= viewer_kind_bar::lower_rim_row; ++y) {
             for (int x = first_x; x < end_x; ++x) {
                 if (kinds.is_part(x, y)) {
-                    c[static_cast<size_t>((card_top + y) * width + x + shift)] = at(screen, x, y);
+                    picture_limits::set_page_pixel(c, x + shift, card_top + y, at(screen, x, y));
                 }
             }
         }
@@ -419,7 +421,7 @@ struct Painter {
             const uint32_t p=at(s,sx+i,sy+j);
             const bool button=help?sx+i<=178:sx+i<=32;
             if(glyph(p) || (button && (p==0 || p==0xffffef || p==0xaeae96 || p==0x6d6d5d)))
-                c[(185+j)*width+x+(w-sw)/2+i]=p;
+                picture_limits::set_page_pixel(c,x+(w-sw)/2+i,185+j,p);
         }
         map({sx,178,sw,12},x,184,w,15);
     }

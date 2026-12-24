@@ -43,7 +43,7 @@ struct Frames {
     // backing. The viewer keeps a copy of each presented picture only while a requested frame is at
     // most `ahead` frames away, so normal play never reads pixels back.
     std::vector<uint32_t> kept;int kept_w=0,kept_h=0;
-    bool near(uint64_t frame,uint64_t ahead=120)const{
+    bool is_due_within(uint64_t frame,uint64_t ahead=120)const{
         for(const uint64_t p:pending)if(p>=frame && p-frame<=ahead)return true;
         return false;
     }

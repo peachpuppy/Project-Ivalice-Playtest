@@ -24,6 +24,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from python_command import python_command  # noqa: E402
+
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_PLAN = REPO / 'release' / 'build-plan-966.json'
 BELOW_NORMAL = 0x00004000 if os.name == 'nt' else 0
@@ -37,7 +40,8 @@ ENV = dict(os.environ)
 
 
 def run(argv, cwd=None):
-    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, creationflags=BELOW_NORMAL, env=ENV)
+    return subprocess.run(argv, cwd=cwd, capture_output=True, encoding='utf-8', errors='replace',
+                          creationflags=BELOW_NORMAL, env=ENV)
 
 
 def dependencies(text):
@@ -133,7 +137,7 @@ def main(argv=None):
     started = time.time()
     say('staging renderer and sound sources')
     for step in plan['stage']:
-        cmd = [sys.executable, '-B', fill('{repo}/' + step[0])] + [fill(x) for x in step[1:]]
+        cmd = python_command(fill('{repo}/' + step[0]), *[fill(x) for x in step[1:]])
         r = run(cmd)
         if r.returncode:
             raise SystemExit('staging failed: %s\n%s%s' % (step[0], r.stdout[-2000:], r.stderr[-2000:]))
@@ -196,7 +200,8 @@ def main(argv=None):
                 raise SystemExit('archive failed: %s\n%s%s' % (out.name, r.stdout, r.stderr))
     say('linking')
     rsp = build / 'link.rsp'
-    rsp.write_text('\n'.join('"%s"' % fill(x) if ' ' in fill(x) else fill(x) for x in plan['link']['rsp']) + '\n')
+    rsp.write_text('\n'.join('"%s"' % fill(x) if ' ' in fill(x) else fill(x) for x in plan['link']['rsp']) + '\n',
+                   encoding='utf-8')  # the linker reads it so in every folder
     link = [fill(x) for x in plan['link']['argv']]
     # Windows: give the program an icon and version details (Properties > Details) and leave
     # out the link timestamp. Blank, never-seen programs are more often flagged by mistake by
@@ -204,7 +209,7 @@ def main(argv=None):
     rc = Path(fill('{repo}/tools/launcher/ivalice_launcher.rc'))
     if os.name == 'nt' and rc.is_file():
         if not (rc.parent / 'ivalice.ico').is_file():  # drawn here; no image file is kept in the repo
-            run([sys.executable, '-B', str(rc.parent / 'make_icon.py')])
+            run(python_command(rc.parent / 'make_icon.py'))
         res = build / 'ivalice_game.res'
         r = run([fill('{toolchain}/bin/windres.exe'), '-DIVALICE_GAME', str(rc), '-O', 'coff', '-o', str(res)],
                 cwd=str(rc.parent))

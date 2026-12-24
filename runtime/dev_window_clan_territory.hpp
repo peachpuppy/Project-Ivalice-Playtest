@@ -93,7 +93,7 @@ inline void draw_territory(const uint32_t*,const uint32_t* lower,std::vector<uin
     for(int row=0;row<panel_h;++row){
         const int sy=row<border_rows?map_src.y+map_src.h-1-row:row-border_rows;
         const int inset=rounded_inset(row,panel_h,3);
-        for(int i=inset;i<map_src.w-inset;++i)canvas[(map_y+row)*width+map_x+i]=source(map_src.x+i,sy);
+        for(int i=inset;i<map_src.w-inset;++i)paint(canvas,map_x+i,map_y+row,source(map_src.x+i,sy));
     }
     hits.map(map_src,map_x,map_y+border_rows);
     // The CHAMP column.
@@ -128,7 +128,7 @@ inline void draw_territory(const uint32_t*,const uint32_t* lower,std::vector<uin
             }
             for(int y=0;y<name_src.h;++y)for(int x=left;x<stop;++x){
                 const uint32_t p=lower[(name_src.y+y)*256+name_src.x+x]&0xffffffu;
-                if(ledger_type_ink(p))canvas[(top+y)*width+column_x+x-left]=p==0xdfd7cf?0x315a50:0xf0dca4;
+                if(ledger_type_ink(p))paint(canvas,column_x+x-left,top+y,p==0xdfd7cf?0x315a50:0xf0dca4);
             }
             left=stop;top+=15;
         }

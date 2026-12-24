@@ -6,6 +6,7 @@
 // further left. So nothing on this page has a fixed place; everything is counted from the list's window.
 // Read by viewer_clan_transition::State, drawn by draw_ledger() (dev_window_clan_ledger.hpp).
 #include "dev_part_window.hpp"
+#include "dev_picture_limits.hpp"
 
 namespace viewer_law_list {
 using Ram = viewer_parts::Ram;
@@ -38,13 +39,23 @@ struct LawList {
     bool has_bar() const { return entries > rows_in_view; }
 };
 
+// A window that lies on the DS screen and has room for the mark, some letters of a name and the bar. The page is drawn
+// from this place, so a number that is still being written must not count as a list.
+inline bool is_possible_list(const Rect& box) {
+    constexpr int least_columns = 64;
+    constexpr int least_rows = 16; // one entry
+    const bool starts_on_screen = box.x >= 0 && box.y >= 0;
+    const bool ends_on_screen = box.x + box.w <= picture_limits::ds_width && box.y + box.h <= picture_limits::ds_height;
+    return starts_on_screen && ends_on_screen && box.w >= least_columns && box.h >= least_rows;
+}
+
 inline LawList read(const Ram& ram) {
     const viewer_parts::Part page = viewer_parts::find(ram, page_part_kind);
     if (!page.up || !ram.ok(page.object, entry_count + 1) || ram.u32(page.object + page_step) != page_stands) return {};
 
     const viewer_parts::PartWindow list = viewer_parts::window_of(ram, viewer_parts::find(ram, list_part_kind).object);
     const int entries = static_cast<int>(ram.u16(page.object + entry_count - 1) >> 8);
-    if (!list.exists || entries < 1 || entries > most_entries) return {};
+    if (!list.exists || !is_possible_list(list.place) || entries < 1 || entries > most_entries) return {};
     return {true, entries, list.place};
 }
 

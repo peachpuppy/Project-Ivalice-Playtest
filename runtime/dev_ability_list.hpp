@@ -109,7 +109,7 @@ inline const uint32_t* compose(const uint32_t* screen,std::vector<uint32_t>& out
         const auto& e=entries[i];
         for(int dy=0;dy<line;++dy){
             auto* dst=out.data()+(top+i*step+dy)*pitch;
-            const auto copy=[&](Run r,int x){copy_row(r.x,r.y+dy,r.w,dst+x);};
+            const auto copy=[&](Run run,int x){copy_row(run.x,run.y+dy,run.w,dst+x);};
             copy(e.name,18);copy(e.progress,250-e.progress.w);
         }
         copy_accents(e.name.x,e.name.y,e.name.w,out.data()+(top+i*step-1)*pitch+18);

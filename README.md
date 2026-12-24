@@ -9,12 +9,16 @@ code. I direct the work and playtest builds.
 **Standard** keeps the two original screens side by side. I recommend it for a full playthrough.
 **Widescreen** combines battles, towns and menus into one 16:9 view. It's still experimental.
 
+**New in v0.4.8** (December 24, 2026) — Repairs. In Widescreen, v0.4.7 could close by itself in a battle.
+Setup and the game now work in folders with letters such as é or Ł. A save that the disk refuses no longer
+closes the game, and sound comes back after an error of the sound device. Your saves are kept.
+
 **New in v0.4.7** — Widescreen now covers the title screen, credits, summons,
 Shop, Fitting Room, Dispatch, Auction House, Bazaar and quest pages, with far fewer flashes of the
 old menus. A second open copy of the game can no longer overwrite newer
 progress.
 
-[v0.4.7 release notes](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.7) | [Previous release](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.6)
+[v0.4.8 release notes](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.8) | [v0.4.7, the large Widescreen update](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.7)
 
 ## Download and play (Windows 10/11, 64-bit)
 
@@ -22,7 +26,7 @@ progress.
 > **Updating?** Save in the game, close it and extract the new ZIP into a fresh folder.
 > Keep the old installation until you've checked your save. F5 quick states don't carry
 > over between versions. Open only one copy of the game at a time, even across versions
-> or layouts. v0.4.7 keeps the first save and puts a later one in a
+> or layouts. v0.4.7 and later keep the first save and put a later one in a
 > `review` folder, but older versions can still overwrite newer progress.
 
 
@@ -85,7 +89,7 @@ Project Ivalice is a static recompilation of *Final Fantasy Tactics A2: Grimoire
 compiled into a native x86-64 program. There is no emulator CPU in the play loop. DS hardware
 (2D/3D graphics, sound, timers and cartridge) is modelled by a runtime.
 
-For v0.4.7, 119 automatic tests passed on Windows and 290 on native Linux. We also replayed
+For v0.4.8, 123 C++ test programs and 34 Python test files passed on Windows, and all 294 tests on native Linux. We also replayed
 recorded play on the finished build: towns, menus, battles, saving and loading again. These checks cover specific
 sequences. They can't establish how every menu looks or how the game feels to play.
 Widescreen draws extra terrain, so recorded inputs can play out differently from Standard.
@@ -97,7 +101,7 @@ Widescreen draws extra terrain, so recorded inputs can play out differently from
 
 | | |
 |---|---|
-| Story | An earlier developer run went from New Game through the credits and reloaded a Game Complete save after restarting. Some battles used test assists. A full unassisted run on v0.4.7 is unverified. |
+| Story | An earlier developer run went from New Game through the credits and reloaded a Game Complete save after restarting. Some battles used test assists. A full unassisted run on v0.4.8 is unverified. |
 | Windows x86-64 | The downloadable playtest targets Windows 10 and 11. |
 | Linux / SteamOS | The source passes its automatic tests on native Linux. The ZIP and Setup are Windows-only. Handheld controls, touch and audio still need testing on this version. |
 | Widescreen 16:9 | Opt-in, work in progress: one screen with redrawn layouts for battles, towns, shops and most menus. Some screens still rough. |

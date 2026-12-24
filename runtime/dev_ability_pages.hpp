@@ -35,10 +35,10 @@ inline Places places(const DrawData& d,const viewer_jobs_cards::StatWords& words
     p.stats=up::stats_box(d,words,left,stats_y);
     p.keep=keep;p.stats.w+=keep;
     const int more=p.stats.w-up::stats_w,gear_x=std::max(119,left+p.stats.w+2);
-    const int skills_x=keep?std::max(gear_x+gear_least+1,pages::skills_x):pages::skills_x;
+    const int skills_left=keep?std::max(gear_x+gear_least+1,skills_x):skills_x;
     p.vitals={left,vitals_y,p.stats.w,vitals_h};
-    p.gear={gear_x,panels_y,skills_x-1-gear_x,panels_h};
-    p.skills={skills_x,panels_y,panel_right-skills_x,panels_h};
+    p.gear={gear_x,panels_y,skills_left-1-gear_x,panels_h};
+    p.skills={skills_left,panels_y,panel_right-skills_left,panels_h};
     p.list={list_x+more,list_y,panel_right-list_x-more,list_h};
     p.help={5,buttons_y,24+viewer_shop_cards::advance(d,d.word(viewer_words::help)),16};
     p.back={p.help.x+p.help.w+4,buttons_y,std::max(49,24+viewer_shop_cards::advance(d,d.word(viewer_words::back))),16};

@@ -145,6 +145,19 @@ static void check_reading() {
     }
 }
 
+// Numbers that no list has. The page used to be drawn from them, outside of both pictures or without an end.
+static void test_impossible_window_is_no_list() {
+    constexpr viewer_layout::Rect impossible[] = {
+        {-5, 3, 168, 104}, {44, -3, 168, 104}, {44, 3, 0, 104},    {44, 3, 20, 104},     {44, 3, -168, 104},
+        {44, 3, 168, 0},   {200, 3, 168, 104}, {44, 150, 168, 104}, {44, 3, 32767, 104}, {32767, 32767, 32767, 32767},
+    };
+    for (const viewer_layout::Rect& box : impossible) {
+        GameMemory memory;
+        memory.open_page(21, box);
+        CHECK(!viewer_law_list::read(memory.ram()).open);
+    }
+}
+
 // Every pixel of the names, signs and marks is on our page, in the row of the same number.
 static void check_rows(const viewer_clan_transition::State& state, const Screens& screens, const Case& test) {
     for (int row = 0; row < Screens::rows_shown(test.entries); ++row) {
@@ -172,12 +185,12 @@ static void check_bar(const viewer_clan_transition::State& state, const Case& te
 }
 
 // The words below keep their own gaps, and the sign of an element stands between them.
-static void check_description(const viewer_clan_transition::State& state, const Screens& screens, int wide_text_x,
-                              int wide_text_y) {
+static void check_description(const viewer_clan_transition::State& state, const Screens& screens, int text_left,
+                              int text_top) {
     for (int y = -law_sign_overhang; y < 11; ++y) {
         for (int x = 0; x < text_columns; ++x) {
             const uint32_t expected = screens.lower[static_cast<size_t>((text_y + y) * 256 + text_x + x)];
-            const uint32_t shown = page_pixel(state, wide_text_x + x, wide_text_y + y);
+            const uint32_t shown = page_pixel(state, text_left + x, text_top + y);
             CHECK(ledger_ground(expected) ? shown != letter && shown != sign_blue : shown == expected);
         }
     }
@@ -233,6 +246,7 @@ static void test_sign_stays_with_its_word() {
 int main() {
     test_sign_stays_with_its_word();
     check_reading();
+    test_impossible_window_is_no_list();
     test_page_is_whole_for_any_number_of_entries();
     std::puts("Clan law list passed");
 }

@@ -3,6 +3,7 @@
 // The box covers the first two slots of the list. The game still lays them out under it, so that part of the picture can
 // be drawn once more without the box (render_page_under_help in dev_geometry.cpp) and our card can show the whole list.
 // A drawing is dear, so it is done only when the fingerprint of the covered pieces has changed.
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -77,7 +78,9 @@ inline void add_texture(Fingerprint& print, uint32_t texture, uint32_t colours, 
                         const uint8_t* palettes) {
     const TextureFormat& format = texture_formats[(texture >> 26) & 7u];
     const size_t width = size_t{8} << ((texture >> 20) & 7u), height = size_t{8} << ((texture >> 23) & 7u);
-    const size_t bytes = width * height * format.texel_bits / 8, address = (texture & 0xffffu) << 3;
+    // The two largest sizes in the richest formats need more than there is: 1024x1024 with 16 bits would be 2 MB.
+    const size_t bytes = std::min(width * height * format.texel_bits / 8, texture_memory);
+    const size_t address = (texture & 0xffffu) << 3;
     const size_t before_the_end = bytes < texture_memory - address ? bytes : texture_memory - address;
     print.add_bytes(texels + address, before_the_end);
     print.add_bytes(texels, bytes - before_the_end);

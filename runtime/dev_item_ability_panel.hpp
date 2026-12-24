@@ -4,6 +4,7 @@
 // The Shop has it for every Item Info. Called by the Item List (dev_item_cards.hpp), the Shop (dev_shop_card_state.hpp)
 // and the Fitting Room (dev_fitting_cards.hpp). The names, AP, meters and jobs of the abilities are the game's own lettering, copied from the
 // lower DS screen. MASTER is not needed: the game never shows it here.
+#include "dev_picture_limits.hpp"
 #include "dev_window_clan.hpp"
 #include "dev_window_shop.hpp"
 
@@ -64,7 +65,7 @@ constexpr uint32_t text_gold = 0xffe5a6;
 constexpr uint32_t text_outline = 0x623a2e;
 
 inline uint32_t pixel_at(Screen screen, int x, int y) {
-    return screen[y * 256 + x] & 0xffffffu;
+    return picture_limits::ds_pixel(screen, x, y);
 }
 
 // The names are bluish in the Item List and brownish in the shop.
@@ -200,8 +201,7 @@ void copy_ink(Canvas& canvas, Screen screen, Rect area, int to_x, int to_y, Colo
         for (int column = 0; column < area.w; ++column) {
             const int colour = colour_of(pixel_at(screen, area.x + column, area.y + row));
             if (colour != no_ink) {
-                const int place = (to_y + row) * viewer_clan::width + to_x + column;
-                canvas[static_cast<size_t>(place)] = static_cast<uint32_t>(colour);
+                picture_limits::set_page_pixel(canvas, to_x + column, to_y + row, static_cast<uint32_t>(colour));
             }
         }
     }

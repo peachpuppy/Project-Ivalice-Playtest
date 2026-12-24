@@ -352,6 +352,7 @@ struct DevWindow {
     viewer_wide_sheets::NamePrompt name_prompt;
     viewer_clan::Layout system_hits;
     std::vector<uint32_t> system_canvas,system_paper;
+    unsigned lost_pictures=0; // in a row, see give_up_after_lost_picture()
     bool shop_panel=false,shop_logged=false;
     viewer_shop::Tracker shop;
     std::vector<uint32_t> held_card;viewer_card_owner::Family held_family=viewer_card_owner::Family::none;
@@ -429,7 +430,8 @@ bool clan_prototype(const DevWindow* window){
     return window->clan_menu_prototype && hud_mode(window) && window->clan_transition.visible && !window->layout.info;
 }
 bool system_panel(const DevWindow* window){
-    return window->system_page!=DevWindow::SystemPage::none && window->wide_mode && hud_mode(window) && !window->layout.info;
+    return window->system_page!=DevWindow::SystemPage::none && viewer_clan::is_drawn(window->system_canvas) &&
+           window->wide_mode && hud_mode(window) && !window->layout.info;
 }
 // Save, Load, Config: a page for the whole window. The popups of the System menu leave the map around them.
 bool has_whole_system_page(const DevWindow* window) {
@@ -461,7 +463,7 @@ bool bazaar_sliding(const DevWindow* window){return window->bazaar_cards.visible
 // The Bazaar's "A new item is available" page (as Windows).
 bool new_item_page(const DevWindow* window){return window->new_item.page && cards_on(window);}
 bool new_item_view(const DevWindow* window){return new_item_page(window) && window->new_item.visible && window->frame_presented==5;}
-MenuView ready_menu_view(const DevWindow* window){
+MenuView open_menu_view(const DevWindow* window){
     if(window->bazaar_cards.visible && !window->bazaar_cards.above && cards_on(window))return {&window->bazaar_cards.canvas,&window->bazaar_cards.hits};
     if(window->dispatch.visible)return {&window->dispatch.canvas,&window->dispatch.hits};
     if(bidding_view(window) && !window->layout.info){
@@ -489,6 +491,11 @@ MenuView ready_menu_view(const DevWindow* window){
     if(house_view(window))return {&window->house_card.canvas,&window->house_card.hits};
     if(window->plain_roster.visible && cards_on(window))return {&window->plain_roster.canvas,&window->plain_roster.hits};
     return {};
+}
+// The open card, once it has a picture. Until then the game's own screens are shown.
+MenuView ready_menu_view(const DevWindow* window){
+    const MenuView card=open_menu_view(window);
+    return card.canvas && !viewer_clan::is_drawn(*card.canvas)?MenuView{}:card;
 }
 bool merchant_layout(const DevWindow* window){
     return window->shop_panel && (window->shop.reserve_layout() || window->fitting.active);
@@ -723,6 +730,18 @@ bool recreate_texture(DevWindow* window) {
     window->painter.release(); // renderer reset: every cached picture texture is rebuilt on use
     return true;
 }
+// A new renderer with new textures. Without the graphics card the processor draws.
+bool make_renderer(DevWindow* window, bool may_use_graphics_card) {
+    window->painter.release();
+    if (window->texture) SDL_DestroyTexture(window->texture);
+    if (window->renderer) SDL_DestroyRenderer(window->renderer);
+    window->texture = nullptr;
+    window->renderer = nullptr;
+    if (may_use_graphics_card) window->renderer = SDL_CreateRenderer(window->handle, -1, SDL_RENDERER_ACCELERATED);
+    if (!window->renderer) window->renderer = SDL_CreateRenderer(window->handle, -1, SDL_RENDERER_SOFTWARE);
+    window->painter.renderer = window->renderer;
+    return window->renderer && recreate_texture(window);
+}
 bool viewer_active(const DevWindow* window) {return window->focused && !window->minimized;}
 bool audio_audible(const DevWindow* window) {
     return viewer_active(window) && window->pacing.mode!=Pacing::Mode::fast_forward;
@@ -841,8 +860,7 @@ void handle_event(DevWindow* window,const SDL_Event& event) {
     case SDL_QUIT:close_window(window);break;
     case SDL_RENDER_DEVICE_RESET:
         if(!recreate_texture(window)) {
-            std::fprintf(stderr,"DEV_WINDOW renderer reset failed: %s\n",SDL_GetError());
-            close_window(window);
+            std::fprintf(stderr,"DEV_WINDOW renderer reset failed: %s\n",SDL_GetError()); // the next picture tries again
         }
         break;
     case SDL_RENDER_TARGETS_RESET:window->painter.release();break;
@@ -1286,6 +1304,25 @@ bool render_frame(DevWindow* window) {
     draw_notice(window,view);
     draw_quit_hold(window,view);
     return true;
+}
+// The graphics card can refuse a picture, for example after a sleep or while its driver starts again. The textures are
+// made anew and the game goes on. When that is not enough the renderer is made anew, and after that the processor
+// draws, as Windows goes over to GDI. Only when nothing has worked for some seconds does the window close (true).
+bool give_up_after_lost_picture(DevWindow* window) {
+    constexpr unsigned most_lost_pictures = 300; // five seconds
+    constexpr unsigned pictures_between_tries = 60; // a second
+    if (window->lost_pictures == 0) {
+        std::fprintf(stderr, "DEV_WINDOW picture lost: %s\n", SDL_GetError());
+    }
+    ++window->lost_pictures;
+    if (window->lost_pictures == 1) {
+        recreate_texture(window);
+    } else if (window->lost_pictures == 2) {
+        make_renderer(window, true);
+    } else if (window->lost_pictures % pictures_between_tries == 3) {
+        make_renderer(window, false);
+    }
+    return window->lost_pictures >= most_lost_pictures;
 }
 // ---- per-frame card updates (same order and rules as dev_window_present_wide on Windows) ----
 void update_merchant_cards(DevWindow* window,const uint32_t* upper,const uint32_t* lower,const uint32_t* wide,uint64_t frame){
@@ -2001,16 +2038,10 @@ DevWindow* dev_window_create(DevWindowReadAudio callback) {
         :"Project Ivalice - Native development";
     window->handle=SDL_CreateWindow(window->title.c_str(),SDL_WINDOWPOS_CENTERED,
         SDL_WINDOWPOS_CENTERED,width,height,SDL_WINDOW_RESIZABLE|SDL_WINDOW_ALLOW_HIGHDPI);
-    if(window->handle) {
-        window->renderer=SDL_CreateRenderer(window->handle,-1,SDL_RENDERER_ACCELERATED);
-        if(!window->renderer)window->renderer=SDL_CreateRenderer(window->handle,-1,SDL_RENDERER_SOFTWARE);
-    }
-    if(window->renderer)recreate_texture(window);
-    if(!window->texture) {
+    if(!window->handle || !make_renderer(window,true)) {
         std::fprintf(stderr,"DEV_WINDOW create failed: %s\n",SDL_GetError());
         dev_window_destroy(window);return nullptr;
     }
-    window->painter.renderer=window->renderer;
     {
         SDL_RendererInfo info{};
         if(SDL_GetRendererInfo(window->renderer,&info)==0)
@@ -2107,11 +2138,18 @@ int dev_window_present_wide(DevWindow* window,const uint32_t* upper,const uint32
     }
     const uint64_t painted=dev_perf_clock();
     if(!render_frame(window)) {
-        std::fprintf(stderr,"DEV_WINDOW present failed: %s\n",SDL_GetError());
-        close_window(window);return 0;
+        if(give_up_after_lost_picture(window)){
+            std::fprintf(stderr,"DEV_WINDOW present failed: %s\n",SDL_GetError());
+            close_window(window);return 0;
+        }
+        dev_perf_add(DEV_PERF_WINDOW,measured);
+        if(window->audio.enabled())window->audio.present(audio_audible(window));
+        if(!window->present_on_time)pace();
+        return 1;
     }
+    window->lost_pictures=0;
     const bool wanted=window->captures.wants(frame);
-    if(wanted || window->captures.near(frame)){
+    if(wanted || window->captures.is_due_within(frame)){
         int w=0,h=0;output_size(window,w,h);
         std::vector<uint32_t> shot(static_cast<size_t>(std::max(0,w))*static_cast<size_t>(std::max(0,h)));
         if(w>0 && h>0 && SDL_RenderReadPixels(window->renderer,nullptr,SDL_PIXELFORMAT_RGB888,shot.data(),w*4)==0){

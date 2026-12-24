@@ -106,6 +106,22 @@ template<class Draw> void both(viewer_gpu::Presenter& gpu,HDC measure,const char
 }
 } // namespace
 
+// Pictures outside of the clip fill the atlas and draw nothing. The next visible one still has a place inside it.
+static void check_atlas_full_of_clipped_pictures(viewer_gpu::Presenter& gpu){
+    constexpr int side=64,wide=4000,rows=100,more_than_fit=30;
+    const auto hidden=pattern(wide,rows,501),shown=pattern(side,side,502);
+    std::vector<uint32_t> out;
+    bool ok=gpu.begin(side,side);
+    gpu.clip(0,0,0,0);
+    for(int i=0;i<more_than_fit;++i)ok=gpu.image(0,0,wide,rows,hidden.data(),wide,0,0,wide,rows) && ok;
+    gpu.unclip();
+    ok=gpu.image(0,0,side,side,shown.data(),side,0,0,side,side) && gpu.read(out) && ok;
+    ok=ok && std::equal(out.begin(),out.end(),shown.begin(),shown.end(),
+                        [](uint32_t a,uint32_t b){return (a&0xffffffu)==(b&0xffffffu);});
+    std::printf("%s atlas-full-of-clipped-pictures\n",ok?"ok  ":"FAIL");
+    failures+=!ok;
+}
+
 int main(int argc,char** argv){
     bool warp=false;
     for(int i=1;i<argc;++i){
@@ -123,6 +139,8 @@ int main(int argc,char** argv){
         std::printf("device: hardware, feature level %u.%u\n",(level>>12)&15u,(level>>8)&15u);
     }
     HDC screen=GetDC(nullptr);HDC measure=CreateCompatibleDC(screen);ReleaseDC(nullptr,screen);
+
+    check_atlas_full_of_clipped_pictures(gpu);
 
     // 1. The crisp enlargement for every picture kind the viewer draws, at window sizes from
     //    small to 4K, including uneven scales, crops and strides.

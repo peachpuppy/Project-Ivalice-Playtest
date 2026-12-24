@@ -58,7 +58,7 @@ inline int help_top_over_list(int lowest_top) {
 
 // Returns where the native box's top-left lettering pixel lands on the card.
 inline viewer_layout::Point draw_help(Canvas& c,const uint32_t* lower,Rect area,bool chooser,const Buttons& b={},
-                                      const ListColumns& at={}){
+                                      const ListColumns& at=english_list){
     constexpr int bottom = 185;
     const int x=375-words_w;
     const int lowest_top = bottom - (area.h + 4);

@@ -11,6 +11,7 @@
 // layout refuses the picture instead of disappearing.
 #include "dev_dispatch_board.hpp"
 #include "dev_game_language.hpp"
+#include "dev_picture_limits.hpp"
 
 namespace viewer_dispatch {
 constexpr int well_x=4,well_width=248;       // the roster inside the DS panel's border
@@ -42,12 +43,12 @@ inline bool whole_well(const uint32_t* upper){
 inline void put_well(Canvas& c,const uint32_t* upper,int x,int y,int edge){
     for(int j=0;j<96;++j)for(int i=0;i<edge;++i)for(int n:{well_x-1-i,well_x+well_width+i}){
         const auto p=px(upper,n,91+j);
-        if(!parchment(p))c[size_t(y+j)*viewer_clan::width+x+n-well_x]=p;
+        if(!parchment(p))picture_limits::set_page_pixel(c,x+n-well_x,y+j,p);
     }
     for(int j=0;j<101;++j)for(int i=0;i<well_width;++i){
         auto p=px(upper,well_x+i,91+j);
         if(j>=97 && p==0xebc369)p=0xebd38a;  // the panel's own lower border
-        c[size_t(y+j)*viewer_clan::width+x+i]=p;
+        picture_limits::set_page_pixel(c,x+i,y+j,p);
     }
     // The DS cuts the page markers at the screen edge: close them with their dark line.
     for(int i=0;i<well_width;++i)
@@ -220,7 +221,7 @@ inline bool draw_placement(Canvas& c,Layout& hits,const uint32_t* u,const uint32
         hits.map({128,160,128,32},256,184);
     }else{
         // The game's own window over the board, as on the DS, also while it opens.
-        const int dx=2-box.x,dy=68-box.y;
+        const int window_dx=2-box.x,window_dy=68-box.y;
         // The banner's last row and the foot of the button beside it reach into the window's margin.
         const auto is_of_page = [&](int x, int y) {
             if (y >= 66) {
@@ -234,7 +235,7 @@ inline bool draw_placement(Canvas& c,Layout& hits,const uint32_t* u,const uint32
         for (int y = std::max(0, box.y - 2); y < std::min(192, box.y + box.h + 2); ++y) {
             for (int x = std::max(0, box.x - 2); x < std::min(256, box.x + box.w + 2); ++x) {
                 if (px(l, x, y) != px(b, x, y) && !is_of_page(x, y)) {
-                    put(x + dx, y + dy, px(l, x, y));
+                    put(x + window_dx, y + window_dy, px(l, x, y));
                 }
             }
         }
@@ -496,7 +497,7 @@ inline bool draw_party(Canvas& c,Layout& hits,const uint32_t* u,const uint32_t* 
     const auto covered=[&](int x,int y){return w.w && x>=w.x-3 && x<w.x+w.w+3 && y>=w.y-3 && y<w.y+w.h+3;};
     const auto live=[&](int x,int y){return tip || covered(x,y)?px(k,x,y):px(l,x,y);};
     viewer_clan::system_paper(nullptr,c);
-    const auto put=[&](int x,int y,uint32_t p){c[size_t(y)*viewer_clan::width+x]=p&0xffffffu;};
+    const auto put=[&](int x,int y,uint32_t p){picture_limits::set_page_pixel(c,x,y,p&0xffffffu);};
     viewer_clan::card(c,1,0,382,216);
     rounded(c,5,3,374,29,5,0x753421);
     rounded(c,6,4,372,27,4,0xa55232);

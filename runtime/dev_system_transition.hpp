@@ -3,6 +3,7 @@
 #include "dev_system_menu.hpp"
 #include "dev_system_config.hpp"
 #include "dev_config_opening.hpp"
+#include "dev_picture_limits.hpp"
 
 // The game's popups animate before they have any readable text. Only bridge
 // those specific animations between recognized pages. Never reuse their input.
@@ -38,7 +39,7 @@ struct State {
     Canvas main_wide,main_fine; // the menu in the pixels of the 16:9 picture, and of the enlarged one
     viewer_clan::Rect main_box{},system_box{}; // The last boxes of another size (French, Spanish); 0 wide in English.
 };
-inline uint32_t at(const uint32_t* p,int x,int y){return p[y*256+x]&0xffffffu;}
+inline uint32_t at(const uint32_t* p,int x,int y){return picture_limits::ds_pixel(p,x,y);}
 constexpr uint32_t red=viewer_system_slots::modal_ground;
 inline bool main_focus(const uint32_t* p){
     return at(p,218,7)==red && at(p,250,64)==red && at(p,224,56)==0xffffa6 &&
@@ -165,10 +166,10 @@ inline void fading_slots(const viewer_slot_pages::Page& page,const uint32_t* upp
     // the native B pill, using its live 8-bit fade instead of the DS 6-bit map.
     Canvas bright_wide(stride*192);
     auto wide_rim=[&](uint32_t color){
-        uint32_t out=0;
+        uint32_t rim=0;
         for(int shift=0;shift<24;shift+=8)
-            out|=((((color>>shift)&255u)*level+15)/16)<<shift;
-        return out;
+            rim|=((((color>>shift)&255u)*level+15)/16)<<shift;
+        return rim;
     };
     const uint32_t dim_rim=wide_rim(0x652c0c);
     for(int y=168;y<192;++y)for(int x=stride-40;x<stride;++x){

@@ -186,7 +186,10 @@ public:
     }
     // Draw everything recorded so far into the canvas (also needed before reusing atlas space).
     bool flush(){
-        if(vertices.empty())return true;
+        if(vertices.empty()){ // pictures that are clipped away take room in the atlas and leave nothing to draw
+            shelf_x=shelf_y=shelf_h=0;
+            return true;
+        }
         if(!ensure_vertex_capacity(vertices.size()))return false;
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if(FAILED(context->Map(vertex_buffer,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return fail("vertex map failed");

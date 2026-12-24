@@ -1,6 +1,7 @@
 #pragma once
 #include "dev_dispatch_cards.hpp"
 #include "dev_dispatch_instruction.hpp"
+#include "dev_picture_limits.hpp"
 
 namespace viewer_dispatch {
 enum class Prompt {none,leader,leader_tip,placement_tip,party,question,party_tip,party_message};
@@ -143,7 +144,7 @@ inline bool draw_board(Canvas& c,Layout& hits,const uint32_t* u,const uint32_t* 
         if(banner>42 && !entering)return false;
     }
     const auto color=[&](int x,int y){auto p=px(l,x,y);return tip?lift(p):p;};
-    const auto put=[&](int x,int y,uint32_t p){c[y*viewer_clan::width+x]=p;};
+    const auto put=[&](int x,int y,uint32_t p){picture_limits::set_page_pixel(c,x,y,p);};
     const auto stamp=[&](Rect r,int dx,int dy){
         for(int y=0;y<r.h;++y)for(int x=0;x<r.w;++x){
             const auto p=color(r.x+x,r.y+y);

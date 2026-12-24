@@ -680,11 +680,11 @@ int main(){
     // overwrite a previous complete balance. Use invented digits and colours.
     Money wallet;
     std::fill(lo.begin(),lo.end(),0);
-    int y=181;set(253,y-1,0xcf6d55);set(199,y,0x9e3424);set(199,y+9,0x9e3424);
-    set(251,y+2,0x551400);set(251,y+7,0x551400);set(218,y+5,0xffe7a6);
+    int strip_y=181;set(253,strip_y-1,0xcf6d55);set(199,strip_y,0x9e3424);set(199,strip_y+9,0x9e3424);
+    set(251,strip_y+2,0x551400);set(251,strip_y+7,0x551400);set(218,strip_y+5,0xffe7a6);
     wallet.observe(lo.data());CHECK(wallet.has_party());
     auto saved=wallet.party;
-    set(251,y+2,0);set(218,y+5,0);set(230,y+4,0xffe7a6);
+    set(251,strip_y+2,0);set(218,strip_y+5,0);set(230,strip_y+4,0xffe7a6);
     wallet.observe(lo.data());CHECK(wallet.party==saved);
     // A complete sliding Help badge is hit-testable at its native position.
     Layout help_hits;
@@ -698,8 +698,12 @@ int main(){
     CHECK(help_target.x==help_x+2 && help_target.y==192+178);
     {   // A list that never shows the landed pattern is still drawn after settle_frames (nothing sticks).
         State s2;Canvas l2(256*192,0x424d54),u2(256*192);Tracker t2;
-        auto put=[&](int x,int y,uint32_t v){l2[y*256+x]=v;};
-        put(60,30,0x4d1c1c);put(128,30,0x4d1c1c);put(240,107,0xc75d24);put(251,109,0x551400);put(251,114,0x551400);
+        auto paint=[&](int x,int y,uint32_t v){l2[y*256+x]=v;};
+        paint(60,30,0x4d1c1c);
+        paint(128,30,0x4d1c1c);
+        paint(240,107,0xc75d24);
+        paint(251,109,0x551400);
+        paint(251,114,0x551400);
         unsigned held=0;
         for(unsigned i=0;i<State::settle_frames+2;++i){s2.update(u2.data(),l2.data(),nullptr,0,t2,assets,icons,true,nullptr);held+=s2.page!=Page::compare;}
         CHECK(s2.page==Page::compare && held==State::settle_frames);
@@ -731,15 +735,15 @@ int main(){
             return r;
         };
         step4(0);const Canvas page=s4.canvas;CHECK(!extent().w);
-        int before=0;Canvas empty;
+        int last_width=0;Canvas empty;
         for(int size:{768,1536,2304,3072,3840,4096}){
             // (the lowest card is all rounded corner, so its middle row is a few pixels short)
             step4(size);const Rect r=extent();
-            CHECK(r.w>before && std::abs(r.w-198*size/4096)<=(size<1536?6:1) && std::abs(r.h-36*size/4096)<=1);
+            CHECK(r.w>last_width && std::abs(r.w-198*size/4096)<=(size<1536?6:1) && std::abs(r.h-36*size/4096)<=1);
             CHECK(std::abs(2*r.x+r.w-width)<=2 && std::abs(2*r.y+r.h-216)<=2);
             const int was=page[0]&255,now=s4.canvas[0]&255; // the dimming follows the same size
             CHECK(std::abs(now-(was-(was+3)/4*size/4096))<=2);
-            CHECK(!s4.key_at(190,108) && s4.messages.has(node));before=r.w;empty=s4.canvas;
+            CHECK(!s4.key_at(190,108) && s4.messages.has(node));last_width=r.w;empty=s4.canvas;
         }
         CHECK(extent().x==93 && extent().y==90 && extent().w==198 && extent().h==36);
         for(int y=18;y<38;++y)std::fill_n(l4.data()+y*256+38,180,0x247d86);
@@ -751,7 +755,7 @@ int main(){
             viewer_item_cards::Painter{old,unused,&assets}.dialog(l4.data(),{38,18,180,20},viewer_item_cards::Page::help);
             CHECK(settled==old);
         }
-        for(int size:{3328,2560,1792,1024,256}){step4(size);const Rect r=extent();CHECK(r.w<before || !before);before=r.w;}
+        for(int size:{3328,2560,1792,1024,256}){step4(size);const Rect r=extent();CHECK(r.w<last_width || !last_width);last_width=r.w;}
         for(int i=0;i<256*192;++i)CHECK(std::abs(int(s4.canvas[i]&255)-int(page[i]&255))<=6);
         std::fill(l4.begin(),l4.end(),0x424d54);
         word(manager,0);step4(0);CHECK(s4.canvas==page);

@@ -343,11 +343,11 @@ struct View {
             if(draw_party(next,hits,upper,lower,clean(),bare,Talk::none,{},&refused,false,&complete)){show(Cards::overview,complete);plain=0;}
         }
         if(leading && (!overview || (refused && !visible)) && (prompt==Prompt::leader || window_filled(lower,state.box))){
-            const bool leader=page==Page::leader,entering=leader && !shown;
+            const bool leader=page==Page::leader,leader_comes_in=leader && !shown;
             if(plain<=plain_settled &&
-               draw_board(next,hits,upper,lower,leader?lower:clean(),prompt,entering,&refused,state.box,&complete,&board_back)){
+               draw_board(next,hits,upper,lower,leader?lower:clean(),prompt,leader_comes_in,&refused,state.box,&complete,&board_back)){
                 show(leader?Cards::leader:Cards::tip,complete);plain=0;
-            }else if(leader && (entering || plain || held>=board_hold) &&
+            }else if(leader && (leader_comes_in || plain || held>=board_hold) &&
                      draw(next,hits,upper,lower,LayoutStage::leader)){
                 show(Cards::leader_small);
                 if(plain<=plain_settled)++plain;

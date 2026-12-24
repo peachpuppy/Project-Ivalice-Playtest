@@ -2,6 +2,8 @@
 // The bar above every list of items: an arrow, the name of the chosen kind of item, one icon for each kind, an arrow.
 // This file finds those parts on the DS's lower screen, so that a page can copy them without the bar's own ground.
 // Used by the Item List (dev_item_cards.hpp) and by the list of Change Equipment (dev_party_equipment_cards.hpp).
+#include "dev_picture_limits.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -34,7 +36,7 @@ constexpr int always_rim_x = 254;
 constexpr int largest_ground_difference = 12;
 
 inline uint32_t pixel_at(const uint32_t* lower_screen, int x, int y) {
-    return lower_screen[y * ds_width + x] & 0xffffffu;
+    return picture_limits::ds_pixel(lower_screen, x, y);
 }
 
 inline bool has_other_colour(uint32_t first, uint32_t second) {

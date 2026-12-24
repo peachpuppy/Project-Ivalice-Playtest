@@ -6,6 +6,7 @@
 #include "dev_message_text.hpp"
 #include "dev_message_layer.hpp"
 #include "dev_message_windows.hpp"
+#include "dev_picture_limits.hpp"
 #include "dev_question_rows.hpp"
 #include <cstdio>
 
@@ -113,7 +114,7 @@ inline void background(Canvas& c,const viewer_shop::PageBackground& bg,Rect src,
         const int tx=x+i,ty=y+j;
         if(tx<clip.x || ty<clip.y || tx>=clip.x+clip.w || ty>=clip.y+clip.h || tx<0 || ty<0 || tx>=width || ty>=height)continue;
         const int k=bg.at(src.x+i,src.y+j);
-        if(keep(src.x+i,src.y+j,k))c[static_cast<size_t>(ty)*width+tx]=bg.rgb[static_cast<size_t>(k)];
+        if(keep(src.x+i,src.y+j,k))picture_limits::set_page_pixel(c,tx,ty,bg.rgb[static_cast<size_t>(k)]);
     }
 }
 inline bool on(const DrawData& d){return d.assets && d.assets->page_bg.ok() && d.assets->page_art.ok();}
@@ -124,7 +125,7 @@ inline void figure(Canvas& c,const DrawData& d,int x,int y,Rect clip){
     for(int j=0;j<figure_src.h;++j)for(int i=0;i<figure_src.w;++i){
         const int tx=x+i,ty=y+j,sx=figure_src.x+i,sy=figure_src.y+j;
         if(tx<clip.x || ty<clip.y || tx>=clip.x+clip.w || ty>=clip.y+clip.h || tx<0 || ty<0 || tx>=width || ty>=height)continue;
-        if(figure_ink(sx,sy,bg.at(sx,sy)))c[static_cast<size_t>(ty)*width+tx]=ink;
+        if(figure_ink(sx,sy,bg.at(sx,sy)))picture_limits::set_page_pixel(c,tx,ty,ink);
     }
 }
 inline void emblem(Canvas& c,const DrawData& d,int race,int x,int y){
@@ -326,15 +327,15 @@ inline void draw_question(Canvas& c, Layout& hits, const uint32_t* lower, Rect s
         words = viewer_question::find_words(lower, {source.x, source.y + first_line, source.w, answers - first_line});
         text = viewer_question::arrange(words, box_width * 4 / 5, box_width - 2 * question_margin, usual_question_rows);
     }
-    int height = source.h + 2 * question_frame;
+    int box_height = source.h + 2 * question_frame;
     const int rows = std::max(question.rows, text.rows);
     if (rows > usual_question_rows) {
         const int whole_height = question_foot + question_frame - question_box_top(rows);
         const int whole_source = std::max(source.h, question.whole_height);
-        height = whole_height * source.h / whole_source;
+        box_height = whole_height * source.h / whole_source;
     }
-    const int box_top = question_foot + question_frame - height;
-    box(c, x - 2, box_top, box_width + 4, height, 0x123449, 0x75dfd7, 0x247d86);
+    const int box_top = question_foot + question_frame - box_height;
+    box(c, x - 2, box_top, box_width + 4, box_height, 0x123449, 0x75dfd7, 0x247d86);
 
     if (source.w > question_width) {
         const int margin = words.empty() ? 0 : words.front().place.x - source.x;

@@ -8,6 +8,7 @@
 #include "dev_ui_windows.hpp"
 #include "dev_story_edge.hpp"
 #include <array>
+#include <chrono>
 #include <tuple>
 #include <cstdio>
 #include <cstdlib>
@@ -26,6 +27,65 @@ static const std::vector<Card> nameplate={{-2,92,125,189}};
 static void run(const std::vector<std::vector<Card>>& parts,std::vector<Card>& all,dev_ui::Result& r){
     all.clear();for(const auto& p:parts)all.insert(all.end(),p.begin(),p.end());
     dev_ui::plan(all.data(),static_cast<int>(all.size()),43,r);
+}
+
+// A window that closes shrinks to nothing, and its last pieces have no height: their last row lies above their first.
+// The row below such a piece is its own first row, so the search for a picture's next tile must not find the piece itself.
+static void a_piece_without_height_has_no_tile_below_it(){
+    std::vector<Card> pieces=header_bar;
+    Card shrunk_away{100,20,116,19};
+    shrunk_away.tex=0x1cc;
+    pieces.push_back(shrunk_away);
+    Card twin=shrunk_away; // two of them must not find each other either
+    pieces.push_back(twin);
+    static dev_ui::Result result;
+    dev_ui::plan(pieces.data(),static_cast<int>(pieces.size()),43,result);
+    CHECK(result.bar[header_bar.size()]);
+    std::puts("dev_ui_shift: a piece without height has no tile below it PASS");
+}
+
+// A picture can be drawn twice in the same place. The search for its next tile followed both of every pair, so each row
+// doubled the work: these 60 rows would never have ended.
+static void a_picture_drawn_twice_is_searched_once(){
+    constexpr int rows=60;
+    Card behind{0,100,255,170}; // a bar that the picture ends inside of
+    behind.tex=0x2e7;
+    std::vector<Card> pieces{behind};
+    for(int row=0;row<rows;++row){
+        Card tile{100,100+row,131,100+row};
+        tile.tex=0x1cc;
+        pieces.push_back(tile);
+        pieces.push_back(tile);
+    }
+    const auto last_row_below=dev_ui::last_rows_below(pieces.data(),static_cast<int>(pieces.size()));
+    CHECK(last_row_below[1]==100+rows-1);
+    CHECK(last_row_below[pieces.size()-1]==dev_ui::no_row);
+    static dev_ui::Result result;
+    dev_ui::plan(pieces.data(),static_cast<int>(pieces.size()),43,result);
+    CHECK(result.bar[1]);
+    std::puts("dev_ui_shift: a picture drawn twice is searched once PASS");
+}
+
+// As many tiles as there is room for, each asked about by several bars. One picture of this took three seconds.
+static void a_full_list_of_small_tiles_takes_no_time() {
+    constexpr int bar_count = 8, rows = 126;
+    std::vector<Card> pieces;
+    for (int bar = 0; bar < bar_count; ++bar) {
+        Card behind{-20, 5 * bar, 275, 50 + 15 * bar};
+        behind.tex = 0x2e7;
+        pieces.push_back(behind);
+    }
+    while (static_cast<int>(pieces.size()) < dev_ui::max_cards) {
+        const int row = static_cast<int>(pieces.size()) % rows;
+        Card tile{100, row, 131, row};
+        tile.tex = 0x1cc;
+        pieces.push_back(tile);
+    }
+    static dev_ui::Result result;
+    const auto start = std::chrono::steady_clock::now();
+    dev_ui::plan(pieces.data(), static_cast<int>(pieces.size()), 43, result);
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
+    std::puts("dev_ui_shift: a full list of small tiles takes no time PASS");
 }
 
 // The shop's item description stands above the footer "Item Info". A letter that has a letter of the footer exactly below it
@@ -311,6 +371,9 @@ static void page_panel_and_footers(){
 }
 int main(){
     description_letters_stay_in_their_words();
+    a_piece_without_height_has_no_tile_below_it();
+    a_picture_drawn_twice_is_searched_once();
+    a_full_list_of_small_tiles_takes_no_time();
     a_line_of_text_as_wide_as_the_screen_stays();
     a_box_that_opens_stays_in_one_piece();
     a_waiting_window_leaves_as_a_whole();
@@ -347,48 +410,49 @@ int main(){
         native[81*256+125]=0x464646; // unrelated visible content
         CHECK(story_edge::side(native.data(),256)==0);
     }
-    std::vector<Card> all;dev_ui::Result r;
+    std::vector<Card> shown_cards;dev_ui::Result planned;
     // Commands (no header): the height card moves left as before.
-    run({height_card,nameplate},all,r);
-    for(size_t k=0;k<all.size();++k)CHECK(r.dx[k]==-43 && !r.bar[k]);
+    run({height_card,nameplate},shown_cards,planned);
+    for(size_t k=0;k<shown_cards.size();++k)CHECK(planned.dx[k]==-43 && !planned.bar[k]);
     // Aiming with the Attack header (frame 10790): height still moves left with
     // the turn queue; the bar and its text stay where the game draws them.
-    run({height_card,header_bar,header_text,nameplate},all,r);
-    size_t k=0;
-    for(size_t i=0;i<height_card.size();++i,++k)CHECK(r.dx[k]==-43 && !r.bar[k]);
-    for(size_t i=0;i<header_bar.size();++i,++k)CHECK(r.dx[k]==0 && r.bar[k]);
-    for(size_t i=0;i<header_text.size();++i,++k)CHECK(r.dx[k]==0 && r.bar[k]);
-    CHECK(r.dx[k]==-43);
+    run({height_card,header_bar,header_text,nameplate},shown_cards,planned);
+    size_t next_card=0;
+    for(size_t i=0;i<height_card.size();++i,++next_card)CHECK(planned.dx[next_card]==-43 && !planned.bar[next_card]);
+    for(size_t i=0;i<header_bar.size();++i,++next_card)CHECK(planned.dx[next_card]==0 && planned.bar[next_card]);
+    for(size_t i=0;i<header_text.size();++i,++next_card)CHECK(planned.dx[next_card]==0 && planned.bar[next_card]);
+    CHECK(planned.dx[next_card]==-43);
     // Frame 10815: Back appears at the upper right over the bar's end: it moves
     // right (to the widened edge, clear of the helm); the bar still stays.
-    run({height_card,header_bar,header_text,back_button},all,r);
-    k=0;
-    for(size_t i=0;i<height_card.size();++i,++k)CHECK(r.dx[k]==-43);
-    for(size_t i=0;i<header_bar.size()+header_text.size();++i,++k)CHECK(r.dx[k]==0);
-    for(size_t i=0;i<back_button.size();++i,++k)CHECK(r.dx[k]==43 && !r.bar[k]);
-    const Card g=dev_ui::group_box(all.data(),static_cast<int>(all.size()),r,r.root[k-1]);
+    run({height_card,header_bar,header_text,back_button},shown_cards,planned);
+    next_card=0;
+    for(size_t i=0;i<height_card.size();++i,++next_card)CHECK(planned.dx[next_card]==-43);
+    for(size_t i=0;i<header_bar.size()+header_text.size();++i,++next_card)CHECK(planned.dx[next_card]==0);
+    for(size_t i=0;i<back_button.size();++i,++next_card)CHECK(planned.dx[next_card]==43 && !planned.bar[next_card]);
+    const int card_count=static_cast<int>(shown_cards.size());
+    const Card g=dev_ui::group_box(shown_cards.data(),card_count,planned,planned.root[next_card-1]);
     CHECK(g.x0==224 && g.y0==0 && g.x1==275 && g.y1==19);
     // A full-screen fade still keeps everything in place.
-    run({{{0,0,255,191}},height_card,back_button},all,r);
-    for(size_t i=0;i<all.size();++i)CHECK(r.dx[i]==0);
+    run({{{0,0,255,191}},height_card,back_button},shown_cards,planned);
+    for(size_t i=0;i<shown_cards.size();++i)CHECK(planned.dx[i]==0);
     // Pearls Move, 961-72 dump frame 10719: the tile pointer (12x23) overlaps the
     // height readout; it must stay over its tile while the readout moves left.
     // Frame 10767: pointer clear of the readout, also stays.
     {
         Card pointer{31,1,42,23};pointer.pointer=true;
-        run({height_card,{pointer}},all,r);
-        for(size_t i=0;i<height_card.size();++i)CHECK(r.dx[i]==-43);
-        CHECK(r.dx[height_card.size()]==0 && !r.bar[height_card.size()]);
+        run({height_card,{pointer}},shown_cards,planned);
+        for(size_t i=0;i<height_card.size();++i)CHECK(planned.dx[i]==-43);
+        CHECK(planned.dx[height_card.size()]==0 && !planned.bar[height_card.size()]);
         Card lower{42,15,53,37};lower.pointer=true;
-        run({height_card,{lower}},all,r);
-        CHECK(r.dx[height_card.size()]==0);
+        run({height_card,{lower}},shown_cards,planned);
+        CHECK(planned.dx[height_card.size()]==0);
         // Unmarked, the same box is glued to the readout (the 961-60 defect).
-        run({height_card,{{31,1,42,23}}},all,r);
-        CHECK(r.dx[height_card.size()]==-43);
+        run({height_card,{{31,1,42,23}}},shown_cards,planned);
+        CHECK(planned.dx[height_card.size()]==-43);
         // A pointer at the left edge alone still stays (it belongs to its tile).
         Card edge{0,100,11,122};edge.pointer=true;
-        run({{edge}},all,r);
-        CHECK(r.dx[0]==0);
+        run({{edge}},shown_cards,planned);
+        CHECK(planned.dx[0]==0);
     }
     // Bar ends (ws6): Larva Den objective banner middle slice x 44..282 (8787).
     CHECK(dev_ui::bar_end_right(283,43)==298);   // overshoot 27 -> at the 16:9 edge
@@ -446,8 +510,9 @@ int main(){
     {
         const std::vector<Card> dialogue={{36,18,255,81},{224,0,255,19},{216,0,223,19},{224,20,255,51},{208,20,223,51},
                                           {192,36,207,51},{224,52,255,67},{192,52,223,67},{176,60,191,75},{192,68,223,75},{224,68,255,75}};
-        run({dialogue},all,r);
-        for(size_t i=0;i<all.size();++i)CHECK(r.dx[i]==43 && !r.bar[i]); // ends at 255: flush with the widened edge
+        run({dialogue},shown_cards,planned);
+        // It ends at 255: flush with the widened edge.
+        for(size_t i=0;i<shown_cards.size();++i)CHECK(planned.dx[i]==43 && !planned.bar[i]);
         CHECK(!dev_ui::bar_core({36,18,255,81}) && dev_ui::bar_core({6,12,249,17}) && dev_ui::bar_core({44,64,283,127}) && dev_ui::bar_core({-43,88,298,95}));
     }
     // Story speech bubble at the right edge (route 35 dump, frames 25020 and 25021): the box
@@ -456,18 +521,18 @@ int main(){
     {
         const std::vector<Card> empty={{134,18,255,81}};
         const std::vector<Card> text={{134,18,255,81},{232,41,247,56},{238,41,253,56},{243,41,258,56},{226,25,241,40}};
-        run({empty},all,r);
-        CHECK(r.dx[0]==43);
-        run({text},all,r);
-        for(size_t i=0;i<all.size();++i)CHECK(r.dx[i]==43 && !r.bar[i]);
+        run({empty},shown_cards,planned);
+        CHECK(planned.dx[0]==43);
+        run({text},shown_cards,planned);
+        for(size_t i=0;i<shown_cards.size();++i)CHECK(planned.dx[i]==43 && !planned.bar[i]);
         // Still sliding in.
         const std::vector<Card> sliding={{139,18,260,81}};
-        run({sliding},all,r);
-        CHECK(r.dx[0]==43);
+        run({sliding},shown_cards,planned);
+        CHECK(planned.dx[0]==43);
         // A picture running past the box changes nothing.
         const std::vector<Card> picture={{134,18,255,81},{225,20,256,51}};
-        run({picture},all,r);
-        for(size_t i=0;i<all.size();++i)CHECK(r.dx[i]==43);
+        run({picture},shown_cards,planned);
+        for(size_t i=0;i<shown_cards.size();++i)CHECK(planned.dx[i]==43);
     }
     // Pub quest notice (966-73 dump, frame 16900): the "Available" tab at the top-left
     // edge with the full-width header bar running through it, the quest title below.
@@ -475,9 +540,9 @@ int main(){
     {
         const std::vector<Card> notice={{7,7,248,12},{0,0,87,14},{137,3,176,18},{18,15,33,30},{23,15,38,30},{57,15,72,30},
                                         {12,35,27,50},{87,74,168,117}};
-        run({notice},all,r);
-        for(size_t i=0;i<all.size();++i)CHECK(r.dx[i]==0);
-        CHECK(r.bar[1]);
+        run({notice},shown_cards,planned);
+        for(size_t i=0;i<shown_cards.size();++i)CHECK(planned.dx[i]==0);
+        CHECK(planned.bar[1]);
     }
     // Intro law banner at rest (966-79 dump, frame 20440): bar core 44..282 with its left
     // slices 28..43 and -4..27 (same texture), the Judge medallion -6..46 over its end,
@@ -491,21 +556,21 @@ int main(){
                                      t({38,62,165,77},11),t({20,110,25,115},5),t({26,110,229,115},5),t({230,110,235,115},5),
                                      t({20,116,25,159},5),t({26,116,229,159},5),t({230,116,235,159},5),t({26,160,229,165},5),
                                      t({28,114,43,129},13),t({46,114,61,129},13)};
-        run({law},all,r);
-        for(size_t i=0;i<all.size();++i)CHECK(r.dx[i]==0);
-        CHECK(r.bar[1] && r.bar[2] && r.bar[3]);
+        run({law},shown_cards,planned);
+        for(size_t i=0;i<shown_cards.size();++i)CHECK(planned.dx[i]==0);
+        CHECK(planned.bar[1] && planned.bar[2] && planned.bar[3]);
         // v0.4: the medallion pulses; at its smallest (Pearls in the Deep, 966-59 dumps 9060/9090:
         // 1..39 x 46..124) it still belongs to the bar, so nothing jumps.
         for(const Card m:{Card{1,46,39,124},Card{0,45,40,125},Card{-10,24,50,146}}){
             std::vector<Card> pulse=law;pulse[3]=t(m,9);
-            run({pulse},all,r);
-            for(size_t i=0;i<all.size();++i)CHECK(r.dx[i]==0);
-            CHECK(r.bar[3]);
+            run({pulse},shown_cards,planned);
+            for(size_t i=0;i<shown_cards.size();++i)CHECK(planned.dx[i]==0);
+            CHECK(planned.bar[3]);
         }
         // Without texture identity (older callers) the slices are not joined: as before.
         std::vector<Card> plain=law;for(auto& c:plain)c.tex=0;
-        run({plain},all,r);
-        CHECK(r.dx[3]==-43);
+        run({plain},shown_cards,planned);
+        CHECK(planned.dx[3]==-43);
     }
     // Area map frame (961-82 dump, frame 6299; middle coordinates).
     {
@@ -533,14 +598,14 @@ int main(){
     // Area map info panel (961-84): preview picture and its plate at the left edge move
     // left; the wide text strip (a bar, past the right edge) stays and its left end follows.
     {
-        run({{{3,139,34,186},{9,137,36,191},{37,137,258,191}}},all,r);
-        CHECK(r.dx[0]==-43 && r.dx[1]==-43 && r.bar[2] && r.dx[2]==0 && r.follow[2]==1);
+        run({{{3,139,34,186},{9,137,36,191},{37,137,258,191}}},shown_cards,planned);
+        CHECK(planned.dx[0]==-43 && planned.dx[1]==-43 && planned.bar[2] && planned.dx[2]==0 && planned.follow[2]==1);
         // "Back" slides past the lower corner of a panel that is drawn in three strips: the panel's end stays.
-        run({{{5,129,250,130},{5,131,250,184},{5,185,250,186},{249,173,280,191}}},all,r);
-        CHECK(r.dx[3]==43);
-        for(size_t strip=0;strip<3;++strip)CHECK(r.follow[strip]==0);
-        run({header_bar,height_card},all,r); // the Attack header does not follow the height card (not touching its end)
-        for(size_t i=0;i<header_bar.size();++i)CHECK(r.follow[i]==0);
+        run({{{5,129,250,130},{5,131,250,184},{5,185,250,186},{249,173,280,191}}},shown_cards,planned);
+        CHECK(planned.dx[3]==43);
+        for(size_t strip=0;strip<3;++strip)CHECK(planned.follow[strip]==0);
+        run({header_bar,height_card},shown_cards,planned); // the Attack header does not follow the height card (not touching its end)
+        for(size_t i=0;i<header_bar.size();++i)CHECK(planned.follow[i]==0);
     }
     // v0.4 area map badge: badge pieces (depth 4.0-4.1M, top left) move with the frame corner;
     // map drawings (4.12M+) and markers (3.2-3.8M) do not.
@@ -989,8 +1054,8 @@ int main(){
         // The same card sliding in from the left at a unit change: its body with it, at every step.
         for(int back=12;back<=126;back+=6){
             const Card body{nameplate_back.x0-back,nameplate_back.y0,nameplate_back.x1-back,nameplate_back.y1};
-            dev_ui::HudPlate plate;plate.add(body);
-            CHECK(dev_ui::presented_hud(body,nameplate_tex,plate) && !dev_ui::presented_leave_out(body,nameplate_tex,plate));
+            dev_ui::HudPlate moving_plate;moving_plate.add(body);
+            CHECK(dev_ui::presented_hud(body,nameplate_tex,moving_plate) && !dev_ui::presented_leave_out(body,nameplate_tex,moving_plate));
         }
         // All the tiles above the face must follow it to the left edge, including
         // the adjacent column. Keep artwork on the far side of the screen put.

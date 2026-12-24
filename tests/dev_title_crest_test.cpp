@@ -35,6 +35,7 @@ static void check_v3(){
     // malformed files leave the ordinary title
     auto bad=v3_file(600,420,20,30,2,art_color);bad.pop_back();CHECK(!TitleCrest{}.load_bytes(bad));
     auto off=v3_file(600,420,400,30,2,art_color);CHECK(!TitleCrest{}.load_bytes(off));   // text block outside the art
+    auto far=v3_file(600,420,0x7fffffff,30,2,art_color);CHECK(!TitleCrest{}.load_bytes(far)); // so far that the sum is negative
     // legacy art still loads
     CHECK(TitleCrest{}.load_bytes(std::vector<uint8_t>((6+1024*576)*4,0)));
     std::vector<uint32_t> upper(256*192,teal),lower(256*192,teal);

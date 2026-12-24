@@ -265,8 +265,8 @@ struct View {
             }
             bool drawn=false;
             monument.read(viewer_shop::Ram{ram});
-            const auto language=dev_game_language::read(ram);
-            if(level>=256)drawn=draw_roster(next,hits,t,assets,icons,upper,lower,wide,stride,monument,language,
+            const auto page_language=dev_game_language::read(ram);
+            if(level>=256)drawn=draw_roster(next,hits,t,assets,icons,upper,lower,wide,stride,monument,page_language,
                                                is_recruit?Roster::recruit:Roster::settled,&item_key);
             else{
                 unfade(upper,256*192,level,faded_upper);unfade(lower,256*192,level,faded_lower);
@@ -274,7 +274,7 @@ struct View {
                 const auto beyond=viewer_jobs::floor_beyond; // the same for the floor around the frame, for this card only
                 if(beyond.pixel){unfade(beyond.pixel,viewer_clan::width*viewer_clan::height,level,faded_floor);viewer_jobs::floor_beyond.pixel=faded_floor.data();}
                 drawn=draw_roster(next,hits,t,assets,icons,faded_upper.data(),faded_lower.data(),
-                                  faded_wide.data(),stride,monument,language,
+                                  faded_wide.data(),stride,monument,page_language,
                                   is_recruit?Roster::recruit:Roster::fading,&item_key);
                 viewer_jobs::floor_beyond=beyond;
                 if(drawn)apply_fade(next,level);

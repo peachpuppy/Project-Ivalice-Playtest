@@ -2,6 +2,7 @@
 #include "dev_clan_name.hpp"
 #include "dev_clan_emblem.hpp"
 #include "dev_clan_law_list.hpp"
+#include "dev_picture_limits.hpp"
 #include "dev_quest_numbers.hpp"
 #include "dev_quest_signs.hpp"
 #include "dev_scroll_bar.hpp"
@@ -16,6 +17,16 @@
 namespace viewer_clan {
 using viewer_layout::Rect;
 constexpr int width=384,height=216;
+
+// The pages draw with these, so a place that lies outside of the picture in the middle of a page change is left out.
+using picture_limits::ds_pixel;
+inline void paint(std::vector<uint32_t>& canvas,int x,int y,uint32_t color){
+    picture_limits::set_pixel(canvas,width,height,x,y,color);
+}
+// False for a page that was announced and has nothing to show yet: its canvas has no pixels.
+inline bool is_drawn(const std::vector<uint32_t>& canvas){
+    return canvas.size()>=static_cast<size_t>(width)*height;
+}
 enum class Page {home,quest_list,quest_report,other,ledger};
 struct QuestCatalog;
 struct DrawData {
@@ -50,7 +61,7 @@ inline viewer_layout::Point touch(const Layout& layout,int w,int h,int x,int y){
 inline void copy(const uint32_t* src,Piece piece,std::vector<uint32_t>& canvas){
     const Rect r=piece.source;
     for(int y=0;y<r.h;++y)
-        std::copy_n(src+(r.y+y)*256+r.x,r.w,canvas.data()+(piece.y+y)*width+piece.x);
+        picture_limits::copy_ds_row(src,r.x,r.y+y,canvas,width,height,piece.x,piece.y+y,r.w);
 }
 // The right rim of the command list, as wide as its words are: column 83 in English, 107 in Spanish, 109 in French.
 inline int home_edge(const uint32_t* lower){
@@ -93,10 +104,11 @@ inline void paper(const uint32_t* parchment,const uint32_t* upper,std::vector<ui
     }
 }
 inline void band(std::vector<uint32_t>& canvas,int x,int y,int w,int h,uint32_t color){
-    for(int row=0;row<h;++row)std::fill_n(canvas.data()+(y+row)*width+x,w,color);
+    for(int row=0;row<h;++row)picture_limits::fill_row(canvas,width,height,x,y+row,w,color);
 }
 // Stepped corners and quiet, continuous edges on the game's native pixel grid.
 inline int rounded_inset(int row,int h,int radius){
+    if(radius<=0)return 0; // square corners
     const int d=std::min(row,h-1-row);
     return d>=radius?0:(radius-d)*(radius-d)/radius;
 }
@@ -132,7 +144,7 @@ inline int label(std::vector<uint32_t>& c,const DrawData& data,int x,int y,const
         for(unsigned char ch:text){
             const int idx=f.index(viewer_law::codepoint(ch));
             for(int dy=0;dy<16 && y+dy<height;++dy)for(int dx=0;dx<16 && end+dx<width;++dx)
-                if(y+dy>=0 && end+dx>=0 && f.level(idx,dx,dy)==level)c[(y+dy)*width+end+dx]=colors[level];
+                if(y+dy>=0 && end+dx>=0 && f.level(idx,dx,dy)==level)paint(c,end+dx,y+dy,colors[level]);
             end+=f.advance(idx);
         }
     }
@@ -168,7 +180,7 @@ inline void draw_badge(std::vector<uint32_t>& c,const DrawData& data,int x,int y
     for(;*key;++key){
         const int glyph=f.index(static_cast<unsigned char>(*key));
         for(int j=0;j<16;++j)for(int i=0;i<16;++i)
-            if(f.level(glyph,i,j)==3)c[static_cast<size_t>((top+j)*width+pen+i)]=0x201c18;
+            if(f.level(glyph,i,j)==3)paint(c,pen+i,top+j,0x201c18);
         pen+=f.advance(glyph);
     }
 }
@@ -210,7 +222,7 @@ inline void calendar_line(const uint32_t* upper,std::vector<uint32_t>& canvas,Re
         for(int x=first;x<=last;++x){
             const uint32_t pix=upper[y*256+x],rgb=pix&0xffffffu;
             if(calendar_outline(rgb,countdown) || rgb==0xdbd3cb || (countdown && rgb==0xb2cb82))
-                canvas[(top+y-ink.y)*width+left+x-ink.x]=!dark?pix:calendar_outline(rgb,countdown)?0x381818:0xdbd3cb;
+                paint(canvas,left+x-ink.x,top+y-ink.y,!dark?pix:calendar_outline(rgb,countdown)?0x381818:0xdbd3cb);
         }
     }
 }
@@ -254,7 +266,7 @@ inline std::string auction_text(const uint32_t* upper,const DrawData& data,Rect 
 inline void clan_block(const uint32_t* upper,std::vector<uint32_t>& canvas,int ox=0,int oy=0,int aside=0){
     for(int y=7;y<24;++y)for(int x=41;x<148;++x){
         const uint32_t pix=upper[y*256+x],rgb=pix&0xffffffu;
-        if(rgb==0x381818 || rgb==0xdbd3cb)canvas[(y+15+oy)*width+x+105+ox+aside]=pix;
+        if(rgb==0x381818 || rgb==0xdbd3cb)paint(canvas,x+105+ox+aside,y+15+oy,pix);
     }
     // Exclude the green backing of the old stats panel, leaving its native
     // ink, dimmed labels, coloured bullets and variable totals on the ledger.
@@ -263,7 +275,7 @@ inline void clan_block(const uint32_t* upper,std::vector<uint32_t>& canvas,int o
         const uint32_t pix=upper[y*256+x],rgb=pix&0xffffffu;
         const int r=(rgb>>16)&255,g=(rgb>>8)&255,b=rgb&255;
         if(r>=119 && g>=r && g>b)continue;
-        canvas[(y+16+oy)*width+104+x+ox+aside]=pix;
+        paint(canvas,104+x+ox+aside,y+16+oy,pix);
     }
     // Animated stat bullets pass through green hues also used by the backing.
     // Copy their original eight-pixel silhouettes, independent of their hue.
@@ -277,11 +289,11 @@ inline void clan_block(const uint32_t* upper,std::vector<uint32_t>& canvas,int o
     // matches the common ledger, including the gold space between bars.
     for(int y=20;y<34;++y)for(int x=155;x<256;++x)
         if((upper[y*256+x]&0xffffffu)==0x9a4130)
-            canvas[(25+y-20+oy)*width+266+x-155+ox]=0xffdda2;
+            paint(canvas,266+x-155+ox,25+y-20+oy,0xffdda2);
     copy(upper,{{155,36,101,100},266+ox,49+oy},canvas);
     for(int y=140;y<168;++y)for(int x=155;x<256;++x){
         const uint32_t v=upper[y*256+x]&0xffffffu;
-        if(v!=0xd3c379 && v!=0xb2a269)canvas[(153+y-140+oy)*width+266+x-155+ox]=v;
+        if(v!=0xd3c379 && v!=0xb2a269)paint(canvas,266+x-155+ox,153+y-140+oy,v);
     }
 }
 // The date and the auction countdown on a card's bottom line (`bottom`: the card's lower edge). When both do not
@@ -325,7 +337,7 @@ inline void home_ledger(const uint32_t* upper,const uint32_t* lower,std::vector<
             if(y<43 || y>180)continue;
             for(int x=4;x<edge-(wide?3:0);++x){
                 const uint32_t pix=lower[y*256+x],r=(pix>>16)&255,g=(pix>>8)&255;
-                if(r<120 || r>222 || g>r)canvas[(group.y+row)*width+group.x+x]=pix;
+                if(r<120 || r>222 || g>r)paint(canvas,group.x+x,group.y+row,pix);
             }
         }
         hits.map(group.source,group.x,group.y);

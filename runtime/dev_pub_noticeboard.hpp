@@ -102,7 +102,8 @@ inline void draw_ledger(const Ledger& value,Canvas& c,bool on_notice,int dy0=0,i
         for(int j=0;j<16;++j)for(int i=first;i<last;++i){
             const auto v=src[j*size+i]&0xffffff;
             const bool main=money?(v==0x491810 || v==0x188259):(v==0x206949 || v==0x002849);
-            if(dy+j<height && (main || (!money && v==0x209279)))c[(dy+j)*width+dx+i]=main?0xffe6a5:0xcba368;
+            if(main || (!money && v==0x209279))
+                picture_limits::set_page_pixel(c,dx+i,dy+j,main?0xffe6a5:0xcba368);
         }
     };
     constexpr int words=88; // the label ends at column 81 at most, 15/15 begins at 93
@@ -164,7 +165,7 @@ inline void draw_note(const Src& s,Canvas& c,int row,int sy,int dy,const BoardDa
         for(int j=0;j<src.h;++j)for(int i=0;i<src.w;++i){
             const auto v=s.at(src.x+i,src.y+j);
             if(heading?v==heading_ink:(v==0xdfd7cf || v==0xffffe7 || v==0x6d6965))
-                c[(y+j)*width+x+i]=heading?0x75462c:0x512e27;
+                picture_limits::set_page_pixel(c,x+i,y+j,heading?0x75462c:0x512e27);
         }
     };
     band(c,237,157,127,1,0xc49d66);
@@ -303,7 +304,8 @@ inline void draw_board(const Src& s,Canvas& c,Layout& hits,int row,Off tabs,Off 
         const int sy=row_top+row*row_step+pan.dy;
         if(!pan.dx && sy>=0 && sy+row_step<=192){draw_note(s,note.layer,row,sy,pan.dy,data);note.row=row;}
         if(note.row==row)for(int y=std::max(30,-dy);y<182 && y+dy<height;++y)for(int x=std::max(233,-dx);x<370 && x+dx<width;++x)
-            if(const auto v=note.layer[static_cast<size_t>(y)*width+x];v!=clear)c[static_cast<size_t>(y+dy)*width+x+dx]=v;
+            if(const auto v=note.layer[static_cast<size_t>(y)*width+x];v!=clear)
+                picture_limits::set_page_pixel(c,x+dx,y+dy,v);
     }
     // On the DS the tabs have a bar of their own, coming down from the top; here they stand in the panel and travel with it.
     if(pan.on){

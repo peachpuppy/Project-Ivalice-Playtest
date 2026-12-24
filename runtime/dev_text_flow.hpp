@@ -76,23 +76,23 @@ std::vector<Word> find_words(Screen screen, const std::vector<Rect>& lines, int 
     std::vector<Word> words;
     bool has_full_stop = false; // at the end of the line before
     for (int number = 0; number < static_cast<int>(lines.size()); ++number) {
-        const Rect& line = lines[static_cast<size_t>(number)];
+        const Rect& line_place = lines[static_cast<size_t>(number)];
         const auto has_letter = [&](int x) {
-            for (int row = 0; row < line.h; ++row) {
-                if (is_letter(viewer_shop::px(screen, x, line.y + row))) {
+            for (int row = 0; row < line_place.h; ++row) {
+                if (is_letter(viewer_shop::px(screen, x, line_place.y + row))) {
                     return true;
                 }
             }
             return false;
         };
         const size_t first_of_line = words.size();
-        int last_x = line.x - 1;
-        for (int x = line.x; x < line.x + line.w; ++x) {
+        int last_x = line_place.x - 1;
+        for (int x = line_place.x; x < line_place.x + line_place.w; ++x) {
             if (!has_letter(x)) {
                 continue;
             }
             if (words.size() == first_of_line || x - last_x > least_gap) {
-                words.push_back({{x, line.y, 1, line.h}, number, x - last_x - 1, false});
+                words.push_back({{x, line_place.y, 1, line_place.h}, number, x - last_x - 1, false});
             } else {
                 words.back().source.w = x + 1 - words.back().source.x;
             }
@@ -102,7 +102,7 @@ std::vector<Word> find_words(Screen screen, const std::vector<Rect>& lines, int 
             continue;
         }
         const bool ends_sentence = has_full_stop;
-        const int first_letter_row = find_first_letter_row(screen, line, is_letter);
+        const int first_letter_row = find_first_letter_row(screen, line_place, is_letter);
         has_full_stop = ends_with_full_stop(screen, words.back().source, first_letter_row, is_letter);
         Word& first = words[first_of_line];
         if (first_of_line == 0) {
@@ -110,7 +110,7 @@ std::vector<Word> find_words(Screen screen, const std::vector<Rect>& lines, int 
             continue;
         }
         const Rect& before = words[first_of_line - 1].source;
-        const bool had_room = before.x + before.w + word_gap + first.source.w <= line.x + line.w;
+        const bool had_room = before.x + before.w + word_gap + first.source.w <= line_place.x + line_place.w;
         first.begins_paragraph = had_room && (number <= text_line || ends_sentence);
         if (!first.begins_paragraph) {
             first.gap = word_gap;

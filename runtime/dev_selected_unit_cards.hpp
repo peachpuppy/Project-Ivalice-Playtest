@@ -1,5 +1,6 @@
 #pragma once
 #include "dev_jobs_cards.hpp"
+#include "dev_picture_limits.hpp"
 #include "dev_unit_monument.hpp"
 #include "dev_selected_unit_state.hpp"
 #include "dev_selected_unit_layer.hpp"
@@ -67,7 +68,7 @@ struct KeyPicture {
     void draw(Canvas& c,int x,int y)const{
         for(int j=0;j<13;++j)for(int i=0;i<12;++i){
             const uint32_t v=ink[static_cast<size_t>(j*12+i)];
-            if(v!=0x80000000u)c[static_cast<size_t>((y+j)*viewer_clan::width+x+i)]=v;
+            if(v!=0x80000000u)picture_limits::set_page_pixel(c,x+i,y+j,v);
         }
     }
 };

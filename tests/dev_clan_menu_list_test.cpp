@@ -36,7 +36,7 @@ struct GameMemory {
         write16(address, static_cast<int>(value & 0xffff));
         write16(address + 2, static_cast<int>(value >> 16));
     }
-    void open_list(int x, int width, int place_in_parts = 5) {
+    void open_list(int x, int list_width, int place_in_parts = 5) {
         const uint32_t parts = viewer_parts::list;
         write32(viewer_parts::list_count, 1);
         write32(parts + 4 * static_cast<uint32_t>(place_in_parts), part);
@@ -48,12 +48,12 @@ struct GameMemory {
         const uint32_t window = window_header + viewer_parts::header_size;
         write16(window + viewer_parts::window_x, x);
         write16(window + viewer_parts::window_y, viewer_clan_list::list_y);
-        write16(window + viewer_parts::window_width, width);
+        write16(window + viewer_parts::window_width, list_width);
         write16(window + viewer_parts::window_height, viewer_clan_list::list_height);
     }
     // The player has chosen a page: the list's part is no longer up, but its window still moves to the left.
-    void move_list_out(int x, int width) {
-        open_list(x, width);
+    void move_list_out(int x, int list_width) {
+        open_list(x, list_width);
         write32(part + viewer_parts::part_state, 3);
     }
     // The part stays in the list for a few pictures more, without a window.

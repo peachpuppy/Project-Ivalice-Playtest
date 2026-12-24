@@ -3,6 +3,7 @@
 #include "dev_window_clan.hpp"
 #include "dev_prompt_motion.hpp"
 #include "dev_input.h"
+#include "dev_picture_limits.hpp"
 #include "dev_slot_pages.hpp"
 
 // Save and Load are vertical on the DS. Keep the game's save system and menu
@@ -35,7 +36,7 @@ struct State {
     bool answer_was_chosen=false;
     viewer_slot_pages::SeenPage memory; // the game's page, as on the screens of this picture
 };
-inline uint32_t pixel(const uint32_t* src,int x,int y){return src[y*256+x]&0xffffffu;}
+inline uint32_t pixel(const uint32_t* src,int x,int y){return picture_limits::ds_pixel(src,x,y);}
 inline bool active(const State& s){return s.visible;}
 // The instruction strip at the top stands two rows lower in Spanish and three in French: how many here (its dark
 // lower edge, in the colour `edge`), or -1 without a strip.
@@ -181,6 +182,12 @@ inline void keep_page_beside(State& s,const uint32_t* lower,const Rect& box){
     }
 }
 
+// The rail for messages ends where our page ends. The game's messages of up to four lines fit (68 rows).
+inline bool fits_into_rail(const viewer_message_windows::MessageWindow& window){
+    constexpr int rail_top=137,frame=2;
+    return window.has_answers || rail_top+inside_of(window.box).h+frame<=viewer_clan::height;
+}
+
 // Which part of our page the game's message or question fills in this picture. `margin`: how much further right the DS
 // picture's columns stand in the 16:9 picture; 0 without one.
 inline void show_window(State& s,const viewer_message_windows::MessageWindow& window,int margin){
@@ -218,6 +225,7 @@ inline void update(State& s,const uint32_t* lower,const uint32_t* wide=nullptr,i
         return;
     }
     if(s.cards.empty())return; // what lies under the box was never seen: the game's own picture stays
+    if(!fits_into_rail(page.window))return;
     if(!page.window.darkens_page)keep_page_beside(s,lower,page.window.box); // a dark page is not taken over
     show_window(s,page.window,wide?(stride-256)/2:0);
     s.visible=true;
@@ -232,7 +240,7 @@ inline uint32_t directions(const State& s,uint32_t held){
 template<class Keep>
 inline void ink(const uint32_t* src,Canvas& c,Rect r,int dx,int dy,Keep keep){
     for(int j=0;j<r.h;++j)for(int i=0;i<r.w;++i){
-        const auto v=pixel(src,r.x+i,r.y+j);if(keep(v))c[(dy+j)*viewer_clan::width+dx+i]=v;
+        const auto v=pixel(src,r.x+i,r.y+j);if(keep(v))picture_limits::set_page_pixel(c,dx+i,dy+j,v);
     }
 }
 inline bool header_ink(uint32_t v){return v!=0x864534 && v!=0xbe653c && v!=0xc78655;}
@@ -303,7 +311,7 @@ inline void draw_slot(const State& s,Canvas& c,int n,int x){
         const int left=sign.x1-sign.x0<24?x-6:x+23;
         const auto* live=s.cards.data();
         for(int j=sign.y0;j<=sign.y1;++j)for(int i=sign.x0;i<=sign.x1;++i)
-            if(sign.at(i,j))c[(y-4+j-sign.y0)*width+left+i-sign.x0]=pixel(live,i,sy+j);
+            if(sign.at(i,j))picture_limits::set_page_pixel(c,left+i-sign.x0,y-4+j-sign.y0,pixel(live,i,sy+j));
     }
     const Parts part=find_parts(src,sy,s.empty[n]);
     if(s.empty[n]){
@@ -409,7 +417,7 @@ inline void compose(const State& s,const uint32_t*,const uint32_t* lower,Canvas&
                 const auto rgb=wide[(r.y+j)*stride+r.x+i]&0xffffffu;
                 // The box spans the centre: one DS column wider than in the old picture. width+1
                 // keeps its left part where it was (runtime/dev_wide_clip.hpp).
-                if(rgb!=modal_ground)c[(137+j)*width+(width+1-r.w)/2+i]=rgb;
+                if(rgb!=modal_ground)picture_limits::set_page_pixel(c,(width+1-r.w)/2+i,137+j,rgb);
             }
         }else if(r.w){
             // As above: the box is one DS column wider; width+1 keeps its left part in place.
@@ -482,7 +490,7 @@ inline void compose(const State& s,const uint32_t*,const uint32_t* lower,Canvas&
                 if(rgb==modal_ground)continue;
                 if(load && rgb==0xff4d0c)rgb=0x3c1c1c;
                 if(load && rgb==0xffcf6d)rgb=0xdfd7cf;
-                c[(149+j)*width+left+18+i]=rgb;
+                picture_limits::set_page_pixel(c,left+18+i,149+j,rgb);
             }
             const int target_w=row?63:277-left;
             // Both choices are vertical in the original dialog.

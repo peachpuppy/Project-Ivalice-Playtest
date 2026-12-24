@@ -4,7 +4,7 @@
 #define CHECK(x) do {if(!(x)) {std::fprintf(stderr,"message check failed line %d: %s\n",__LINE__,SDL_GetError());std::exit(1);}} while(0)
 
 namespace {
-const std::string title="Project Ivalice v0.4.7";
+const std::string title="Project Ivalice v0.4.8";
 const std::string message="Your save file is damaged or is not a game save, so the game was not started. The file was not changed.\n\n"
     "Copies of earlier saves are in:\n/home/a-player-with-a-long-name/.local/share/project-ivalice/saves/backups\n\n"
     "To use one, rename the damaged current.bin in the \"saves\" folder, copy the newest backup there and name the copy current.bin.\n\n"

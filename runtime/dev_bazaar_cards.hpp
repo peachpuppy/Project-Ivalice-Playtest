@@ -7,6 +7,7 @@
 #include "dev_window_page_memory.hpp"
 #include "dev_prompt_motion.hpp"
 #include "dev_message_layer.hpp"
+#include "dev_picture_limits.hpp"
 
 namespace viewer_bazaar {
 using viewer_clan::Rect;
@@ -194,7 +195,7 @@ struct Painter {
         for(int j=0;j<src.h;++j)for(int i=0;i<src.w;++i){
             if(src.y+j<0 || src.y+j>=192 || src.x+i>=256)continue;
             const int p=ink(pixel(s,src.x+i,src.y+j));
-            if(p!=skip)canvas[(y+j)*viewer_clan::width+x+i]=static_cast<uint32_t>(p);
+            if(p!=skip)picture_limits::set_page_pixel(canvas,x+i,y+j,static_cast<uint32_t>(p));
         }
     }
     static int paper_text(uint32_t p){
@@ -220,7 +221,7 @@ struct Painter {
         const int limit=std::min(wanted,available-(dense?5:0));
         for(int dx=0;dx<limit;++dx)draw(s,{36+columns[size_t(dx)],sy,1,16},x+dx,y,paper_text);
         if(dense){
-            for(int i=0;i<3;++i)canvas[(y+11)*viewer_clan::width+x+limit+i*2]=0x573023;
+            for(int i=0;i<3;++i)picture_limits::set_page_pixel(canvas,x+limit+i*2,y+11,0x573023);
             if(selected)draw(s,{36,sy,127,16},after_title(),12,[](uint32_t p){
                 return p==0x6d6965?0xd5c7a0:p==0x1c0c0c?0x563323:light_text(p);});
         }
@@ -660,7 +661,9 @@ struct State {
             return lower;
         }
         patched.assign(lower,lower+256*192);
-        each([&](Rect r){for(int y=r.y;y<r.y+r.h;++y)std::copy_n(under.data()+y*256+r.x,r.w,patched.data()+y*256+r.x);});
+        each([&](Rect r){
+            for(int y=r.y;y<r.y+r.h;++y)picture_limits::copy_ds_row(under.data(),r.x,y,patched,256,192,r.x,y,r.w);
+        });
         return patched.data();
     }
     void update(Screen upper,Screen lower,const uint8_t* ram,const viewer_law::Assets* assets){
@@ -729,7 +732,7 @@ struct State {
             if(selected>=0){
                 const int sy=h+25+selected*16;
                 title.resize(127*16);
-                for(int j=0;j<16;++j)std::copy_n(page+(sy+j)*256+36,127,title.data()+127*j);
+                for(int j=0;j<16;++j)picture_limits::copy_ds_row(page,36,sy+j,title,127,16,0,j,127);
             }
         }
         if(!title.empty())for(int j=0;j<16;++j)for(int i=0;i<127;++i){

@@ -27,7 +27,7 @@ inline void clan_back_pill(const uint32_t* lower,std::vector<uint32_t>& canvas,L
                 color=(rim_distance==edge || j==19 || (j==18 && rim_distance==edge+1))?0:
                       (j==18 || rim_distance==edge+1)?0xae5d14:0xe7a634;
             }
-            canvas[(dest_y+j)*width+dest_x+i]=color;
+            paint(canvas,dest_x+i,dest_y+j,color);
         }
         const int count=std::min(w-edge,256-source_left)-edge;
         hits.map({source_left+edge,touch_y,count,1},dest_x+edge,dest_y+j);
@@ -56,7 +56,7 @@ inline void clan_sort_pill(const uint32_t* lower,std::vector<uint32_t>& canvas,L
     for(int j=0;j<14;++j){
         const int sy=top+j,edge=inset[j],right=last-edge;
         for(int i=edge;i<cap;++i){
-            canvas[(dest_y+j)*width+dest_x+i]=lower[sy*256+last-i];
+            paint(canvas,dest_x+i,dest_y+j,lower[sy*256+last-i]);
         }
         hits.map({0,sy,cap-edge,1},dest_x+edge,dest_y+j);
         copy(lower,{{0,sy,right+1,1},dest_x+cap,dest_y+j},canvas);

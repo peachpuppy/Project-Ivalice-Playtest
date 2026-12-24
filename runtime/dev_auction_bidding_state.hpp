@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include "dev_picture_limits.hpp"
 #include "dev_window_shop.hpp"
 
 namespace viewer_auction_bidding {
@@ -25,7 +26,9 @@ constexpr std::array<Sample,7> ledger_samples{{
     {125,129,0xb29241},{125,145,0x829251},{125,161,0x518a61},
     {235,181,0x493879}
 }};
-inline uint32_t sample(const uint32_t* screen,unsigned x,unsigned y){return screen[y*256+x]&0xffffff;}
+inline uint32_t sample(const uint32_t* screen,unsigned x,unsigned y){
+    return picture_limits::ds_pixel(screen,static_cast<int>(x),static_cast<int>(y));
+}
 
 // The same original auction controller was observed through the six-clan
 // intro, multiple bid intervals, round call and winner, before disposal.

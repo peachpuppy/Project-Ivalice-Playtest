@@ -1,4 +1,5 @@
 #pragma once
+#include "dev_picture_limits.hpp"
 #include "dev_window_clan.hpp"
 
 // The map remains live behind the three System commands. Read both labels and
@@ -53,14 +54,14 @@ inline Commands commands(viewer_shop::Ram r){
 template<class Shade>
 inline bool drawn(const uint32_t* lower,const Commands& c,Shade shade){
     if(!c.other_system())return false; // a window that closes is still complete for one picture
-    const auto rgb=[&](int x,int y){return lower[y*256+x]&0xffffffu;};
-    const uint32_t ground=shade(0x963c2cu);
+    const auto rgb=[&](int x,int y){return picture_limits::ds_pixel(lower,x,y);};
+    const uint32_t window_ground=shade(0x963c2cu);
     const int x=c.box.x;
     if(rgb(x+2,10)!=shade(0xef6545u) || rgb(x+21,59)!=0 || rgb(x+10,16+16*c.row)!=shade(0xffffa6u))return false;
     for(int row=0;row<3;++row){
-        if(rgb(x+c.box.w-5,16+16*row)!=ground)return false;
+        if(rgb(x+c.box.w-5,16+16*row)!=window_ground)return false;
         bool word=false;
-        for(int i=x+16;i<x+41 && !word;++i)word=rgb(i,16+16*row)!=ground;
+        for(int i=x+16;i<x+41 && !word;++i)word=rgb(i,16+16*row)!=window_ground;
         if(!word)return false;
     }
     return true;
@@ -68,7 +69,7 @@ inline bool drawn(const uint32_t* lower,const Commands& c,Shade shade){
 // Left edge of the card: it always covers the game's own box underneath.
 inline int card_left(const Rect& box){return 246-(box.w?std::max(0,(180-box.x)*9+7)/8:0);}
 inline bool matches(const uint32_t* lower){
-    auto rgb=[&](int x,int y){return lower[y*256+x]&0xffffffu;};
+    auto rgb=[&](int x,int y){return picture_limits::ds_pixel(lower,x,y);};
     constexpr uint32_t ground=0x963c2c;
     // Frame corners, open space beyond the three labels and a glyph in every row.
     if(rgb(182,10)!=0xef6545 || rgb(200,59)!=0 || rgb(238,15)!=ground ||
@@ -103,11 +104,11 @@ inline void compose(const uint32_t* lower,const DrawData& data,std::vector<uint3
     hits.pieces.clear();quick_card(data,c,left);
     for(int row=0;row<3;++row){
         const int sy=8+16*row,dy=30+17*row;
-        if((lower[(sy+8)*256+box.x+10]&0xffffffu)==0xffffa6)
+        if(picture_limits::ds_pixel(lower,box.x+10,sy+8)==0xffffa6)
             rounded(c,first,dy,365-first,17,3,0x954a2a);
         for(int y=0;y<16;++y)for(int x=0;x<words;++x){
-            const uint32_t ink=lower[(sy+y)*256+box.x+5+x]&0xffffffu;
-            if(ink!=0x963c2c)c[(dy+y)*width+first+3+x]=ink;
+            const uint32_t ink=picture_limits::ds_pixel(lower,box.x+5+x,sy+y);
+            if(ink!=0x963c2c)picture_limits::set_page_pixel(c,first+3+x,dy+y,ink);
         }
         // Both halves of the wider command are the same native button.
         hits.map({box.x+4,sy,half,16},first,dy);

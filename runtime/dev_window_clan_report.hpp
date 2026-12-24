@@ -52,7 +52,7 @@ inline int report_line(const uint32_t* src,Rect r,std::vector<uint32_t>& canvas,
         for(int y=0;y<r.h;++y){
             for(int x=span.first;x<span.second;++x){
                 const uint32_t pix=src[(r.y+y)*256+r.x+x];
-                if(report_letter(pix))canvas[(top+y)*width+left+x-span.first]=pix;
+                if(report_letter(pix))paint(canvas,left+x-span.first,top+y,pix);
             }
         }
         top+=r.h;
@@ -72,7 +72,7 @@ inline void report_board(const uint32_t* lower,std::vector<uint32_t>& canvas,Lay
     const auto clear_margin=[&](int x,int y){
         const auto rgb=lower[y*256+x]&0xffffffu;
         if(rgb==0x1c342c || rgb==0x3c4d24)
-            canvas[(top+y)*width+left+x]=0xe8cc90;
+            paint(canvas,left+x,top+y,0xe8cc90);
     };
     const auto margin_size=[&](int offset,int step){
         int n=0;
@@ -123,7 +123,7 @@ inline void draw_report(const uint32_t*,const uint32_t* lower,std::vector<uint32
     for(int y=139;y<153;++y)for(int x=201;x<249;++x){
         const uint32_t pix=lower[y*256+x],rgb=pix&0xffffffu;
         if(rgb==0x4d1c1c || rgb==0xc78665 || rgb==0x963c2c || rgb==0xffffe7)
-            canvas[(title_end+y-139)*width+left+x-201]=pix;
+            paint(canvas,left+x-201,title_end+y-139,pix);
     }
     const int rule=title_end+16;
     band(canvas,left,rule,available,1,0xbd9b65);

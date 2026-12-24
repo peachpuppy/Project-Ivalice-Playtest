@@ -301,7 +301,12 @@ private:
         int all=0,in=0;for(uint32_t v:now.px)if(v && (v&0xffffff)!=0x101008u){++all;in+=std::binary_search(of.begin(),of.end(),v);}
         return in*5>=all*4;
     }
-    static Bits placed(const Bits& small,int center,int foot){Bits b=small;b.x=(center-b.w)/2;b.y=foot-b.h;return b;}
+    static Bits placed(const Bits& figure,int center,int foot){
+        Bits moved=figure;
+        moved.x=(center-moved.w)/2;
+        moved.y=foot-moved.h;
+        return moved;
+    }
     void take(viewer_strip::Strip s){
         using viewer_strip::Unit;
         constexpr int foot=181; // the row under every small figure

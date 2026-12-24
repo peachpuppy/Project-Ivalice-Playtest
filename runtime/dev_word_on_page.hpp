@@ -5,6 +5,7 @@
 // another colour. So a word is compared by its shape: all pixels of its letters have one colour on our page, whichever
 // it is, and no pixel between them has that colour.
 // Used by dev_hidden_window.hpp.
+#include "dev_picture_limits.hpp"
 #include "dev_window_layout.hpp"
 
 #include <algorithm>
@@ -41,7 +42,7 @@ struct Word {
 inline bool has_letter(const uint32_t* screen, const Rect& area) {
     for (int y = area.y; y < area.y + area.h; ++y) {
         for (int x = area.x; x < area.x + area.w; ++x) {
-            if (is_letter(screen[y * screen_width + x])) {
+            if (is_letter(picture_limits::ds_pixel(screen, x, y))) {
                 return true;
             }
         }
@@ -53,7 +54,7 @@ inline Word cut_out(const uint32_t* screen, const Rect& place) {
     Word word{place, {}};
     for (int y = place.y; y < place.y + place.h; ++y) {
         for (int x = place.x; x < place.x + place.w; ++x) {
-            word.letters.push_back(is_letter(screen[y * screen_width + x]));
+            word.letters.push_back(is_letter(picture_limits::ds_pixel(screen, x, y)));
         }
     }
     return word;

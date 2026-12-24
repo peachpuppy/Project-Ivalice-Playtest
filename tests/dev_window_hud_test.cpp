@@ -249,8 +249,8 @@ static void check_plan(){
             CHECK(ref.judge>0.98 && ref.info==0);
             for(auto wh:{std::pair<int,int>{1280,720},{1616,909},{1920,1200},{1280,800},{2560,1440},{1024,768}}){
                 const Shares s=shares(wh.first,wh.second);
-                auto near=[](double a,double b){return std::abs(a-b)<=b*0.015;};
-                CHECK(near(s.judge,ref.judge) && near(s.info,ref.info));
+                auto is_near=[](double value,double expected){return std::abs(value-expected)<=expected*0.015;};
+                CHECK(is_near(s.judge,ref.judge) && is_near(s.info,ref.info));
             }
         }
         CHECK(town.wide.w==1280); // widescreen info page without a card: the game's own 16:9 screen

@@ -147,7 +147,7 @@ public:
         if(!started_ && queued>=std::min(target,start_level)){
             hr=device_.start();
             if(FAILED(hr)){fail(hr);return;}
-            started_=true;
+            started_=has_played_=true;
         }
         if(now-reported_>=std::chrono::seconds(60)){report("periodic");reported_=now;}
     }
@@ -270,10 +270,17 @@ private:
         limit_=capacity;
     }
     void fail(HRESULT hr){
+        const bool was_open=limit_!=0;
         device_.close(); // Includes partially initialized devices.
         active_=started_=playing_=false;
         limit_=0;
-        if(hr==AUDCLNT_E_DEVICE_INVALIDATED || hr==HRESULT_FROM_WIN32(ERROR_NOT_FOUND)){
+        const bool is_gone=hr==AUDCLNT_E_DEVICE_INVALIDATED || hr==HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+        // An output that has played comes back after any error (sleep, other headphones, the sound service starting
+        // again). One that never worked is not tried again.
+        if(is_gone || has_played_){
+            if(was_open && !is_gone)
+                std::fprintf(stderr,"DEV_WINDOW_AUDIO lost hr=0x%08lx\n",
+                             static_cast<unsigned long>(static_cast<uint32_t>(hr)));
             // The next focused presentation retries the current default output.
             retry_at_=Clock::now()+std::chrono::seconds(1);
             return;
@@ -289,6 +296,7 @@ private:
     unsigned cushion_=0;
     DevWindowReadAudio read_=nullptr;
     UINT32 limit_=0;
+    bool has_played_=false; // the device has started at least once
     bool active_=false,started_=false,playing_=false,measured_=false,rearm_=false;
     double rate_ratio_=1.0,window_frames_=0;
     Stretcher stretch_;

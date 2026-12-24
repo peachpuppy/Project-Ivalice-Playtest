@@ -81,9 +81,9 @@ inline ItemList items(const Ram& r,const Parts& parts){
     if(!parts.ok || !parts.open(item_list))return own;
     // The step says nothing by itself: Change Equipment is at 1 or 2, but at 0 for some pictures after its jobs with the
     // list up (4626), and the Item List goes from 0 to 1 after Item Info, the jobs and back (9315).
-    const bool menu=r.u32(equipment_step)==0 && (parts.line[page_line]==0x23 || r.u32(input_window)!=0);
+    const bool is_unit_menu=r.u32(equipment_step)==0 && (parts.line[page_line]==0x23 || r.u32(input_window)!=0);
     const bool is_for_item_list=r.u32(item_use)==2;
-    own.open=is_for_item_list || (menu && parts.up(item_list));
+    own.open=is_for_item_list || (is_unit_menu && parts.up(item_list));
     own.list=own.open && parts.up(item_list);own.info=own.open && parts.up(item_info);
     const uint32_t line_state=parts.line_state[info_line];
     const bool line_goes=(line_state&4)==0 || (is_for_item_list && (line_state&0x100)!=0);

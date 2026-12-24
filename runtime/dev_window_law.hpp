@@ -70,7 +70,7 @@ struct Font {
         if(cps.size()<count)return false;
         image.assign(img,img+in);width.assign(w+2,w+2+count);cps.resize(count);chars=std::move(cps);
         for(unsigned i=0;i<count;++i){ // every glyph record inside the image
-            const unsigned o=u32(2+4u*i);
+            const size_t o=u32(2+4u*i);
             if(o+4>in || o+image[o]>in || image[o]<4){image.clear();width.clear();chars.clear();return false;}
         }
         return true;
@@ -289,7 +289,12 @@ inline State read(const Ram& r,uint32_t charset,const Assets& a,const std::strin
         decode(r,charset,reinterpret_cast<const uint8_t*>(p.data()),p.size(),s.grant,text_cap);
     }
     uint64_t k=1469598103934665603ull;
-    for(const char* t:{s.objective,s.law,s.grant})for(;*t;++t){k^=static_cast<uint8_t>(*t);k*=1099511628211ull;}
+    for(const char* text:{s.objective,s.law,s.grant}){
+        for(;*text;++text){
+            k^=static_cast<uint8_t>(*text);
+            k*=1099511628211ull;
+        }
+    }
     s.key=k^static_cast<uint64_t>(s.forbidden)<<8^static_cast<uint64_t>(s.privilege)<<16;
     s.ok=s.objective[0]!=0;
     return s;

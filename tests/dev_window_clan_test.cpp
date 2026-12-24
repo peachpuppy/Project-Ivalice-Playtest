@@ -50,6 +50,23 @@ static void check_loot_scroll_bar_is_whole() {
     CHECK(row[end_of_arrow] == rim);
 }
 
+// A piece that begins or ends outside of a picture is cut there. The next row and what lies behind the picture stay.
+static void check_drawing_stays_inside() {
+    constexpr uint32_t paper_color = 0x112233, ink = 0xdfd7cf;
+    const std::vector<uint32_t> screen(256 * 192, ink);
+    std::vector<uint32_t> canvas(static_cast<size_t>(width) * height, paper_color);
+    const auto count_ink = [&] { return std::count(canvas.begin(), canvas.end(), ink); };
+
+    copy(screen.data(), {{0, 0, 20, 4}, width - 5, height - 2}, canvas);
+    CHECK(count_ink() == 5 * 2);
+    copy(screen.data(), {{250, 190, 20, 4}, 100, 100}, canvas);
+    CHECK(count_ink() == 5 * 2 + 6 * 2);
+    band(canvas, -3, -1, 8, 2, ink);
+    CHECK(count_ink() == 5 * 2 + 6 * 2 + 5);
+    ledger_ink(screen.data(), {0, 0, 30, 1}, width - 1, 50, canvas, [](uint32_t) { return true; });
+    CHECK(count_ink() == 5 * 2 + 6 * 2 + 5 + 1);
+}
+
 // Pieces right of the screen centre are read at their DS column, and a line across the centre keeps
 // the break it had when the 16:9 picture left out column 128 (dev_wide_clip.hpp).
 static void check_ds_columns(){
@@ -515,6 +532,7 @@ static void test_clan_symbol_is_whole_in_every_colour() {
 }
 
 int main(){
+    check_drawing_stays_inside();
     check_loot_scroll_bar_is_whole();
     test_clan_symbol_is_whole_in_every_colour();
     check_ds_columns();

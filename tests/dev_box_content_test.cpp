@@ -33,7 +33,7 @@ constexpr int sign_size = 12;
 
 constexpr Rect found_box{4, 6, 248, 52}; // as message_box() finds it, with the light line and the corners
 constexpr Rect sign{36, 25, sign_size, sign_size};
-constexpr Rect word{8, 10, 40, 9};
+constexpr Rect word_place{8, 10, 40, 9};
 
 void fill(Picture& screen, Rect area, uint32_t colour) {
     for (int y = area.y; y < area.y + area.h; ++y) {
@@ -47,8 +47,8 @@ Picture screen_with_help() {
     fill(screen, {found_box.x, found_box.y, found_box.w, 1}, light_line);
     fill(screen, {found_box.x, found_box.y, 1, found_box.h}, light_line);
     fill(screen, {found_box.x + found_box.w - 1, found_box.y + found_box.h - 1, 1, 1}, corner);
-    fill(screen, word, outline);
-    fill(screen, {word.x + 1, word.y + 1, word.w - 2, word.h - 2}, letter);
+    fill(screen, word_place, outline);
+    fill(screen, {word_place.x + 1, word_place.y + 1, word_place.w - 2, word_place.h - 2}, letter);
     for (int row = 0; row < sign_size; ++row) {
         fill(screen, {sign.x, sign.y + row, sign.w, 1}, sign_colours[row % 6]);
     }
@@ -63,7 +63,7 @@ void check_page(const Picture& page) {
     for (uint32_t colour : sign_colours) {
         CHECK(count(page, colour) == sign_size * sign_size / 6);
     }
-    CHECK(count(page, letter) == (word.w - 2) * (word.h - 2));
+    CHECK(count(page, letter) == (word_place.w - 2) * (word_place.h - 2));
     CHECK(count(page, corner) == 0);
     CHECK(count(page, scene) == 0);
 }

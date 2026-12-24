@@ -110,6 +110,9 @@ private:
 
     Jump describe(const Change& change, Page page, int stood) const {
         const int size = static_cast<int>(last_.size());
+        if (size == 0) {
+            return {};
+        }
         const int one_way = std::max(change.darker, change.strong - change.darker);
         const bool is_nearly_whole_page = change.any * 10 > size * 9;
         const bool is_one_way = one_way * 20 > change.strong * 19;

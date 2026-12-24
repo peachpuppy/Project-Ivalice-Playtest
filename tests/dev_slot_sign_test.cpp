@@ -210,8 +210,11 @@ int main(){
             Seen s;Canvas asked=source,c;viewer_clan::Layout hits;std::vector<uint32_t> wide(stride*192,0x558e86);
             see(s,memory,source,&wide);
             const int bx=(stride-box_w)/2;
-            const auto put=[&](int x,int y,int w,int h,uint32_t v){
-                for(int j=y;j<y+h;++j)for(int i=x;i<x+w;++i){wide[j*stride+i]=v;if(i>=43 && i<299)asked[j*256+i-43]=v;}
+            const auto put=[&](int x,int y,int columns,int rows,uint32_t v){
+                for(int j=y;j<y+rows;++j)for(int i=x;i<x+columns;++i){
+                    wide[j*stride+i]=v;
+                    if(i>=43 && i<299)asked[j*256+i-43]=v;
+                }
             };
             put(bx,66,box_w,52,0x963c2c);
             for(int n=0;n<3;++n)for(int i=0;i<box_w-20;i+=6)put(bx+4+i,70+16*n,3,9,0xdfd7cf);
@@ -251,7 +254,7 @@ int main(){
             Seen s;Canvas asked=source,c;viewer_clan::Layout hits;
             see(s,memory,source);
             const int box_w=std::max({q.line[0],q.line[1],q.line[2]})+12,box_h=36+16*q.lines,bx=(256-box_w)/2;
-            const auto put=[&](int x,int y,int w,int h,uint32_t v){for(int j=y;j<y+h;++j)for(int i=x;i<x+w;++i)asked[j*256+i]=v;};
+            const auto put=[&](int x,int y,int columns,int rows,uint32_t v){for(int j=y;j<y+rows;++j)for(int i=x;i<x+columns;++i)asked[j*256+i]=v;};
             put(bx,66,box_w,box_h,0x963c2c);
             // Each text in its own colour, so that it can be counted.
             const auto tone=[](int n){return 0xd0d000u+uint32_t(n);};

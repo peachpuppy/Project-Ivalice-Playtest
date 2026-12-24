@@ -9,7 +9,7 @@ a ROM.** You build the game yourself from a copy of a cartridge you own.
 
 ## Easiest: the Windows playtest package
 
-Extract **Project-Ivalice-Playtest.zip** into a new folder. Run `Setup.cmd`, select your own
+Extract **Project-Ivalice-Playtest.zip** into a new folder that you can write to, for example on the Desktop. Run `Setup.cmd`, select your own
 supported game dump, then launch `Project Ivalice (Standard).exe` or try the experimental
 `Project Ivalice (Widescreen).exe`. Setup bundles the compiler, Python and translator.
 A fresh install usually takes 20 to 30 minutes on our test laptop. Your time will vary.
@@ -132,7 +132,7 @@ and says so.
 
 ## SteamOS / Linux
 
-The v0.4.7 game source passes all 290 of its automatic tests on native Linux in a developer environment.
+The v0.4.8 game source passes all 294 of its automatic tests on native Linux in a developer environment.
 The Windows ZIP does not include a Linux installer. Physical controls, touch and audible
 sound on a SteamOS handheld still need testing on this version.
 
@@ -160,5 +160,5 @@ Please never attach ROMs or other game files.
 - Only the North American version of the game is supported.
 - Speed: most scenes run at full speed. Busy enemy turns in battle can still slow down briefly
   on slower CPUs.
-- The widescreen layout is still being extended. Some screens (fitting room, some cutscenes)
+- The widescreen layout is still being extended. Some screens (for example some cutscenes)
   still show the original framing.

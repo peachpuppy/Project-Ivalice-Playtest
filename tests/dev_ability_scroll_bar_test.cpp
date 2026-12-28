@@ -1,14 +1,11 @@
 // The scroll bar beside the list of Set Abilities and beside the choices for a reaction or passive ability: the game's
 // own, with both arrows. Authored pixels only. Their places are measured on the DS in English, French and Spanish.
-#if defined(_MSC_VER) && !defined(__clang__)
-// MSVC 14.52 crashes optimizing this test translation unit in Release builds.
-#pragma optimize("", off)
-#endif
 #include "dev_ability_pages.hpp"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <vector>
 
 using namespace viewer_ability_cards;
@@ -98,10 +95,16 @@ static viewer_law::Assets test_assets() {
     return assets;
 }
 
+// Avoid compiling two static aggregate initializers for the same empty unit.
+static const viewer_fitting_room::Tracker& empty_unit() {
+    static const auto unit = std::make_unique<viewer_fitting_room::Tracker>();
+    return *unit;
+}
+
 // The list of Set Abilities with `count` sets.
 static Canvas draw_sets(const Screens& screens, int count, int row, Layout& hits) {
     static const viewer_law::Assets assets = test_assets();
-    static const viewer_fitting_room::Tracker unit;
+    const auto& unit = empty_unit();
     Canvas canvas(wide * high, 0);
     std::vector<uint32_t> scratch;
     viewer_jobs::UnitMenuState page;
@@ -194,7 +197,7 @@ static void test_cursor_moves_nothing_beside_the_sets() {
 static Canvas draw_choices(Language language, int count, int chosen, Layout& hits, const pages::Places& places,
                            int name_columns = 60) {
     static const viewer_law::Assets assets = test_assets();
-    static const viewer_fitting_room::Tracker unit;
+    const auto& unit = empty_unit();
     const Screens screens = set_list(language, count, chosen, name_columns);
     viewer_ability_info::Page page;
     page.kind = viewer_ability_info::Page::reaction;

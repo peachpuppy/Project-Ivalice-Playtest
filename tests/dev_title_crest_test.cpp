@@ -36,8 +36,8 @@ static void check_v3(){
     auto bad=v3_file(600,420,20,30,2,art_color);bad.pop_back();CHECK(!TitleCrest{}.load_bytes(bad));
     auto off=v3_file(600,420,400,30,2,art_color);CHECK(!TitleCrest{}.load_bytes(off));   // text block outside the art
     auto far=v3_file(600,420,0x7fffffff,30,2,art_color);CHECK(!TitleCrest{}.load_bytes(far)); // so far that the sum is negative
-    // legacy art still loads
-    CHECK(TitleCrest{}.load_bytes(std::vector<uint8_t>((6+1024*576)*4,0)));
+    // The first version's file (six check values, then a picture without a header) is no title art any more.
+    CHECK(!TitleCrest{}.load_bytes(std::vector<uint8_t>((6+1024*576)*4,0)));
     std::vector<uint32_t> upper(256*192,teal),lower(256*192,teal);
     auto put=[&](int x0,int x1,int y0,int y1,uint32_t c){for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x)lower[static_cast<size_t>(y*256+x)]=c;};
     put(108,150,101,109,cyan);          // New Game (not selected)
@@ -105,11 +105,6 @@ int main(){
     CHECK(level({0xd8784f,0xe89060,0xffffff,0x904020,0xd8784f,0xe89060})==0);
     // Two check pixels clearly wrong: not the title.
     CHECK(level({0xffffff,0x000000,0x55967d,0x145565,0x0c556d,0x6da686})==0);
-    // Paper is recognised before and during the fade.
-    const uint32_t paper=0x5a9a6a; // green-dominant menu paper
-    CHECK(title_crest::paper(paper,256));
-    CHECK(title_crest::paper(title_crest::dim(paper,128),128));
-    CHECK(!title_crest::paper(0xffffff,256));
     std::puts("dev_title_crest: shimmer, fades, other screens PASS");
     return 0;
 }

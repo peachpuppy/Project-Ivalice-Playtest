@@ -41,6 +41,11 @@
 #include "dev_hidden_window.hpp"
 #include "dev_message_layer.hpp"
 #include "dev_page_messages.hpp"
+#include "dev_shown_page.hpp"
+#include "dev_menu_cards.hpp"
+#include "dev_merchant_cards.hpp"
+#include "dev_window_battle_panel.hpp"
+#include "dev_window_watchers.hpp"
 #include "dev_jobs_cards.hpp"
 #include "dev_selected_unit_view.hpp"
 #include "dev_party_equipment_view.hpp"
@@ -65,6 +70,7 @@
 #include "dev_window_roster.hpp"
 #include "dev_make_way.hpp"
 #include "dev_window_names.hpp"
+#include "dev_job_resume.hpp"
 #include "dev_window_weak.hpp"
 #include "dev_window_controls.hpp"
 #include "dev_window_controls_win32.hpp"
@@ -86,7 +92,7 @@
 #include <vector>
 
 // Real-time pacing that drops (never catches up) debt after slow stretches;
-// only held Tab runs faster than real time.
+// only held Tab or an unmapped R2 runs faster than real time.
 using ViewerPacing=viewer_pacing::Pacer<>;
 
 // Where the time of one painted frame goes (only while IVALICE_DEV_PERF=1; printed as
@@ -110,6 +116,11 @@ static void split_add(uint64_t PresentSplit::*field,uint64_t begin){
     if(active_split && begin)active_split->*field+=dev_perf_clock()-begin;
 }
 
+using namespace viewer_shown_page;
+using namespace viewer_menu_cards;
+using namespace viewer_merchant_cards;
+using namespace viewer_window_watchers;
+
 struct DevWindow {
     HWND handle=nullptr;
     viewer_capture::ClientFrames captures;
@@ -120,6 +131,8 @@ struct DevWindow {
     HGDIOBJ original_bitmap=nullptr;
     int backing_width=0,backing_height=0;
     viewer_layout::Rect last_single_box{};
+    bool has_last_picture() const { return last_single_box.w > 0; }
+    void forget_page_picture() { last_single_box = {}; }
     bool closing=false;
     uint32_t held=0,pad_buttons=0; // held = keyboard | gamepads
     bool down[256]{};
@@ -288,198 +301,50 @@ struct DevWindow {
     std::unique_ptr<viewer_gpu::Presenter> gpu;
     HDC gpu_dc=nullptr;
     PresentSplit split;
-};
-static bool single_screen(const DevWindow* window){return window->layout.mode==viewer_layout::Mode::single;}
-// v0.4.3 (owner, decision 3 "Delete"): the widescreen HUD layout is the only single-screen layout.
-static bool hud_mode(const DevWindow* window){return single_screen(window);}
-static bool bidding_view(const DevWindow* window){
-    return window->bidding_page!=viewer_auction_bidding::Presentation::native && window->bidding_page!=viewer_auction_bidding::Presentation::both && window->wide_mode && hud_mode(window);
-}
-static bool clan_prototype(const DevWindow* window){
-    return window->clan_menu_prototype && hud_mode(window) && window->clan_transition.visible && !window->layout.info;
-}
-static bool system_panel(const DevWindow* window){
-    return window->system_page!=DevWindow::SystemPage::none && viewer_clan::is_drawn(window->system_canvas) &&
-           window->wide_mode && hud_mode(window) && !window->layout.info;
-}
-// Save, Load, Config: a page for the whole window. The popups of the System menu leave the map around them.
-static bool has_whole_system_page(const DevWindow* window) {
-    return system_panel(window) && window->system_page != DevWindow::SystemPage::menu &&
-           window->system_page != DevWindow::SystemPage::overlay;
-}
-static bool shop_card(const DevWindow* window){
-    return window->shop_cards.visible && !window->layout.info && hud_mode(window);
-}
-static bool trials_view(const DevWindow* window){
-    return window->trials_visible && window->wide_mode && hud_mode(window) && !window->layout.info;
-}
-static bool is_trials_page_moving(const DevWindow* window){
-    return window->trials_movement.movement.is_moving() && window->wide_mode && hud_mode(window) && !window->layout.info;
-}
-static bool house_view(const DevWindow* window){
-    return window->house_card.visible && window->wide_mode && hud_mode(window) && !window->layout.info;
-}
-static bool pub_view(const DevWindow* window){
-    return window->pub_cards.visible && window->wide_mode && hud_mode(window) && !window->layout.info;
-}
-struct MenuView {
-    const std::vector<uint32_t>* canvas=nullptr;
-    const viewer_clan::Layout* hits=nullptr;
-};
-static bool holding_menu_parent(const DevWindow* window){
-    if(!window->wide_mode || !hud_mode(window) || window->layout.info)return false;
-    if(bidding_view(window))return window->bidding_page==viewer_auction_bidding::Presentation::hold && !window->bidding_has_picture;
-    if(window->fitting_cards.visible)return window->fitting_cards.page==viewer_fitting_cards::Page::opening;
-    if(window->ability_cards.holding_parent || window->party_equipment.holding_parent ||
-       window->selected_unit.holding_parent)return true;
-    return window->item_cards.hold_previous_parent;
-}
-// A soft reset has begun and the game has not drawn a picture since (viewer_hud::Restart): no page of ours, no held picture.
-static bool screens_white(const DevWindow* window){
-    return window->wide_mode && hud_mode(window) && window->restart.on;
-}
-// A page is unsure for a moment: the last finished picture stays and takes no click (dev_page_guard.hpp).
-static bool is_page_held(const DevWindow* window) {
-    return window->page_guard.is_holding() && !window->layout.info && !screens_white(window);
-}
-// A page of ours asks for the last finished picture while it opens or leaves.
-static bool page_keeps_picture(const DevWindow* window){
-    return viewer_unit_info::still_picture(holding_menu_parent(window),
-        window->selected_unit.entering || window->selected_unit.leaving ||
-        (window->item_cards.hold_previous_parent && window->unit_view.last_id>viewer_unit_info::plain_id),window->unit_view) && !screens_white(window);
-}
-// The last finished picture stays on screen: nothing is drawn this frame.
-static bool still_picture(const DevWindow* window) {
-    return page_keeps_picture(window) || is_page_held(window);
-}
-// The Bazaar's card on its way over the live shop or off it (viewer_bazaar::State::above).
-static bool bazaar_sliding(const DevWindow* window){
-    return window->bazaar_cards.visible && window->bazaar_cards.above && window->wide_mode && hud_mode(window) &&
-           !window->layout.info;
-}
-// The Bazaar's "A new item is available" page: its cards lie over the shop drawn without the game's own windows, so
-// they show from the first picture that was drawn so.
-static bool new_item_page(const DevWindow* window){
-    return window->new_item.page && window->wide_mode && hud_mode(window) && !window->layout.info;
-}
-static bool new_item_view(const DevWindow* window){return new_item_page(window) && window->new_item.visible && window->frame_presented==5;}
-// The cards that are ready this frame (no held picture; see menu_view).
-static MenuView open_menu_view(const DevWindow* window){
-    if(window->bazaar_cards.visible && !window->bazaar_cards.above && window->wide_mode && hud_mode(window) && !window->layout.info)
-        return {&window->bazaar_cards.canvas,&window->bazaar_cards.hits};
-    if(window->dispatch.visible)return {&window->dispatch.canvas,&window->dispatch.hits};
-    if(bidding_view(window) && !window->layout.info){
-        using Page=viewer_auction_bidding::Presentation;
-        const auto& card=window->bidding_card;
-        if(window->bidding_page==Page::live || window->bidding_current)return {&card.canvas,&card.hits};
-        return {holding_menu_parent(window)?nullptr:&window->bidding_fade,&card.hits};
+
+    // Asked for by dev_menu_cards.hpp.
+    void cancel_pointer() {
+        touch.cancel();
+        if (GetCapture() == handle) {
+            ReleaseCapture();
+        }
     }
-    if(holding_menu_parent(window)){
-        static const viewer_clan::Layout no_targets{};
-        return {window->fitting_cards.visible && window->last_single_box.w<=0?&window->fitting_cards.canvas:nullptr,&no_targets};
+    void toggle_law() {
+        law_open = !law_open;
+        hud.law_auto = 0;
+        law_cards.popup.left = 0;
+        InvalidateRect(handle, nullptr, FALSE);
     }
-    if(window->fitting_cards.visible && window->wide_mode && hud_mode(window) && !window->layout.info)
-        return {&window->fitting_cards.canvas,&window->fitting_cards.hits};
-    if(window->jobs_cards.visible && window->wide_mode && hud_mode(window) && !window->layout.info)
-        return {&window->jobs_cards.canvas,&window->jobs_cards.hits};
-    if(window->ability_cards.visible && window->wide_mode && hud_mode(window) && !window->layout.info)
-        return {&window->ability_cards.picture(),&window->ability_cards.hits};
-    if(window->party_equipment.visible && window->wide_mode && hud_mode(window) && !window->layout.info)
-        return {&window->party_equipment.canvas,&window->party_equipment.hits};
-    if(clan_prototype(window))return {&window->clan_transition.canvas,&window->clan_transition.hits};
-    if(shop_card(window))return {&window->shop_cards.canvas,&window->shop_cards.hits};
-    if(window->item_cards.visible && window->wide_mode && hud_mode(window) && !window->layout.info)
-        return {&window->item_cards.canvas,&window->item_cards.hits};
-    if(window->selected_unit.visible && window->wide_mode && hud_mode(window) && !window->layout.info)
-        return {&window->selected_unit.canvas,&window->selected_unit.hits};
-    if(trials_view(window))return {&window->trials_card.canvas,&window->trials_card.hits};
-    if(house_view(window))return {&window->house_card.canvas,&window->house_card.hits};
-    if(window->plain_roster.visible && window->wide_mode && hud_mode(window) && !window->layout.info)
-        return {&window->plain_roster.canvas,&window->plain_roster.hits};
-    return {};
-}
-// The open card, once it has a picture. Until then the game's own screens are shown.
-static MenuView ready_menu_view(const DevWindow* window){
-    const MenuView card=open_menu_view(window);
-    return card.canvas && !viewer_clan::is_drawn(*card.canvas)?MenuView{}:card;
-}
-// QA only (IVALICE_DEV_CARD_DROP): inside a chosen frame range a ready Shop / Fitting Room card
-// counts as not ready, so a test run can show what the window does when such a card drops out.
-static MenuView live_menu_view(const DevWindow* window){
-    const MenuView ready=ready_menu_view(window);
-    if(window->card_drop_now && (ready.canvas==&window->shop_cards.canvas || ready.canvas==&window->fitting_cards.canvas))
-        return {};
-    return ready;
-}
-// Shop Buy/Sell and the fitting room: list or scene at the left, a drawn panel at the right.
+
+    // Asked for by dev_merchant_cards.hpp: one line for each change of why the Unit Menu's card is shown or not.
+    void log_unit_card(bool has_other_card, uint64_t frame) {
+        const int why = has_other_card ? 13 : selected_unit.why;
+        const int state = why * 4 + (selected_unit.visible ? 2 : 0) + (fitting.fade >= 256 ? 1 : 0);
+        if (state == logged_unit_card) {
+            return;
+        }
+        logged_unit_card = state;
+        std::fprintf(stderr, "DEV_WINDOW_UNIT_CARD why=%d visible=%d fade=%d active=%d unit_menu=%d step=%d frame=%llu\n",
+                     why, selected_unit.visible ? 1 : 0, fitting.fade, fitting.active ? 1 : 0,
+                     fitting.unit_menu ? 1 : 0, static_cast<int>(fitting.step),
+                     static_cast<unsigned long long>(frame));
+    }
+};
 // v0.4.1: the 16:9 box the single-screen layouts use (the whole client area otherwise).
 static viewer_layout::Rect layout_box(const DevWindow* window,RECT area){
     if(!hud_mode(window))return {0,0,static_cast<int>(area.right),static_cast<int>(area.bottom)};
     return viewer_hud::layout_box(static_cast<int>(area.right),static_cast<int>(area.bottom));
 }
-static bool merchant_layout(const DevWindow* window){
-    return window->shop_panel && (window->shop.reserve_layout() || window->fitting.active);
-}
-// v0.4.3: this frame's inputs to the one presentation rule (dev_window_card_owner.hpp). Game state
-// only: the merchant visit and the Fitting Room owner come from guest memory.
-static viewer_card_owner::Frame merchant_frame(const DevWindow* window){
-    using viewer_card_owner::Family;
-    viewer_card_owner::Frame f;
-    f.hud=hud_mode(window);
-    f.classic=window->wide_mode && f.hud && window->layout.info;
-    const MenuView live=live_menu_view(window);
-    f.card=live.canvas!=nullptr;
-    f.card_family=live.canvas==&window->shop_cards.canvas?Family::shop:
-                  live.canvas==&window->fitting_cards.canvas?Family::fitting:Family::none;
-    f.merchant=merchant_layout(window);
-    f.battle=viewer_hud::battle_view(window->hud,static_cast<int>(window->wide_w));
-    f.holding_parent=holding_menu_parent(window);
-    f.shop_visit=window->shop.visit.list!=0;
-    f.fitting_room=window->fitting_room_owner;
-    f.shop_list=window->shop.active && !window->shop.visit.list;
-    f.unit_page=window->fitting.active;
-    return f;
-}
-static viewer_card_owner::Show merchant_show(const DevWindow* window){
-    return viewer_card_owner::decide(merchant_frame(window),window->held_family);
-}
-// The card on screen: a ready card, else the held Shop / Fitting Room picture (no touch targets).
-static MenuView page_view(const DevWindow* window){
-    const MenuView live=live_menu_view(window);
-    if(window->unit_view.use){
-        static const viewer_clan::Layout no_targets{};
-        return {&window->unit_view.out,window->unit_view.live_card && live.hits?live.hits:&no_targets};
-    }
-    if(window->unit_view.game)return {}; // a Unit Info card whose rows still show the game's windows: the game's picture
-    if(live.canvas)return live;
-    if(!window->held_card.empty() && merchant_show(window)==viewer_card_owner::Show::held){
-        static const viewer_clan::Layout no_targets{};
-        return {&window->held_card,&no_targets};
-    }
-    return live;
-}
-// The card with the game's messages over it that it does not show itself (dev_message_layer.hpp).
-static MenuView menu_view(const DevWindow* window) {
-    const MenuView page = page_view(window);
-    if (page.canvas && window->messages.picture()) {
-        return {window->messages.picture(), &window->messages.hits()};
-    }
-    return page;
-}
 // With everything of ours, also what makes way for a window of the game at the moment.
 static viewer_hud::Plan whole_hud_plan(const DevWindow* window,RECT area){
     viewer_hud::Plan p=viewer_hud::plan(area.right,area.bottom,window->hud,window->layout.info,window->law_open,static_cast<int>(window->wide_w),&window->ui);
-    // v0.4.3: the drawn page's geometry only where it is still the design (battle Unit Info; no longer party
-    // Unit Info, and the non-widescreen layouts with their list-left geometry are gone); a carded menu or the
-    // game's own screen keeps the normal 16:9 plan (dev_window_card_owner.hpp).
-    if(merchant_layout(window) && viewer_card_owner::legacy_geometry(merchant_show(window))){
-        const viewer_shop::Layout L=viewer_shop::layout(area.right,area.bottom);
-        // v0.4 (owner): inside a battle (battle Unit Info) the 16:9 battlefield stays put and the
-        // drawn page lies over it.
-        if(L.ok() && p.wide.w>0 && viewer_hud::battle_view(window->hud,static_cast<int>(window->wide_w))){
+    // A carded menu or the game's own screen keeps the normal 16:9 plan (dev_window_card_owner.hpp).
+    if(merchant_layout(window) && viewer_card_owner::shows_battle_panel(merchant_show(window))){
+        const auto scale = viewer_fitting_room::panel_scale(area.right, area.bottom);
+        if(scale.ok() && p.wide.w>0 && viewer_hud::battle_view(window->hud,static_cast<int>(window->wide_w))){
             // Battle Unit Info (owner): one wide panel over the field's bottom-left, at the roster page's
             // scale; the game's description box and UNIT MENU stay visible, its nameplate behind it.
-            if (window->fitting.active) p.cover = viewer_fitting_room::battle_page_rect(p.wide,L.pw,L.panel.h,L.ph);
+            if (window->fitting.active) p.cover = viewer_fitting_room::battle_page_rect(p.wide, scale);
         }
     }
     p.panels=window->place_card.cover(area.right,area.bottom);
@@ -522,7 +387,7 @@ static viewer_layout::Point single_touch(const DevWindow* window,RECT area,int x
     }
     if(const auto card=menu_view(window);card.hits)
         return viewer_clan::touch(*card.hits,area.right,area.bottom,x,y);
-    if(window->wide_mode && !window->layout.info && window->title_crest.shown && window->title_crest.wide.valid()){
+    if(window->wide_mode && !window->layout.info && window->title_crest.shown){
         // Widescreen title (v3): the game's menu sits at its own place in the 16:9 picture.
         const TitleWide& t=window->title_crest.wide;
         const viewer_layout::Rect r=viewer_layout::fit_aspect(0,0,area.right,area.bottom,16,9);
@@ -1047,31 +912,12 @@ static void draw_moving_trials_page(DevWindow* window,Canvas& dc,RECT area,const
     }
     draw_overlay(dc,area,page.canvas,viewer_pub_trials::opening_colour);
 }
-// Owner decision (2026-12-06): in widescreen, R3 / I shows a clean "classic" view of the
-// game's two original screens side by side, with no widescreen panels or older drafts.
-static bool classic_view(const DevWindow* window){
-    return window->wide_mode && hud_mode(window) && (window->layout.info || window->party_equipment.native_pair || window->dispatch.native_pair || window->pub_cards.native_pair ||
-           window->ability_cards.native_page || window->new_item.native_pair || window->item_cards.native_pair ||
-           viewer_selected_unit::is_inside_recruit({window->guest_ram}) ||
-           window->clan_transition.native_pair || window->messages.has_unreadable_message() || window->bidding_page==viewer_auction_bidding::Presentation::both || window->has_doubt);
-}
-// Both DS screens are really on the window, not only wanted by a page that is unsure for a moment. The runtime asks this
-// one: while the last picture stays, it goes on drawing for 16:9, so nothing starts from a wrong place afterwards.
-static bool shows_both_screens(const DevWindow* window) {
-    return classic_view(window) && !is_page_held(window);
-}
-// The two 256x192 screens side by side, as large as fits the client area (whole window).
-static void classic_rects(RECT area,viewer_layout::Rect& top,viewer_layout::Rect& bottom){
-    const viewer_layout::Rect r=viewer_layout::fit_aspect(0,0,area.right,area.bottom,512,192);
-    top={r.x,r.y,r.w/2,r.h};
-    bottom={r.x+r.w/2,r.y,r.w-r.w/2,r.h};
-}
 // The painter receives the fitted 16:9 box. Pointer messages use client
 // coordinates, which also include the margin on 16:10 and ultrawide screens.
 static viewer_layout::Rect classic_touch_rect(const DevWindow* window,RECT client){
     const auto box=layout_box(window,client);
     viewer_layout::Rect top,bottom;
-    classic_rects(RECT{0,0,box.w,box.h},top,bottom);
+    viewer_layout::classic_rects(box.w, box.h, top, bottom);
     bottom.x+=box.x;bottom.y+=box.y;
     return bottom;
 }
@@ -1108,7 +954,7 @@ static void compose_single(DevWindow* window,Canvas& dc,RECT area){
     const uint32_t* lower=window->pixels.data()+256u*192u;
     if(classic_view(window)){
         fill_black(dc,area);
-        viewer_layout::Rect top,bottom;classic_rects(area,top,bottom);
+        viewer_layout::Rect top,bottom;viewer_layout::classic_rects(area.right, area.bottom, top, bottom);
         stretch_crisp(dc,top.x,top.y,top.w,top.h,upper,256,0,0,256,192);
         stretch_crisp(dc,bottom.x,bottom.y,bottom.w,bottom.h,lower,256,0,0,256,192);
         draw_notice(window,dc,0,0,area.right,area.bottom);
@@ -1167,26 +1013,10 @@ static void compose_single(DevWindow* window,Canvas& dc,RECT area){
     }
     const viewer_card_owner::Show show=merchant_show(window);
     if(window->wide_mode && !window->layout.info && window->title_crest.shown){
-        auto& crest=window->title_crest;
-        if(crest.wide.valid()){
-            // v3: background + crest art, the game's shimmer and lettering, composed once per game frame.
-            const viewer_layout::Rect r=viewer_layout::fit_aspect(0,0,area.right,area.bottom,16,9);
-            BITMAPINFO image{};
-            image.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
-            image.bmiHeader.biWidth=crest.wide.w;image.bmiHeader.biHeight=-crest.wide.h;
-            image.bmiHeader.biPlanes=1;image.bmiHeader.biBitCount=32;image.bmiHeader.biCompression=BI_RGB;
-            (void)image;stretch_crisp(dc,r.x,r.y,r.w,r.h,crest.wide.frame.data(),crest.wide.w,0,0,crest.wide.w,crest.wide.h);
-            draw_notice(window,dc,0,0,area.right,area.bottom);
-            draw_quit_hold(window,dc,0,0,area.right,area.bottom);
-            return;
-        }
-        crest.update(lower);
-        const int width=plan.main.w*4/3;
-        BITMAPINFO image{};
-        image.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
-        image.bmiHeader.biWidth=crest.width;image.bmiHeader.biHeight=-crest.height;
-        image.bmiHeader.biPlanes=1;image.bmiHeader.biBitCount=32;image.bmiHeader.biCompression=BI_RGB;
-        (void)image;stretch_crisp(dc,plan.main.x+(plan.main.w-width)/2,plan.main.y,width,plan.main.h,crest.frame.data(),crest.width,0,0,crest.width,crest.height);
+        // Background and crest art, the game's shimmer and lettering, composed once per game frame.
+        const TitleWide& title=window->title_crest.wide;
+        const viewer_layout::Rect r=viewer_layout::fit_aspect(0,0,area.right,area.bottom,16,9);
+        stretch_crisp(dc,r.x,r.y,r.w,r.h,title.frame.data(),title.w,0,0,title.w,title.h);
         draw_notice(window,dc,0,0,area.right,area.bottom);
         draw_quit_hold(window,dc,0,0,area.right,area.bottom);
         return;
@@ -1295,8 +1125,6 @@ static void compose_single(DevWindow* window,Canvas& dc,RECT area){
         const viewer_layout::Rect& home=hud.law_home;
         const int top_edge=hud.anchor.y;
         const int y0=viewer_hud::law_slide_y(home.y,home.h,top_edge,window->law_slide);
-        BITMAPINFO bitmap{};bitmap.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
-        bitmap.bmiHeader.biPlanes=1;bitmap.bmiHeader.biBitCount=32;bitmap.bmiHeader.biCompression=BI_RGB;
         for(int r=0;r<ch;){
             // Rows with the same drawn span go in one copy (the middle rows are one block).
             auto span=[&](int row,int& a,int& b){a=0;b=cw;const uint32_t* q=window->law_card_px.data()+static_cast<size_t>(row)*cw;
@@ -1310,7 +1138,6 @@ static void compose_single(DevWindow* window,Canvas& dc,RECT area){
                 window->law_span_px.resize(static_cast<size_t>(w)*n);
                 for(int j=0;j<n;++j)std::memcpy(window->law_span_px.data()+static_cast<size_t>(j)*w,
                                                 window->law_card_px.data()+static_cast<size_t>(rs+j)*cw+a0,static_cast<size_t>(w)*4);
-                bitmap.bmiHeader.biWidth=w;bitmap.bmiHeader.biHeight=-n;
                 const int sy=std::max(top_edge,y0+rs*home.h/ch);
                 stretch_crisp(dc,home.x+a0*home.w/cw,sy,(b0-a0)*home.w/cw,dy1-sy,window->law_span_px.data(),w,0,0,w,n);
             }
@@ -1340,22 +1167,8 @@ static void compose_single(DevWindow* window,Canvas& dc,RECT area){
             dc.opacity = 255;
         });
     });
-    // Battle Unit Info only. Every other page is a card of its own.
-    if(merchant_layout(window) && hud_mode(window) && viewer_card_owner::legacy_geometry(show)){
-        const viewer_shop::Layout L=viewer_shop::layout(area.right,area.bottom);
-        const bool battle_page=L.ok() && hud.cover.w>0 && window->fitting.active;
-        if(battle_page && window->bpage.redraw){
-            // Battle Unit Info: the wide panel (the page's own blocks), remembered so it can slide out.
-            const int ww=viewer_fitting_room::wide_page_w(L.pw),wh=viewer_fitting_room::wide_page_h;
-            window->bpage_px.assign(static_cast<size_t>(ww)*static_cast<size_t>(wh),0);
-            const viewer_shop::ItemIcons* icons=window->law_assets.icons.ok()?&window->law_assets.icons:nullptr;
-            viewer_fitting_room::render_wide(window->fitting,window->bpage_px.data(),L.pw,L.ph,icons,&window->icon_memory,
-                                             window->law_assets.page_art.ok()?&window->law_assets.page_art:nullptr,&window->law_assets);
-            window->bpage_w=ww;window->bpage_h=wh;
-        }
-        if(battle_page)window->bpage_rect=hud.cover;
-    }
-    if(window->bpage.slide>0 && !window->bpage_px.empty() && hud_mode(window) && hud.wide.w>0){
+    viewer_battle_panel::update(window, show, hud, area.right, area.bottom);
+    if (viewer_battle_panel::is_visible(window, hud)) {
         // v0.4 battle Unit Info panel, sliding in from the field's left edge (and out after it closes).
         const viewer_layout::Rect& r=window->bpage_rect;
         const int x0=viewer_hud::law_slide_y(r.x,r.w,hud.wide.x,window->bpage.slide); // the same eased slide as the Judge card
@@ -1363,8 +1176,6 @@ static void compose_single(DevWindow* window,Canvas& dc,RECT area){
         // field, and the part still left of the field's edge stays hidden.
         const int pw=window->bpage_w,ph=window->bpage_h;
         const int clip=static_cast<int>(static_cast<int64_t>(std::max(0,hud.wide.x-x0))*pw/std::max(1,r.w));
-        BITMAPINFO bitmap{};bitmap.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
-        bitmap.bmiHeader.biPlanes=1;bitmap.bmiHeader.biBitCount=32;bitmap.bmiHeader.biCompression=BI_RGB;
         auto span=[&](int row,int& a,int& b){a=0;b=pw;const uint32_t* q=window->bpage_px.data()+static_cast<size_t>(row)*pw;
             while(a<pw && q[a]==viewer_fitting_room::wide_clear)++a;while(b>a && q[b-1]==viewer_fitting_room::wide_clear)--b;a=std::max(a,clip);};
         for(int row=0;row<ph;){
@@ -1375,14 +1186,12 @@ static void compose_single(DevWindow* window,Canvas& dc,RECT area){
                 window->law_span_px.resize(static_cast<size_t>(w)*n);
                 for(int j=0;j<n;++j)std::memcpy(window->law_span_px.data()+static_cast<size_t>(j)*w,
                                                 window->bpage_px.data()+static_cast<size_t>(row+j)*pw+a0,static_cast<size_t>(w)*4);
-                bitmap.bmiHeader.biWidth=w;bitmap.bmiHeader.biHeight=-n;
                 const int dx0=x0+a0*r.w/pw,dx1=x0+b0*r.w/pw,dy0=r.y+row*r.h/ph,dy1=r.y+row1*r.h/ph;
                 stretch_crisp(dc,dx0,dy0,dx1-dx0,dy1-dy0,window->law_span_px.data(),w,0,0,w,n);
             }
             row=row1;
         }
     }
-    // v0.4.3 (decision 3): no info pop-up is drawn here: with I / R3 on, widescreen shows the classic view (above).
     if (pub_view(window)) {
         const auto* with_messages = window->messages.picture();
         draw_overlay(dc, area, with_messages ? *with_messages : window->pub_cards.canvas, viewer_pub_cards::clear);
@@ -1416,29 +1225,6 @@ static void compose_single(DevWindow* window,Canvas& dc,RECT area){
         if(font)DeleteObject(font);
         SelectObject(dc,GetStockObject(DEFAULT_GUI_FONT));
     }
-    // One readable, contextual hint in the left margin (never over the game);
-    // it replaces the old tiny keyboard legend. Band label: DEPLOY / TURN ORDER.
-    const int text_size=std::max(13,static_cast<int>(area.bottom)/40);
-    HFONT text_font=CreateFontW(-text_size,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
-                                CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_SWISS,L"Segoe UI");
-    HGDIOBJ previous_font=text_font?SelectObject(dc,text_font):nullptr;
-    // Widescreen battle: the side strips are battlefield, not margin.
-    const int margin=hud.wide.w>0?hud.wide.x:plan.main.x;
-    // A temporary 4:3 frame in Widescreen is still part of the same presentation.
-    // Don't flash the old top-screen help in the margins during a fade or warning.
-    // The startup hint and the classic-view control are independent of this text.
-    if(show_hints && !window->wide_mode && margin>=text_size*6){
-        const wchar_t* text=viewer_hud::context_hint(window->hud);
-        RECT help{text_size/2,plan.main.y,margin-text_size/2,area.bottom-text_size/2};
-        RECT measure=help;DrawTextW(dc,text,-1,&measure,DT_WORDBREAK|DT_CALCRECT);
-        help.top=std::max(help.top,help.bottom-(measure.bottom-measure.top));
-        SetTextColor(dc,RGB(185,185,185));
-        // Over the black margin.
-        draw_text(dc,{help.left,help.top,help.right-help.left,help.bottom-help.top},RGB(0,0,0),text,help,DT_WORDBREAK);
-    }
-    if(previous_font)SelectObject(dc,previous_font);
-    if(text_font)DeleteObject(text_font);
-    SelectObject(dc,GetStockObject(DEFAULT_GUI_FONT));
     draw_notice(window,dc,plan.main.x,plan.main.y,plan.main.w,plan.main.h);
     draw_quit_hold(window,dc,plan.main.x,plan.main.y,plan.main.w,plan.main.h);
 }
@@ -1564,32 +1350,8 @@ static bool compose_frame(DevWindow* window,HDC visible,RECT area){
     return true;
 }
 static uint32_t key_button(const DevWindow* window,WPARAM key){return key<256?window->keys[key]:0u;}
-// Keyboard and gamepads merge into one held mask. A newly pressed button is
-// latched for three frames so a short tap is never missed by the guest.
-static void toggle_law(DevWindow* window){
-    window->law_open=!window->law_open;window->hud.law_auto=0;window->law_cards.popup.left=0;
-    InvalidateRect(window->handle,nullptr,FALSE);
-}
-// The open clan page is in the picture on screen (window->clan_layer): not in the two-screen view, not where nothing drew it.
-static bool clan_page_blocks(const DevWindow* window){
-    return window->clan_layer && window->clan_page.blocks() && window->wide_mode && hud_mode(window) && !window->layout.info && !classic_view(window);
-}
-static void cancel_pointer(DevWindow* window);
-// J / L3: the law card in a battle, the clan page on the area map, nothing elsewhere.
-static void card_key(DevWindow* window){
-    if(!hud_mode(window))return;
-    switch(viewer_clan_page::key_target(window->hud.page==viewer_hud::Page::battle,window->clan_layer && window->clan_page.visible())){
-        case viewer_clan_page::Key::law:toggle_law(window);break;
-        case viewer_clan_page::Key::clan:if(window->clan_page.toggle() && window->clan_page.open)cancel_pointer(window);break;
-        case viewer_clan_page::Key::none:break;
-    }
-}
-static void cancel_pointer(DevWindow* window){
-    window->touch.cancel();
-    if(GetCapture()==window->handle)ReleaseCapture();
-}
 static void toggle_info(DevWindow* window){
-    if(bidding_view(window))cancel_pointer(window);
+    if(bidding_view(window))window->cancel_pointer();
     window->map_dial.toggle(window->layout.info);
     InvalidateRect(window->handle,nullptr,FALSE);
 }
@@ -1619,6 +1381,8 @@ static void toggle_fullscreen(DevWindow* window){
         window->placing=false;record_normal(window);
     }
 }
+// Keyboard and gamepads merge into one held mask. A newly pressed button is
+// latched for three frames so a short tap is never missed by the guest.
 static void latch_game_buttons(DevWindow* window,uint32_t mask){
     for(unsigned bit=0;bit<12;++bit)if(mask&(1u<<bit))window->latch_until[bit]=window->frames+3;
 }
@@ -1626,8 +1390,11 @@ static void update_buttons(DevWindow* window){
     uint32_t held=window->pad_buttons;for(unsigned code=0;code<256;++code)if(window->down[code])held|=key_button(window,code);
     uint32_t pressed=held&~window->held,released=window->held&~held;window->held=held;
     // Host-only R2 hold: the same fast-forward as holding Tab.
-    if(pressed&viewer_pad::VIEWER_HOST_FAST){window->audio.suspend();window->pacing.press();}
-    if(released&viewer_pad::VIEWER_HOST_FAST)window->pacing.release();
+    if (pressed & viewer_pad::VIEWER_HOST_FAST) {
+        window->audio.suspend();
+        window->pacing.set_trigger(true);
+    }
+    if (released & viewer_pad::VIEWER_HOST_FAST) window->pacing.set_trigger(false);
     // Host-only pad button (R3). It never reaches the game: see dev_window_poll.
     if((pressed&viewer_pad::VIEWER_HOST_INFO) && single_screen(window))toggle_info(window);
     if(pressed&viewer_pad::VIEWER_HOST_LAW)card_key(window);
@@ -1664,8 +1431,8 @@ static bool audio_audible(const DevWindow* window){
 // loss, around the menu bar's own key loop and around the Controls window, so
 // a key released while the menu had the keyboard never stays "held".
 static void clear_input(DevWindow* window){
-    cancel_pointer(window);
-    window->pacing.release();
+    window->cancel_pointer();
+    window->pacing.clear_holds();
     window->quit_hold.release();
     window->held=0;window->pad_buttons=0;for(auto& down:window->down)down=false;
     for(auto& until:window->latch_until)until=0;
@@ -1851,7 +1618,7 @@ static LRESULT CALLBACK window_proc(HWND handle,UINT message,WPARAM key,LPARAM v
             const bool card=system_panel(window) || bidding_view(window) || menu_view(window).hits;
             if(message==WM_LBUTTONDOWN && window->clan_layer){ // the clan button and its page: the top layer, never a stylus tap
                 const auto hit=window->clan_page.hit(area.right,area.bottom,mouse_x,mouse_y);
-                if(hit==viewer_clan_page::Hit::toggle && window->clan_page.toggle() && window->clan_page.open)cancel_pointer(window);
+                if(hit==viewer_clan_page::Hit::toggle && window->clan_page.toggle() && window->clan_page.open)window->cancel_pointer();
                 if(hit!=viewer_clan_page::Hit::none)return 0;
             }
             if(message==WM_LBUTTONDOWN){
@@ -1863,7 +1630,7 @@ static LRESULT CALLBACK window_proc(HWND handle,UINT message,WPARAM key,LPARAM v
                 }
             }
             if(message==WM_LBUTTONDOWN && !card && hud_mode(window) && hud_plan(window,area).helm.contains(mouse_x,mouse_y)){
-                toggle_law(window);return 0; // the helm plate is a HUD button, not a stylus tap
+                window->toggle_law();return 0; // the helm plate is a HUD button, not a stylus tap
             }
             if(single_screen(window)){
                 const viewer_layout::Point mapped=single_touch(window,area,mouse_x,mouse_y);
@@ -1990,7 +1757,7 @@ static LRESULT CALLBACK window_proc(HWND handle,UINT message,WPARAM key,LPARAM v
                 else if(key==SIZE_RESTORED)window->maximized=false;
             }
             if(key==SIZE_MINIMIZED){
-                cancel_pointer(window);
+                window->cancel_pointer();
                 window->audio.suspend();
             }
             InvalidateRect(handle,nullptr,FALSE);return 0;
@@ -2300,45 +2067,8 @@ unsigned dev_window_take_state_request(DevWindow* window){
     if(request)std::fprintf(stderr,"DEV_WINDOW_STATE_REQUEST action=%s frame=%llu\n",request==1?"save":"load",static_cast<unsigned long long>(window->frames));
     return request;
 }
-// Every page of ours is shut and forgets its pictures, as if it had never been open.
-static void forget_pages(DevWindow* window){
-    if(window->bidding_page==viewer_auction_bidding::Presentation::modal)cancel_pointer(window);
-    window->clan_transition.reset();
-    window->fitting_cards.reset();
-    window->jobs_cards.reset();
-    window->selected_unit.reset();
-    window->party_equipment.reset();
-    window->ability_cards.reset();
-    window->shop_cards.reset();
-    window->item_cards.reset();
-    window->pub_cards.reset();window->clan_page.reset();
-    window->bazaar_cards.reset();window->new_item.reset();
-    window->dispatch.reset();
-    window->trials_card.reset();window->trials_movement.reset();window->trials_visible=false;
-    window->house_card.reset();
-    window->held_card.clear();window->held_family=viewer_card_owner::Family::none;
-    window->bidding_state={};
-    window->bidding_page=viewer_auction_bidding::Presentation::native;
-    window->bidding_has_picture=false;
-    window->last_single_box={};
-    window->system_transition={};
-    window->system_slots={};window->quick_save={};window->ledger_exit.reset();window->name_prompt.reset();
-    window->system_page=DevWindow::SystemPage::none;
-}
-// The same after a soft reset, where the game too starts from nothing.
-static void forget_restarted(DevWindow* window){
-    forget_pages(window);
-    window->shop.leave();window->fitting.leave();window->unit_view.reset();
-    // The story turns both screens white too (128 and 176 pictures in one chapter). A battle and its law card end only
-    // when the game has really left: by the black part of a reset its memory names no scene any more.
-    if(window->guest_ram && viewer_page_memory::Mem{window->guest_ram}.u32(viewer_page_memory::scene_addr)!=0)return;
-    window->hud.end_page();window->hud.law_auto=0;window->law_open=false;window->law_slide=0;
-    window->place_card.reset();window->bpage={};
-}
-void dev_window_snapshot_loaded(DevWindow* window){
-    window->pacing.snapshot_loaded();
-    window->map_dial={};window->incoming_dial=0;window->restart={};
-    forget_pages(window);window->law_cards.page.reset();window->law_cards.popup.reset(); // who is behind bars in that save is not new
+void dev_window_snapshot_loaded(DevWindow* window) {
+    reset_loaded_pages(window);
 }
 void dev_window_notice(DevWindow* window,const char* text){
     if(!window || !text)return;
@@ -2349,14 +2079,6 @@ void dev_window_notice(DevWindow* window,const char* text){
 }
 int dev_window_present(DevWindow* window,const uint32_t* upper,const uint32_t* lower,uint64_t frame){
     return dev_window_present_wide(window,upper,lower,lower,256,nullptr,0,frame);
-}
-static bool page_needs_ds_places(const DevWindow* window) {
-    viewer_hud::PageState page;
-    page.is_reserved = merchant_layout(window);
-    const bool has_page = menu_view(window).canvas != nullptr && !window->shop_cards.is_room_only;
-    page.is_on_screen = has_page || is_page_held(window);
-    page.has_player_left = window->shop.player_left;
-    return viewer_hud::page_needs_ds_places(page);
 }
 // Owner (2026-12-06): in battles the R3 / I classic view shows the TRUE DS lower screen. The
 // widescreen HUD shift moves the game's edge cards outward by the side width, so the 256-wide
@@ -2377,9 +2099,14 @@ int dev_window_wide_hud(const DevWindow* window){
 int dev_window_presented_ui(const DevWindow* window){
     if(window && window->wide_mode && hud_mode(window) && !window->layout.info &&
        window->dispatch.wants_board)return 3;
-    if(window && (bazaar_sliding(window) || new_item_page(window)))return 5; // dev_bare_scene_mode: the shop without the game's list and words
+    if(window && wants_bare_scene(window))return 5; // dev_bare_scene_mode: the shop without the game's list and words
     if(window && window->pub_cards.bare && window->wide_w>256u)return 5; // the Pub without the game's quest list, notice and footers (dev_pub_cards.hpp)
     if(!window)return 0;
+    // The first render after loading is requested before the window has seen the Jobs page.
+    if (job_resume::transition.take_request() && window->wide_mode && hud_mode(window) &&
+        !window->layout.info && !shows_both_screens(window) && !trials_view(window)) {
+        return 1;
+    }
     const bool cards=window->wide_mode && hud_mode(window) && !window->layout.info && !shows_both_screens(window) && !trials_view(window) &&
            window->wide_w>256u;
     // Both DS screens are up inside these two. Our page follows them at once, so its rows are asked for all the time: a
@@ -2392,7 +2119,9 @@ int dev_window_presented_ui(const DevWindow* window){
            window->selected_unit.holding_parent || window->selected_unit.preparing || window->unit_view.bridge ||
            (window->item_cards.hold_previous_parent && window->unit_view.last_id>viewer_unit_info::plain_id))),
            cards && window->roster_items,window->plain_roster.visible,cards && window->roster_sliding);
-    return scene_room::pack(rows,rows==1?window->selected_unit.room():scene_room::Room{});
+    const int request = scene_room::pack(rows, rows == 1 ? window->selected_unit.room() : scene_room::Room{});
+    job_resume::transition.record_request(window->frames, request);
+    return request;
 }
 int dev_window_full_pictures(const DevWindow* window){
     return window && window->wide_mode && hud_mode(window) && !shows_both_screens(window) && !trials_view(window) &&
@@ -2418,45 +2147,6 @@ void dev_window_presented_frame(DevWindow* window,int mode,int shifted_dial){
 void dev_window_roster_floor(DevWindow*,const uint32_t* pixels,unsigned frame_width){
     viewer_jobs::floor_beyond={pixels,static_cast<int>(frame_width)};
 }
-// Which Unit Info picture the window wants this frame, and the presenter's choice for this frame's rows.
-static void update_unit_view(DevWindow* window,const uint32_t* wide,uint64_t frame){
-    int want=0;const std::vector<uint32_t>* card=nullptr;uint64_t id=0;bool between=false;
-    if(window->wide_mode && hud_mode(window) && !window->layout.info && !classic_view(window) && !trials_view(window)){
-        const MenuView ready=ready_menu_view(window);
-        const auto* c=ready.canvas;
-        const bool holding=window->ability_cards.holding_parent || window->party_equipment.holding_parent ||
-                           window->selected_unit.holding_parent ||
-                           (window->item_cards.hold_previous_parent && window->unit_view.last_id>viewer_unit_info::plain_id);
-        if(c==&window->jobs_cards.canvas){want=1;card=c;id=viewer_card_number::change_jobs;}
-        else if(c==&window->ability_cards.picture()){want=1;card=c;id=window->ability_cards.layout_id();}
-        else if(c==&window->party_equipment.canvas){want=1;card=c;id=window->party_equipment.layout_id();}
-        else if(c==&window->selected_unit.canvas){
-            want=1;card=c;
-            id=window->selected_unit.why==16?viewer_card_number::manual_sort:
-               window->selected_unit.why>=7?viewer_card_number::unit_menu:viewer_card_number::roster_card;
-        }
-        else if(!c && holding)want=1;
-        else if(c==&window->plain_roster.canvas)want=2;
-        else if(c==&window->item_cards.canvas && viewer_selected_unit::is_roster_behind(viewer_shop::Ram{window->guest_ram})){
-            // The Item List over the roster. The roster card waits, and the list leaves as on the DS.
-            window->unit_view.set_aside(window->fitting.unit.record);
-            if(!window->unit_view.slide_in(*c,window->item_cards.coming,window->frame_presented,wide,static_cast<int>(window->wide_w)))
-                window->unit_view.slide_out(*c,window->item_cards.slide,window->frame_presented,wide,static_cast<int>(window->wide_w));
-            return;
-        }
-        else if(c){window->unit_view.reset();return;} // another card (shop...) owns the picture: nothing held over it
-        between=!card && !window->party_equipment.native_pair && !window->item_cards.native_pair && !window->item_cards.hold_previous_parent &&
-                window->unit_view.can_bridge() && viewer_selected_unit::command_or_idle(viewer_shop::Ram{window->guest_ram});
-    }
-    window->unit_view.returning(viewer_shop::Ram{window->guest_ram}.u32(viewer_fitting_room::unit_ptr_addr),
-                                viewer_fitting_room::info_light(window->pixels.data()));
-    const bool was=window->unit_view.use,game=window->unit_view.game;
-    window->unit_view.update(want,card,id,window->frame_presented,wide,static_cast<int>(window->wide_w),between);
-    if(window->unit_view.use!=was || window->unit_view.game!=game)   // diagnostic: one line per change
-        std::fprintf(stderr,"DEV_WINDOW_UNIT_VIEW use=%d game=%d want=%d rows=%d id=%llu lag=%d frame=%llu\n",window->unit_view.use?1:0,
-                     window->unit_view.game?1:0,want,window->frame_presented,static_cast<unsigned long long>(id),window->unit_view.lag,
-                     static_cast<unsigned long long>(frame));
-}
 void dev_window_guest_ram(DevWindow* window,const uint8_t* main_ram){if(window)window->guest_ram=main_ram;}
 int dev_window_wants_page_under_help(const DevWindow* window, int place[4]) {
     if (!window || !window->guest_ram || !window->party_equipment.wants_page_under_help({window->guest_ram})) {
@@ -2477,398 +2167,6 @@ void dev_window_page_under_help_source(DevWindow* window, DevWindowBoardSource s
 void dev_window_board_source(DevWindow* window,DevWindowBoardSource source){
     if(window)window->dispatch.board_source=source;
 }
-// Called after the native merchant and unit trackers have observed this frame.
-static void update_merchant_cards(DevWindow* window,const uint32_t* upper,const uint32_t* lower,
-                                  const uint32_t* wide,uint64_t frame){
-    const bool rewind=frame<window->frames;
-    if(rewind){
-        window->shop_cards.reset();window->fitting_cards.reset();window->jobs_cards.reset();
-        window->party_equipment.reset();
-        window->selected_unit.reset();
-        window->ability_cards.reset();
-        window->item_cards.reset();window->last_single_box={};
-    }
-    window->fitting_room_owner=false;
-    const uint32_t* paper=window->system_paper.empty()?nullptr:window->system_paper.data();
-    const int stride=static_cast<int>(window->wide_w);
-    const bool fitting=viewer_fitting_cards::guest_owner(window->guest_ram,window->fitting_cards.visible,upper,lower);
-    window->fitting_room_owner=fitting;
-    window->fitting_cards.update(upper,lower,wide,stride,window->fitting,window->law_assets,
-                                 window->icon_memory,fitting,window->guest_ram,paper);
-    if(fitting){
-        window->selected_unit.reset();
-        window->party_equipment.reset();
-        window->ability_cards.reset();
-        window->shop_cards.reset();window->item_cards.reset();window->jobs_cards.reset();
-        return;
-    }
-    // While Change Equipment has the screen, its question included, no other Unit Menu card may claim the frame. The slots
-    // of Set Abilities stay behind after a visit, and between inventory and slots the game's step is 0 as there: its card
-    // took one picture (4344), and the Equipment card dissolved into the bare windows and back.
-    if(viewer_party_equipment::has_screen({window->guest_ram})){window->jobs_cards.reset();window->ability_cards.reset();}
-    else{
-        window->jobs_cards.update(upper,lower,wide,stride,window->fitting,window->law_assets,window->icon_memory,window->guest_ram);
-        window->ability_cards.update(upper,lower,wide,stride,window->fitting,window->law_assets,window->icon_memory,window->guest_ram);
-    }
-    if(window->jobs_cards.visible || window->ability_cards.visible || window->ability_cards.holding_parent || window->ability_cards.native_page){
-        window->party_equipment.reset();
-        window->selected_unit.reset();
-        window->shop_cards.reset();window->item_cards.reset();
-        return;
-    }
-    window->party_equipment.update(upper,lower,wide,stride,window->fitting,window->law_assets,
-                                   window->icon_memory,window->guest_ram);
-    {   // Diagnostic: one line per change of what the Equipment reader saw and the view decided.
-        const auto& e=window->party_equipment;
-        const int now=int(e.seen)*16+int(e.seen_question)*4+(e.visible?2:0)+(e.native_pair?1:0);
-        if(now!=window->logged_equipment){
-            window->logged_equipment=now;
-            std::fprintf(stderr,"DEV_WINDOW_EQUIPMENT page=%d question=%d visible=%d native=%d held=%d frame=%llu\n",
-                         int(e.seen),int(e.seen_question),e.visible?1:0,e.native_pair?1:0,e.question_held?1:0,
-                         static_cast<unsigned long long>(frame));
-        }
-    }
-    if(window->party_equipment.visible && window->party_equipment.leaving){
-        // Back to the Unit Menu: the Equipment card stays only until the Unit Menu card can draw.
-        window->shop_cards.reset();window->item_cards.reset();
-        window->selected_unit.update(upper,lower,wide,stride,window->fitting,window->law_assets,
-                                     window->icon_memory,window->guest_ram);
-        if(window->selected_unit.visible)window->party_equipment.reset();
-        else window->selected_unit.reset();
-        return;
-    }
-    if(window->party_equipment.visible || window->party_equipment.holding_parent || window->party_equipment.native_pair){
-        window->selected_unit.reset();
-        window->shop_cards.reset();window->item_cards.reset();
-        return;
-    }
-    if(window->fitting.tracking)window->shop_cards.reset();
-    else window->shop_cards.update(upper,lower,wide,stride,window->shop,window->law_assets,window->guest_ram);
-    const bool roster=window->fitting.active && window->fitting.unit_menu && window->fitting.unit.ok &&
-                      window->fitting.step==viewer_fitting_room::Step::choose_unit;
-    window->item_cards.update(upper,lower,window->shop,&window->law_assets,paper,roster,window->guest_ram);
-    const bool other=window->shop_cards.visible || window->item_cards.visible || window->item_cards.native_pair || window->item_cards.hold_previous_parent;
-    if(other)window->selected_unit.reset();
-    else
-        window->selected_unit.update(upper,lower,wide,stride,window->fitting,window->law_assets,
-                                     window->icon_memory,window->guest_ram);
-    {   // Diagnostic: one line per change of why the Unit Menu / roster card is (not) shown.
-        const auto& u=window->selected_unit;const auto& t=window->fitting;
-        const int why=other?13:u.why;
-        const int now=why*4+(u.visible?2:0)+(t.fade>=256?1:0);
-        if(now!=window->logged_unit_card){
-            window->logged_unit_card=now;
-            std::fprintf(stderr,"DEV_WINDOW_UNIT_CARD why=%d visible=%d fade=%d active=%d unit_menu=%d step=%d frame=%llu\n",
-                         why,u.visible?1:0,t.fade,t.active?1:0,t.unit_menu?1:0,int(t.step),
-                         static_cast<unsigned long long>(frame));
-        }
-    }
-}
-// The Pub quest list and its notices (viewer_pub_cards): widescreen only, never while another
-// card or the classic view owns the screen.
-// v0.4.3 gap 7: Pub > Clan Trials (dev_pub_trials.hpp). Game memory decides the page (no pixel
-// matching, no frame counts); the card replaces the widened room while it is up and the Pub's
-// quest-list card (viewer_pub_cards) stands aside. Widescreen only, never in the classic view.
-static void update_trials_card(DevWindow* window,uint64_t frame){
-    const uint32_t* upper=window->pixels.data();
-    const uint32_t* lower=upper+256*192;
-    const bool other=window->dispatch.visible || window->dispatch.native_pair || window->bazaar_cards.visible ||
-                     window->hud.clan_open || window->shop_cards.visible || window->item_cards.visible ||
-                     window->fitting_cards.visible || window->jobs_cards.visible || window->ability_cards.visible ||
-                     window->ability_cards.holding_parent || window->selected_unit.visible || window->selected_unit.holding_parent ||
-                     window->party_equipment.visible || window->party_equipment.holding_parent ||
-                     clan_prototype(window) || system_panel(window) || bidding_view(window);
-    const bool usable=window->wide_mode && hud_mode(window) && !window->layout.info && !other && frame>=window->frames;
-    const viewer_pub_trials::Page page=usable?viewer_pub_trials::trials_page(window->guest_ram):viewer_pub_trials::Page::none;
-    window->trials_visible=page!=viewer_pub_trials::Page::none;
-    window->trials_movement.update(usable && window->wide_w>256u,window->trials_visible,viewer_hud::clan_upper(upper)?upper:nullptr);
-    if(window->trials_visible)window->trials_card.draw(upper,lower,viewer_hud::clan_upper(upper),window->wide.data(),
-                                                       static_cast<int>(window->wide_w),&window->ui);
-    else window->trials_card.reset();
-    const int logged=static_cast<int>(page);
-    if(logged!=window->trials_logged){
-        window->trials_logged=logged;
-        static const char* const names[]={"none","list","notice"};
-        std::fprintf(stderr,"DEV_PUB_TRIALS page=%s sheet=%d frame=%llu\n",names[logged],viewer_hud::clan_upper(upper)?1:0,
-                     static_cast<unsigned long long>(frame));
-    }
-}
-// v0.4.3 (owner, Dec 12: "You redesign it"): the Auction House card (dev_auction_house.hpp) while the window's page is the
-// Auction House (game memory: the Auction Menu, its Records page, or the Areas map it opened; viewer_auction_house::shows
-// keeps it through the page fades). The lot preview and the
-// bidding keep their own card (bidding_view comes first); widescreen only, never in the classic view.
-static void update_house_card(DevWindow* window,uint64_t frame){
-    const uint32_t* upper=window->pixels.data();
-    const uint32_t* lower=upper+256*192;
-    const bool other=window->dispatch.visible || window->dispatch.native_pair || window->bazaar_cards.visible ||
-                     window->hud.clan_open || window->shop_cards.visible || window->item_cards.visible ||
-                     window->fitting_cards.visible || window->jobs_cards.visible || window->ability_cards.visible ||
-                     window->ability_cards.holding_parent || window->selected_unit.visible || window->selected_unit.holding_parent ||
-                     window->party_equipment.visible || window->party_equipment.holding_parent ||
-                     clan_prototype(window) || system_panel(window) || bidding_view(window) || window->trials_visible;
-    if(window->wide_mode && hud_mode(window) && !window->layout.info && !other && frame>=window->frames &&
-       viewer_auction_house::shows(window->hud.page==viewer_hud::Page::auction,window->hud.memory,upper,
-                                   window->house_card.visible))
-        window->house_card.update(upper,lower);
-    else window->house_card.reset();
-    const auto& c=window->house_card;
-    const int state=c.visible?c.level*8+c.rows:-1;
-    if(state!=window->house_logged){
-        window->house_logged=state;
-        std::fprintf(stderr,"DEV_AUCTION_HOUSE visible=%d level=%d rows=%d frame=%llu\n",c.visible?1:0,c.level,c.rows,
-                     static_cast<unsigned long long>(frame));
-    }
-}
-static void update_pub_card(DevWindow* window,uint64_t frame){
-    const uint32_t* lower=window->pixels.data()+256*192;
-    const bool other=window->dispatch.visible || window->dispatch.native_pair || window->hud.clan_open || window->shop_cards.visible || window->item_cards.visible ||
-                     window->fitting_cards.visible || window->jobs_cards.visible || window->ability_cards.visible ||
-                     window->ability_cards.holding_parent || window->selected_unit.visible || window->selected_unit.holding_parent ||
-                     window->party_equipment.visible || window->party_equipment.holding_parent ||
-                     clan_prototype(window) || system_panel(window) || bidding_view(window);
-    // In the two-screen view (I) the card is not shown, but it follows on, so the 16:9 picture is right at once on the way back.
-    if(!window->wide_mode || !hud_mode(window) || other || frame<window->frames || window->trials_visible)
-        window->pub_cards.reset();
-    else window->pub_cards.update(lower,window->guest_ram,
-        {window->pixels.data(),&window->law_assets.font,&window->clan_catalog});
-    const int page=static_cast<int>(window->pub_cards.page);
-    if(page!=window->pub_logged){
-        window->pub_logged=page;
-        static const char* const names[]={"none","list","notice","held","moving"};
-        static_assert(sizeof(names)/sizeof(names[0])==static_cast<size_t>(viewer_pub_cards::Page::moving)+1,"one name per Pub card page");
-        std::fprintf(stderr,"DEV_PUB_CARD page=%s row=%d quest=%d bare=%d frame=%llu\n",names[page],window->pub_cards.row,
-                     static_cast<int>(window->pub_cards.quest),window->pub_cards.bare?1:0,static_cast<unsigned long long>(frame));
-    }
-}
-// The clan page (dev_window_clan_page.hpp) on the two maps: only on the map itself, never with a card or menu up.
-static bool clan_page_allowed(const DevWindow* window){
-    return window->wide_mode && hud_mode(window) && !window->layout.info && !system_panel(window) && !bidding_view(window) &&
-           !pub_view(window) && !menu_view(window).hits && !menu_view(window).canvas && !holding_menu_parent(window);
-}
-// On the other pages with the clan sheet it lies over the page's own card.
-static bool clan_layer_allowed(const DevWindow* window){
-    return window->wide_mode && hud_mode(window) && !classic_view(window) && !bidding_view(window);
-}
-static void update_clan_page(DevWindow* window,uint64_t frame){
-    if(frame<window->frames){window->clan_page.reset();window->clan_follows=false;} // a save state was loaded
-    static const viewer_clan_page::KeyFrames keys(std::getenv("IVALICE_DEV_CARD_KEYS"));
-    if(keys.has(frame))card_key(window);
-    // Two independent proofs of the page: the location panel the renderer laid out, and the game's own area map widget
-    // (on the world map: the game's Main Menu tag, and its map widgets).
-    using viewer_clan_page::Spot;
-    const Spot was=window->clan_page.spot();
-    Spot spot=viewer_clan_spots::read(window->guest_ram,window->system_page,window->clan_follows);
-    const bool on_map=spot==Spot::none,layer=!on_map || was==Spot::menu || was==Spot::key; // also while it leaves such a page
-    const int panel=on_map && viewer_page_memory::area_map(window->guest_ram)?window->panel_top:-1;
-    if(on_map && viewer_page_memory::world_map(window->guest_ram) &&
-       viewer_clan_page::menu_tag(window->pixels.data()+256*192,window->picture_light))spot=Spot::world;
-    window->clan_page.update({layer?clan_layer_allowed(window):clan_page_allowed(window),panel,window->picture_light,window->pixels.data(),
-                              {&window->law_assets,&window->clan_catalog,-1},window->last_input_pad,spot});
-    const auto& c=window->clan_page;
-    const int state=!c.visible()?0:c.shown<viewer_clan_page::slide_frames?1:c.page==0?2:c.page<viewer_clan_page::slide_frames?3:4;
-    if(state!=window->clan_page_logged){ // one line per change (diagnostic)
-        window->clan_page_logged=state;
-        static const char* const names[]={"none","strip_moving","strip","page_moving","page"};
-        std::fprintf(stderr,"DEV_CLAN_PAGE state=%s open=%d spot=%d panel=%d light=%d frame=%llu\n",names[state],c.open?1:0,
-                     static_cast<int>(c.spot()),panel,window->picture_light,static_cast<unsigned long long>(frame));
-    }
-}
-// Advance menu presentation once per game frame, independently of Windows repaint events.
-static bool update_bidding_card(DevWindow* window,const uint32_t* upper,const uint32_t* lower,uint64_t frame){
-    using Page=viewer_auction_bidding::Presentation;
-    if(frame<window->frames || !window->wide_mode || !hud_mode(window) || !window->auction_bidding_enabled){
-        if(window->bidding_page==Page::modal)cancel_pointer(window);
-        window->bidding_state={};
-        window->bidding_page=Page::native;
-        window->bidding_has_picture=false;
-    }
-    if(!window->wide_mode || !hud_mode(window) || !window->auction_bidding_enabled)return false;
-    const auto previous=window->bidding_page;
-    const bool was_ready=window->bidding_state.input_ready;
-    const int previous_upper=window->bidding_state.upper_light,previous_lower=window->bidding_state.lower_light;
-    window->bidding_page=window->bidding_state.update(upper,lower,window->guest_ram);
-    // v0.4.3 gap 8: the lot preview, from game memory (dev_auction_preview.hpp).
-    const int preview_light=window->bidding_page==Page::native?viewer_auction_preview::decide(upper,lower,window->guest_ram):-1;
-    if(preview_light>=0)window->bidding_page=Page::preview;
-    if((preview_light>=0)!=window->auction_preview_logged){
-        window->auction_preview_logged=preview_light>=0;
-        std::fprintf(stderr,"DEV_AUCTION_PREVIEW shown=%d light=%d frame=%llu\n",preview_light>=0?1:0,preview_light,
-                     static_cast<unsigned long long>(frame));
-    }
-    if((previous==Page::native && window->bidding_page!=Page::native) ||
-       (previous==Page::modal && window->bidding_page!=Page::modal) ||
-       (previous!=window->bidding_page && (previous==Page::watch || window->bidding_page==Page::watch)))cancel_pointer(window);
-    const auto& state=window->bidding_state;
-    if(window->auction_trace && (previous!=window->bidding_page || (window->bidding_page!=Page::native &&
-       (was_ready!=state.input_ready || previous_upper!=state.upper_light || previous_lower!=state.lower_light)))){
-        const char* page=window->bidding_page==Page::native?"native":window->bidding_page==Page::modal?"modal":
-                         window->bidding_page==Page::closing_modal?"closing-modal":window->bidding_page==Page::live?"live":
-                         window->bidding_page==Page::hold?"hold":window->bidding_page==Page::preview?"preview":
-                         window->bidding_page==Page::watch?"watch":window->bidding_page==Page::both?"both":"black";
-        std::fprintf(stderr,"DEV_AUCTION_VIEW frame=%llu page=%s input=%u upper=%d lower=%d\n",
-                     static_cast<unsigned long long>(frame),page,static_cast<unsigned>(state.input_ready),state.upper_light,state.lower_light);
-    }
-    window->bidding_current=false;
-    auto positions=[&](){
-        return window->last_input_pad?viewer_auction_bidding::controller_positions(window->controls.pad):
-                                      viewer_auction_bidding::native_positions;
-    };
-    switch(window->bidding_page){
-        case Page::native:window->bidding_has_picture=false;return false;
-        case Page::both:window->bidding_has_picture=false;break; // the two DS screens (classic_view)
-        case Page::modal:
-        case Page::closing_modal:
-            window->bidding_card.draw_modal(window->bidding_page==Page::closing_modal?upper:lower);
-            window->bidding_current=true;
-            window->bidding_has_picture=true;
-            break;
-        case Page::preview:
-            window->bidding_card.draw_preview(lower,upper,preview_light,positions(),window->last_input_pad);
-            window->bidding_current=true;
-            window->bidding_has_picture=true;
-            break;
-        case Page::watch:
-            window->bidding_card.draw_watch(upper,lower,state.light,positions(),window->last_input_pad);
-            window->bidding_current=true;
-            window->bidding_has_picture=true;
-            break;
-        case Page::live:
-            window->bidding_card.draw(upper,lower,positions(),window->last_input_pad);
-            window->bidding_has_picture=true;
-            break;
-        case Page::black:
-            window->bidding_fade.assign(viewer_clan::width*viewer_clan::height,0);
-            break;
-        case Page::hold:
-            if(state.upper_light>=0 && state.lower_light>=0){
-                window->bidding_card.draw_transition(upper,lower,state.upper_light,state.lower_light,positions(),window->last_input_pad);
-                window->bidding_current=true;
-                window->bidding_has_picture=true;
-                break;
-            }
-            if(window->bidding_has_picture){
-                const auto& card=window->bidding_card.canvas;
-                window->bidding_fade.resize(card.size());
-                const int light=window->bidding_state.light;
-                std::transform(card.begin(),card.end(),window->bidding_fade.begin(),[light](uint32_t p){
-                    return light==16?p:viewer_fitting_cards::native_fade(p,light);
-                });
-            }
-            break;
-    }
-    return true;
-}
-static void update_menu_cards(DevWindow* window,bool wide,uint64_t frame){
-    const uint32_t* upper=window->pixels.data();
-    const uint32_t* lower=upper+256*192;
-    const bool bidding=update_bidding_card(window,upper,lower,frame);
-    const bool unit_card=window->jobs_cards.visible || window->ability_cards.visible ||
-                         window->ability_cards.holding_parent || window->selected_unit.visible || window->selected_unit.holding_parent ||
-                         window->party_equipment.visible || window->party_equipment.holding_parent;
-    if(frame<window->frames || window->fitting_cards.visible || unit_card || bidding){
-        window->clan_transition.reset();
-        window->system_slots={};window->quick_save={};window->ledger_exit.reset();window->name_prompt.reset();
-        window->system_transition={};
-        window->system_page=DevWindow::SystemPage::none;
-    }
-    // Shared DS artwork must never claim another menu during a real fitting visit.
-    if(window->fitting_cards.visible || unit_card || bidding)return;
-    if(!window->hud.clan_open){
-        if(!window->clan_paper.empty()){
-            window->system_paper.swap(window->clan_paper);
-            window->clan_paper.clear();
-        }
-        window->clan_row=-1;
-    }
-    else if(viewer_clan_transition::home_ready(upper,lower)){
-        if(window->clan_paper.empty())window->clan_paper.assign(lower,lower+256*192);
-        const int row=viewer_clan::home_row(lower);
-        if(row>=0)window->clan_row=row;
-    }
-    const auto* clan_paper=window->clan_paper.empty()?nullptr:window->clan_paper.data();
-    if(hud_mode(window))
-        window->clan_transition.update(upper,lower,wide?window->wide.data():nullptr,window->wide_w,
-            window->hud.clan_open,clan_paper,{&window->law_assets,&window->clan_catalog,window->clan_row},{window->guest_ram});
-    using Page=DevWindow::SystemPage;
-    window->system_page=Page::none;
-    if(window->wide_mode && hud_mode(window) && window->law_assets.font.ok()){
-        if(viewer_quick_save::compose(window->quick_save,{window->guest_ram},frame,
-                                      {&window->law_assets},window->system_canvas,window->system_hits)){
-            window->ledger_exit.reset();window->name_prompt.reset();
-            window->system_page=Page::quick_save;
-            window->system_transition={};
-            window->system_slots={};
-            return;
-        }
-        if(viewer_wide_sheets::compose(window->ledger_exit,window->name_prompt,{window->guest_ram},
-                                        frame,upper,lower,{&window->law_assets},window->system_canvas,window->system_hits)){
-            window->system_page=Page::wide_sheet;
-            window->system_transition={};
-            window->system_slots={};
-            return;
-        }
-        viewer_system_slots::update(window->system_slots,lower,wide?window->wide.data():nullptr,window->wide_w,{window->guest_ram});
-        const auto* paper=window->system_paper.empty()?nullptr:window->system_paper.data();
-        viewer_clan::DrawData data{&window->law_assets};
-        auto& hits=window->system_hits;
-        auto& canvas=window->system_canvas;
-        auto commands=viewer_system_menu::commands({window->guest_ram});
-        auto& config_motion = window->system_transition.config_motion;
-        config_motion.read({window->guest_ram});
-        if(viewer_system_slots::active(window->system_slots)){
-            viewer_system_slots::compose(window->system_slots,upper,lower,canvas,paper,data,hits,
-                                         wide?window->wide.data():nullptr,window->wide_w);
-            window->system_page=Page::slots;
-        } else if (viewer_config_opening::draw_settled_page(config_motion, lower,
-                                                            {wide ? window->wide.data() : nullptr,
-                                                             static_cast<int>(window->wide_w)},
-                                                            paper, data, canvas, hits)) {
-            window->system_page=Page::config;
-        }else if(viewer_system_menu::matches(lower,commands)){
-            if(commands.other_system())viewer_system_menu::compose(lower,data,canvas,hits,commands.box);
-            else viewer_system_menu::compose(lower,data,canvas,hits);
-            window->system_page=Page::menu;
-        }
-        window->system_page=viewer_system_transition::step(window->system_transition,window->system_page,
-            upper,lower,wide?window->wide.data():nullptr,window->wide_w,canvas,hits,data,paper,commands,
-            window->system_slots,{window->guest_ram});
-        viewer_slot_message_bar::draw(window->system_slots, window->system_page, canvas);
-        auto& motion=window->system_transition;
-        if(wide){
-            viewer_system_transition::hold_main(motion,motion.main_wide,window->wide.data(),static_cast<int>(window->wide_w));
-            if(window->fine_w)viewer_system_transition::hold_main(motion,motion.main_fine,window->fine_pixels.data(),
-                static_cast<int>(window->fine_w),static_cast<int>(window->fine_h/192u));
-        }
-    }
-}
-// v0.4.3 (dev_window_card_owner.hpp): once per game frame, after every card has updated. Keeps the
-// picture of the Shop / Fitting Room card shown this frame, drops it when guest memory says that
-// visit closed, and logs each change of what the window presents (DEV_WINDOW_SHOW, diagnostic).
-static void update_card_hold(DevWindow* window,uint64_t frame){
-    using namespace viewer_card_owner;
-    if(frame<window->frames){window->held_card.clear();window->held_family=Family::none;}
-    const Frame f=merchant_frame(window);
-    const Family next=next_held(f,window->held_family);
-    if(f.card && next!=Family::none){
-        const MenuView live=live_menu_view(window);
-        if(live.canvas)window->held_card=*live.canvas;
-    }
-    if(next==Family::none)window->held_card.clear();
-    window->held_family=window->held_card.empty()?Family::none:next;
-    if(!window->wide_mode)return;
-    const Show show=decide(f,window->held_family);
-    window->hud.card_frame(show==Show::card || show==Show::held); // memory pages: a dropped card ends its page now
-    if(show==Show::held && window->logged_show!=Show::held)window->hold_since=frame;
-    if(show!=window->logged_show || window->held_family!=window->logged_held){
-        if(window->logged_show==Show::held && show!=Show::held)
-            std::fprintf(stderr,"DEV_WINDOW_CARD_HOLD family=%s frames=%llu end=%llu\n",name(window->logged_held),
-                         static_cast<unsigned long long>(frame-window->hold_since),static_cast<unsigned long long>(frame));
-        std::fprintf(stderr,"DEV_WINDOW_SHOW show=%s held=%s visit=%d fitting_room=%d list=%d unit=%d frame=%llu\n",name(show),
-                     name(window->held_family),f.shop_visit?1:0,f.fitting_room?1:0,f.shop_list?1:0,f.unit_page?1:0,
-                     static_cast<unsigned long long>(frame));
-        window->logged_show=show;window->logged_held=window->held_family;
-    }
-}
 void dev_window_scaled_source(DevWindow* window,DevWindowScaledSource source,unsigned scale){
     if(!window)return;
     window->scaled_source=source;
@@ -2882,95 +2180,6 @@ void dev_window_scaled_source(DevWindow* window,DevWindowScaledSource source,uns
     }
     if(!path.empty())std::fprintf(stderr,"DEV_MENU_SPRITE_PACK scale=%u loaded=%u\n",scale,
                                   window->menu_pack.load(path.string().c_str(),scale)?1u:0u);
-}
-// What this picture is drawn from, in the order compose_single asks, and one line for each wrong moment (dev_last_step.hpp).
-static viewer_last_step::View shown_view(const DevWindow* window){
-    using namespace viewer_last_step;
-    if(classic_view(window)){
-        const Page asks=window->party_equipment.native_pair?Page::equipment:window->dispatch.native_pair?Page::dispatch:
-                        window->ability_cards.native_page?Page::abilities:window->item_cards.native_pair?Page::items:
-                        window->pub_cards.native_pair?Page::pub:window->new_item.native_pair?Page::new_item:
-                        window->clan_transition.native_pair?Page::clan:
-                        window->bidding_page==viewer_auction_bidding::Presentation::both?Page::auction:Page::other;
-        return {Kind::both,window->layout.info?Page::none:asks,window->layout.info};
-    }
-    if(screens_white(window))return {Kind::white,Page::none,false};
-    if(has_whole_system_page(window))
-        return {Kind::system,Page::none,false};
-    if(const auto card=page_view(window);card.canvas)return {Kind::card,page_of(*window,card.canvas),false};
-    // Cards laid over the live scene.
-    if(pub_view(window))return {Kind::card,Page::pub,false};
-    if(window->pub_cards.between)return {Kind::scene,Page::pub,false,true};
-    if(bazaar_sliding(window))return {Kind::card,Page::bazaar,false};
-    if(new_item_view(window))return {Kind::card,Page::new_item,false};
-    if(window->wide_mode && window->title_crest.shown)return {Kind::title,Page::none,false};
-    return {Kind::scene,Page::none,false};
-}
-// What the game's messages lie over: a page or card for the whole window, or the Pub's cards over the live scene.
-static MenuView page_under_messages(const DevWindow* window) {
-    if (has_whole_system_page(window)) {
-        return {&window->system_canvas, &window->system_hits};
-    }
-    const MenuView card = page_view(window);
-    if (!card.canvas && pub_view(window)) {
-        return {&window->pub_cards.canvas, &window->pub_cards.hits};
-    }
-    return card;
-}
-// The last thing drawn over a page of ours, before the watchers look at it.
-static void update_messages(DevWindow* window, uint64_t frame) {
-    if (!window->wide_mode || !hud_mode(window)) {
-        window->messages.forget();
-        return;
-    }
-    const MenuView card = page_under_messages(window);
-    auto page = viewer_last_step::page_of(*window, card.canvas);
-    if (card.canvas == &window->pub_cards.canvas) {
-        page = viewer_last_step::Page::pub;
-    } else if (card.canvas == &window->system_canvas) {
-        page = viewer_last_step::Page::system;
-    }
-    const auto shown = viewer_page_messages::of_pages(*window, page, {window->guest_ram});
-    const uint32_t* upper = window->pixels.data();
-    window->messages.update({window->guest_ram}, shown, card.canvas, card.hits, {upper}, {upper + 256u * 192u});
-    if (window->messages.has_new_message()) {
-        viewer_message_layer::print(stderr, window->messages, viewer_last_step::name(page), frame);
-    }
-}
-static void watch_last_step(DevWindow* window,uint64_t frame){
-    if (!window->wide_mode || !hud_mode(window)) {
-        window->last_step.reset();
-        window->last_screens.forget();
-        window->hidden_window.forget();
-        window->page_guard.forget();
-        window->page_leaving.forget();
-        window->card_jump.forget();
-        return;
-    }
-    window->last_screens.read(window->pixels.data(),2u*256u*192u);
-    viewer_last_step::Finding found[2];
-    const int n=window->last_step.see(frame,shown_view(window),page_keeps_picture(window) && window->last_single_box.w>0,window->last_screens.blank,found);
-    for(int i=0;i<n;++i)viewer_last_step::print(stderr,found[i],frame,window->last_screens.changed);
-
-    const viewer_last_step::View view = shown_view(window);
-    const bool has_last_picture = window->last_single_box.w > 0;
-    const auto guarded = window->page_guard.see({frame, view, window->last_screens.blank, has_last_picture});
-    if (guarded.is_finished) {
-        viewer_page_guard::print(stderr, guarded, frame);
-    }
-    const auto left = window->page_leaving.see(view, {window->guest_ram}, window->last_screens.blank);
-    if (left.end != viewer_page_leaving::End::none) {
-        viewer_page_leaving::print(stderr, left, frame);
-    }
-    const auto* page = view.kind == viewer_last_step::Kind::card ? menu_view(window).canvas : nullptr;
-    const auto jump = window->card_jump.see(view.page, page);
-    if (jump.kind != viewer_card_jump::Kind::none) {
-        viewer_card_jump::print(stderr, jump, frame);
-    }
-    const auto hidden = window->hidden_window.see({window->guest_ram}, page, window->pixels.data() + 256u * 192u);
-    if (hidden.is_hidden) {
-        viewer_hidden_window::print(stderr, hidden, viewer_last_step::name(view.page), frame);
-    }
 }
 static void observe_frame(DevWindow* window,const uint32_t* upper,const uint32_t* lower,
                             const uint32_t* lower_wide,unsigned lower_width,
@@ -3003,7 +2212,7 @@ static void observe_frame(DevWindow* window,const uint32_t* upper,const uint32_t
     window->law_assets.follow({window->guest_ram}); // before any page of ours draws its fixed words
     viewer_hud::set_groups(window->ui,ui_groups,ui_count,wide?static_cast<int>(lower_width):256);
     if(window->wide_mode && hud_mode(window) && !window->layout.info)
-        window->dispatch.update(upper,lower,window->guest_ram,&window->law_assets.jobs_portraits);
+        window->dispatch.update(upper, lower, window->guest_ram, &window->law_assets.jobs_portraits, frame);
     else window->dispatch.reset();
     window->fitting_room_owner=false; // read again by update_merchant_cards (guest memory)
     window->has_doubt = window->doubts.has(frame);
@@ -3024,8 +2233,13 @@ static void observe_frame(DevWindow* window,const uint32_t* upper,const uint32_t
                          window->shop.item.ok?1:0,window->shop.item.id,window->shop.item_names?1:0,static_cast<unsigned long long>(frame));
         }
         window->fitting.effect_texts=window->law_assets.effect_lines(dev_game_language::read(window->guest_ram));
-        window->fitting.update(window->pixels.data(),window->pixels.data()+256u*192u,window->guest_ram);
+        job_resume::update(window->fitting, upper, lower, window->guest_ram, frame, &window->icon_memory);
+        if(frame<window->frames)window->last_single_box={}; // a save state was loaded
         update_merchant_cards(window,upper,lower,wide?lower_wide:nullptr,frame);
+        const auto& commands = window->selected_unit;
+        job_resume::remember(window->fitting, window->jobs_cards.accept_phase == 1, upper, window->guest_ram, frame,
+                             commands.visible && commands.interactive && commands.why == 11,
+                             window->party_equipment.drawn_slot_help, &window->icon_memory);
         {   // v0.4.3 B + rework: no Unit Info card up -> the roster at the cards' place (viewer_jobs_cards::PlainRoster)
             const bool unit_card=window->jobs_cards.visible || window->ability_cards.visible || window->ability_cards.holding_parent ||
                                  window->party_equipment.visible || window->party_equipment.holding_parent ||
@@ -3057,7 +2271,8 @@ static void observe_frame(DevWindow* window,const uint32_t* upper,const uint32_t
     {   // v0.4.3 memory pages: the page (battle / Unit Info / Clan / Bazaar / Auction House) from game memory, not colours.
         const viewer_page_memory::Reading page=window->pages.read(window->guest_ram);
         if(window->wide_mode && hud_mode(window)){
-            window->bazaar_cards.update(window->pixels.data(),window->pixels.data()+256u*192u,window->guest_ram,&window->law_assets);
+            window->bazaar_cards.update(window->pixels.data(), window->pixels.data() + 256u * 192u,
+                                        window->guest_ram, &window->law_assets, frame);
             window->new_item.update(window->pixels.data(),window->pixels.data()+256u*192u,window->guest_ram,window->fitting,&window->law_assets);
         }else{window->bazaar_cards.reset();window->new_item.reset();}
         window->hud.memory={page.known,page.page,page.privilege_menu,page.known && (page.scene>>24)!=0x01u};
@@ -3083,7 +2298,9 @@ static void observe_frame(DevWindow* window,const uint32_t* upper,const uint32_t
     update_pub_card(window,frame);
     update_card_hold(window,frame);
     update_clan_page(window,frame);
-    if(!window->menu_pack.frames.empty() && window->hud.queue.key!=window->menu_queue_key){
+    const bool restored_turn = window->names.restore_turn(
+        frame, wide && window->wide_mode ? upper : nullptr, window->hud);
+    if (!window->menu_pack.frames.empty() && (restored_turn || window->hud.queue.key != window->menu_queue_key)) {
         auto& queue=window->hud.queue;
         window->menu_queue_key=queue.key;window->menu_match={};
         for(int i=0;i<queue.count;++i){
@@ -3130,6 +2347,7 @@ static void observe_frame(DevWindow* window,const uint32_t* upper,const uint32_t
     else window->place_card.reset();
     window->names.update(window->pixels.data(),window->hud,window->wide_mode && hud_mode(window) && window->wide_w>viewer_hud::screen_w &&
                          window->hud.page==viewer_hud::Page::battle,viewer_roster::placing(phase_word,window->hud.deploy));
+    window->names.record_turn(frame, window->hud);
     RECT client{};
     GetClientRect(window->handle, &client);
     const viewer_hud::Plan whole_plan = whole_hud_plan(window, client);

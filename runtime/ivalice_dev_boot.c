@@ -1504,8 +1504,9 @@ static unsigned native_wait_jump;            /* IVALICE_DEV_NATIVE_WAIT_JUMP: 0 
 /* Native geometry busy wait: exact poll-loop stepping (docs/DEV_LOG_NATIVE_GX_SPI_20261123.md). */
 #include "dev_native_gx.inc"
 #include "dev_spin_wait_hook.inc"
-static unsigned long long nm_calls[DEV_NATIVE_MI_ROUTINES],nm_done[DEV_NATIVE_MI_ROUTINES],nm_bytes,nm_cycles,nm_guest,
-    nm_fallbacks[NM_REASONS],nm_match,nm_mismatch,nm_interrupted,nm_abandoned;
+static unsigned long long memory_calls[DEV_NATIVE_MI_ROUTINES], memory_completed[DEV_NATIVE_MI_ROUTINES],
+    memory_bytes_written, memory_cycles, memory_guest_instructions, memory_fallbacks[NM_REASONS], memory_matches,
+    memory_mismatches, memory_interruptions, memory_checks_abandoned;
 static struct {unsigned pending,routine,thumb,mode,depth;uint32_t r[16],cpsr,sp;unsigned long long irq;DevNativeMiShadow overlay;} nm_shadow;
 static int native_mi_code(const DevNativeMiRoutine* routine){
     /* Usually one contiguous fetch view (as view() resolves it); else byte by byte. */
@@ -1539,18 +1540,31 @@ static int native_mi_region(uint32_t a,uint32_t n,DevAccess access,uint32_t* ref
 /* Refused-range census: calls refused for their region, by the high byte
  * (address bits 24-27) of the refused address and the side that failed
  * (0 source, 1 destination, 2 stack); the first few are listed in full. */
-static unsigned long long nm_refused[3][16];static unsigned nm_refused_listed;
+static unsigned long long memory_refused_regions[3][16];
+static unsigned memory_refusals_logged;
 static void native_mi_refused(int routine,const DevNativeMiPlan* plan,unsigned side,uint32_t at){
-    ++nm_fallbacks[NM_REGION];++nm_refused[side][(at>>24)&15u];
-    if(nm_refused_listed<16){++nm_refused_listed;
+    ++memory_fallbacks[NM_REGION];
+    ++memory_refused_regions[side][(at >> 24) & 15u];
+    if (memory_refusals_logged < 16) {
+        ++memory_refusals_logged;
         fprintf(stderr,"DEV_NATIVE_MI_REFUSED routine=%s side=%s at=%08x src=%08x dst=%08x bytes=%u lr=%08x\n",dev_native_mi_routines[routine].name,
-            side==0?"source":side==1?"destination":"stack",at,plan->source,plan->destination,plan->destination_bytes,g_cpu.R[14]);}
+            side==0?"source":side==1?"destination":"stack",at,plan->source,plan->destination,plan->destination_bytes,g_cpu.R[14]);
+    }
 }
 static int native_mi_check(int routine,DevNativeMiPlan* plan){
-    if(!native_mi_code(&dev_native_mi_routines[routine])){++nm_fallbacks[NM_CODE];return 0;}
+    if (!native_mi_code(&dev_native_mi_routines[routine])) {
+        ++memory_fallbacks[NM_CODE];
+        return 0;
+    }
     DevNativeMiCheck check=dev_native_mi_plan((unsigned)routine,g_cpu.R,plan);
-    if(check!=DEV_NATIVE_MI_OK){++nm_fallbacks[check];return 0;}
-    if(dma.running_channels){++nm_fallbacks[NM_DMA];return 0;}
+    if (check != DEV_NATIVE_MI_OK) {
+        ++memory_fallbacks[check];
+        return 0;
+    }
+    if (dma.running_channels) {
+        ++memory_fallbacks[NM_DMA];
+        return 0;
+    }
     uint32_t at=0;
     if(!native_mi_region(plan->source,plan->source_bytes,DEV_DATA_READ,&at)){native_mi_refused(routine,plan,0,at);return 0;}
     if(!native_mi_region(plan->destination,plan->destination_bytes,DEV_DATA_WRITE,&at)){native_mi_refused(routine,plan,1,at);return 0;}
@@ -1566,7 +1580,10 @@ static int native_mi_peek(void* context,uint32_t a,uint8_t* v){
     return dev_geometry_peek_toon(a,v);
 }
 static void native_mi_count(int routine,const DevNativeMiPlan* plan){
-    ++nm_done[routine];nm_bytes+=plan->destination_bytes;nm_cycles+=plan->cost;nm_guest+=plan->guest_instructions;
+    ++memory_completed[routine];
+    memory_bytes_written += plan->destination_bytes;
+    memory_cycles += plan->cost;
+    memory_guest_instructions += plan->guest_instructions;
 }
 static void native_mi_compare(void){
     const char* bad=NULL;uint32_t where=0;
@@ -1574,10 +1591,14 @@ static void native_mi_compare(void){
     else if(!dev_native_mi_shadow_compare(&nm_shadow.overlay,&where))bad="memory";
     for(unsigned i=0;i<16 && !bad;++i)if(g_cpu.R[i]!=nm_shadow.r[i]){bad="registers";where=i;}
     if(!bad && (g_cpu.cpsr>>28)!=(nm_shadow.cpsr>>28))bad="flags";
-    const unsigned interrupted=irq_entries[0]!=nm_shadow.irq;nm_interrupted+=interrupted;
-    if(!bad)++nm_match;
-    else if(++nm_mismatch<=8)fprintf(stderr,"DEV_NATIVE_MI_MISMATCH call=%llu routine=%s field=%s at=%08x interrupted=%u\n",
-        nm_match+nm_mismatch,dev_native_mi_routines[nm_shadow.routine].name,bad,where,interrupted);
+    const unsigned interrupted = irq_entries[0] != nm_shadow.irq;
+    memory_interruptions += interrupted;
+    if (!bad)
+        ++memory_matches;
+    else if (++memory_mismatches <= 8)
+        fprintf(stderr, "DEV_NATIVE_MI_MISMATCH call=%llu routine=%s field=%s at=%08x interrupted=%u\n",
+                memory_matches + memory_mismatches, dev_native_mi_routines[nm_shadow.routine].name, bad, where,
+                interrupted);
     dev_native_mi_shadow_end(&nm_shadow.overlay);nm_shadow.pending=0;
 }
 /* One ARM9 turn at pc; returns 1 when a native call replaced the turn. */
@@ -1587,7 +1608,7 @@ static int native_mi_turn(uint32_t pc,unsigned thumb){
     if(thumb || pc-0x020093B8u>0x020094B4u-0x020093B8u)return 0;
     const int routine=dev_native_mi_routine(pc);
     if(routine<0)return 0;
-    ++nm_calls[routine];
+    ++memory_calls[routine];
     DevNativeMiPlan plan;
     if(native_mi_mode==2){
         if(!native_mi_check(routine,&plan))return 0;
@@ -1598,8 +1619,13 @@ static int native_mi_turn(uint32_t pc,unsigned thumb){
     }
     if(nm_shadow.pending){
         /* A call from an interrupt handler inside a watched call is not predicted. */
-        if(irq_depth[0]>nm_shadow.depth){++nm_fallbacks[NM_NESTED];return 0;}
-        ++nm_abandoned;dev_native_mi_shadow_end(&nm_shadow.overlay);nm_shadow.pending=0;
+        if (irq_depth[0] > nm_shadow.depth) {
+            ++memory_fallbacks[NM_NESTED];
+            return 0;
+        }
+        ++memory_checks_abandoned;
+        dev_native_mi_shadow_end(&nm_shadow.overlay);
+        nm_shadow.pending = 0;
     }
     if(!native_mi_check(routine,&plan))return 0;
     require(dev_native_mi_shadow_begin(&nm_shadow.overlay,&plan,NULL,native_mi_peek),"native MI shadow memory unavailable");
@@ -1616,17 +1642,28 @@ static void native_mi_report(void){
     if(native_spi)fprintf(stderr,"DEV_NATIVE_SPI mode=%s bytes=%llu\n",native_spi==2?"exact":"byte",(unsigned long long)card.serial_bytes);
     native_poll_report();
     if(!native_mi_mode)return;
-    fprintf(stderr,"DEV_NATIVE_MI mode=%s calls=%llu,%llu,%llu,%llu,%llu,%llu done=%llu,%llu,%llu,%llu,%llu,%llu bytes=%llu "
+    fprintf(
+        stderr,
+        "DEV_NATIVE_MI mode=%s calls=%llu,%llu,%llu,%llu,%llu,%llu done=%llu,%llu,%llu,%llu,%llu,%llu bytes=%llu "
         "charged_cycles=%llu guest_instructions=%llu fallbacks=size:%llu,align:%llu,address:%llu,code:%llu,dma:%llu,region:%llu,nested:%llu "
         "shadow_match=%llu shadow_mismatch=%llu shadow_interrupted=%llu shadow_abandoned=%llu shadow_pending=%u\n",
-        native_mi_mode==2?"native":"shadow",nm_calls[0],nm_calls[1],nm_calls[2],nm_calls[3],nm_calls[4],nm_calls[5],
-        nm_done[0],nm_done[1],nm_done[2],nm_done[3],nm_done[4],nm_done[5],nm_bytes,nm_cycles,nm_guest,
-        nm_fallbacks[DEV_NATIVE_MI_SIZE],nm_fallbacks[DEV_NATIVE_MI_ALIGN],nm_fallbacks[DEV_NATIVE_MI_ADDRESS],nm_fallbacks[NM_CODE],
-        nm_fallbacks[NM_DMA],nm_fallbacks[NM_REGION],nm_fallbacks[NM_NESTED],nm_match,nm_mismatch,nm_interrupted,nm_abandoned,nm_shadow.pending);
-    if(nm_fallbacks[NM_REGION]){
+        native_mi_mode == 2 ? "native" : "shadow", memory_calls[0], memory_calls[1], memory_calls[2],
+        memory_calls[3], memory_calls[4], memory_calls[5], memory_completed[0], memory_completed[1],
+        memory_completed[2], memory_completed[3], memory_completed[4], memory_completed[5], memory_bytes_written,
+        memory_cycles, memory_guest_instructions, memory_fallbacks[DEV_NATIVE_MI_SIZE],
+        memory_fallbacks[DEV_NATIVE_MI_ALIGN], memory_fallbacks[DEV_NATIVE_MI_ADDRESS], memory_fallbacks[NM_CODE],
+        memory_fallbacks[NM_DMA], memory_fallbacks[NM_REGION], memory_fallbacks[NM_NESTED], memory_matches,
+        memory_mismatches, memory_interruptions, memory_checks_abandoned, nm_shadow.pending);
+    if (memory_fallbacks[NM_REGION]) {
         fprintf(stderr,"DEV_NATIVE_MI_REFUSED_REGIONS");
-        for(unsigned side=0;side<3;++side)for(unsigned hi=0;hi<16;++hi)if(nm_refused[side][hi])
-            fprintf(stderr," %s:0x%02x=%llu",side==0?"source":side==1?"destination":"stack",hi,nm_refused[side][hi]);
+        for (unsigned side = 0; side < 3; ++side)
+            for (unsigned hi = 0; hi < 16; ++hi)
+                if (memory_refused_regions[side][hi])
+                    fprintf(stderr, " %s:0x%02x=%llu",
+                            side == 0   ? "source"
+                            : side == 1 ? "destination"
+                                        : "stack",
+                            hi, memory_refused_regions[side][hi]);
         fprintf(stderr,"\n");
     }
 }
@@ -1755,12 +1792,13 @@ enum {NC_CODE=DEV_NATIVE_CARD_CHECKS,NC_DMA,NC_DEST,NC_REASONS};
  * page drain with the card model's ideal end ("=ideal", A1), 4 native page
  * drain with the exact polling end clock ("=end", A2). */
 static unsigned native_card_mode,card_page_log;
-static unsigned long long nc_hits,nc_pages,nc_words,nc_ticks,nc_fallbacks[NC_REASONS],nc_match,nc_mismatch,nc_abandoned;
-static unsigned long long nc_instructions,nc_stop_short;
+static unsigned long long card_loop_entries, card_transfer_steps, card_words_read, card_transfer_ticks,
+    card_fallbacks[NC_REASONS], card_matches, card_mismatches, card_checks_abandoned;
+static unsigned long long card_instructions, card_short_steps;
 /* A3 diagnostics: why each step stopped (other CPU, device, final read, exit)
  * and which device bound was the earliest (timer, raster, rtc, radio, geometry). */
-static unsigned long long nc_stop[5],nc_bound[5];
-static unsigned long long nc_clock_match,nc_clock_mismatch,nc_clock_irq;
+static unsigned long long card_stop_reasons[5], card_device_limits[5];
+static unsigned long long card_clock_matches, card_clock_mismatches, card_clock_interruptions;
 static unsigned long long card_pages;static uint32_t card_page_digest;
 static struct {unsigned pending;DevNativeCardPlan plan;DevCard card;uint32_t r[16],cpsr,irq;unsigned long long irq_entries;uint64_t exit_cycles;} nc_shadow;
 static int native_card_code(void){
@@ -1779,16 +1817,29 @@ static int native_card_dest(const DevNativeCardPlan* plan){
 /* need_dest: the page drains write ahead of time and need plain memory; A3
  * stores each word through write_bus at the same moment reference mode does. */
 static int native_card_check(DevNativeCardPlan* plan,int need_dest){
-    if(!native_card_code()){++nc_fallbacks[NC_CODE];return 0;}
+    if (!native_card_code()) {
+        ++card_fallbacks[NC_CODE];
+        return 0;
+    }
     card_sync();
     DevNativeCardCheck check=dev_native_card_plan(&card,g_cpu.R,cycles[0]/2,plan);
-    if(check!=DEV_NATIVE_CARD_OK){++nc_fallbacks[check];return 0;}
-    if(dma.running_channels){++nc_fallbacks[NC_DMA];return 0;}
-    if(need_dest && !native_card_dest(plan)){++nc_fallbacks[NC_DEST];return 0;}
+    if (check != DEV_NATIVE_CARD_OK) {
+        ++card_fallbacks[check];
+        return 0;
+    }
+    if (dma.running_channels) {
+        ++card_fallbacks[NC_DMA];
+        return 0;
+    }
+    if (need_dest && !native_card_dest(plan)) {
+        ++card_fallbacks[NC_DEST];
+        return 0;
+    }
     return 1;
 }
 static int native_card_drain(void){
-    DevNativeCardPlan plan;++nc_hits;
+    DevNativeCardPlan plan;
+    ++card_loop_entries;
     if(!native_card_check(&plan,1))return 0;
     /* A2: the clock the polling loop itself would reach (computed before the
      * card state changes); A1: the card model's ideal end of the page. */
@@ -1800,13 +1851,17 @@ static int native_card_drain(void){
     else{const uint64_t charge=plan.end_ticks-cycles[0]/2;
         require(charge<=(UINT64_MAX-cycles[0])/2u,"CPU cycle clock overflow");cycles[0]+=2u*charge;}
     contexts[0]=g_cpu;
-    ++nc_pages;nc_words+=plan.words;nc_ticks+=(cycles[0]-before)/2u;return 1;
+    ++card_transfer_steps;
+    card_words_read += plan.words;
+    card_transfer_ticks += (cycles[0] - before) / 2u;
+    return 1;
 }
 static void native_card_store(void* context,uint32_t address,uint32_t value){(void)context;write_bus(address,value,4);}
 /* A3: run loop instructions in C up to the next point where reference mode
  * would switch CPU, see a device event, or complete the transfer. */
 static int native_card_exact(void){
-    DevNativeCardPlan plan;++nc_hits;
+    DevNativeCardPlan plan;
+    ++card_loop_entries;
     if(!native_card_check(&plan,0))return 0;
     DevNativeCardBounds bounds;bounds.other_cycles=cycles[1];bounds.other_done=done[1];
     /* Earliest event that could change state the ARM9 observes (IRQ, DMA,
@@ -1837,19 +1892,24 @@ static int native_card_exact(void){
     bounds.device_tick=tick;
     const unsigned position=card.position;uint64_t c=cycles[0],last=c;
     const unsigned retired=dev_native_card_step(&card,g_cpu.R,&g_cpu.cpsr,&c,&last,&bounds,native_card_store,NULL);
-    ++nc_stop[bounds.stop];if(bounds.stop==2)++nc_bound[bound];
+    ++card_stop_reasons[bounds.stop];
+    if (bounds.stop == 2) ++card_device_limits[bound];
     /* Outside a slice, the last executed instruction's own turn advanced the devices. */
     if(!slice_live && last!=cycles[0]){cycles[0]=last;advance_devices(0,0);}
     cycles[0]=c;contexts[0]=g_cpu;
-    ++nc_pages;nc_words+=(card.position-position)/4u;nc_instructions+=retired;if(retired<4)++nc_stop_short;
+    ++card_transfer_steps;
+    card_words_read += (card.position - position) / 4u;
+    card_instructions += retired;
+    if (retired < 4) ++card_short_steps;
     return 1;
 }
 static void native_card_shadow_hit(void){
     if(nc_shadow.pending){
         if(card.transfers==nc_shadow.card.transfers)return; /* every pass of the watched loop arrives here */
-        ++nc_abandoned;nc_shadow.pending=0;                  /* a new transfer began without reaching the exit */
+        ++card_checks_abandoned;
+        nc_shadow.pending = 0; /* a new transfer began without reaching the exit */
     }
-    ++nc_hits;
+    ++card_loop_entries;
     DevNativeCardPlan plan;if(!native_card_check(&plan,1))return;
     nc_shadow.exit_cycles=dev_native_card_exit_cycles(&card,cycles[0]);
     nc_shadow.plan=plan;nc_shadow.card=card;memcpy(nc_shadow.r,g_cpu.R,sizeof(nc_shadow.r));nc_shadow.cpsr=g_cpu.cpsr;
@@ -1857,7 +1917,8 @@ static void native_card_shadow_hit(void){
     nc_shadow.irq=(card.auxiliary&0x4000u)!=0;nc_shadow.irq_entries=irq_entries[0];nc_shadow.pending=1;
 }
 static void native_card_mismatch(const char* field){
-    if(++nc_mismatch<=8)fprintf(stderr,"DEV_NATIVE_CARD_MISMATCH page=%llu field=%s\n",nc_match+nc_mismatch,field);
+    if (++card_mismatches <= 8)
+        fprintf(stderr, "DEV_NATIVE_CARD_MISMATCH page=%llu field=%s\n", card_matches + card_mismatches, field);
 }
 static void native_card_exit(void){
     if(nc_shadow.pending){
@@ -1873,12 +1934,18 @@ static void native_card_exit(void){
                     card.transfers!=want->transfers || card.control!=want->control || memcmp(card.command,want->command,sizeof(card.command))))bad="card";
         if(!bad){unsigned seen=((ipc.interrupt_flags[0]>>19)&1u) || irq_entries[0]!=nc_shadow.irq_entries || (card.irq[0]&(1u<<19));
             if(seen!=nc_shadow.irq)bad="irq";}
-        if(bad)native_card_mismatch(bad);else ++nc_match;
+        if (bad)
+            native_card_mismatch(bad);
+        else
+            ++card_matches;
         /* A2 check: the predicted exit clock, on pages with no IRQ inside the loop. */
-        if(irq_entries[0]!=nc_shadow.irq_entries)++nc_clock_irq;
-        else if(cycles[0]==nc_shadow.exit_cycles)++nc_clock_match;
-        else if(++nc_clock_mismatch<=8)fprintf(stderr,"DEV_NATIVE_CARD_CLOCK_MISMATCH predicted=%llu actual=%llu\n",
-            (unsigned long long)nc_shadow.exit_cycles,(unsigned long long)cycles[0]);
+        if (irq_entries[0] != nc_shadow.irq_entries)
+            ++card_clock_interruptions;
+        else if (cycles[0] == nc_shadow.exit_cycles)
+            ++card_clock_matches;
+        else if (++card_clock_mismatches <= 8)
+            fprintf(stderr, "DEV_NATIVE_CARD_CLOCK_MISMATCH predicted=%llu actual=%llu\n",
+                    (unsigned long long)nc_shadow.exit_cycles, (unsigned long long)cycles[0]);
     }
     if(card_page_log){
         uint32_t rom=0,hash=2166136261u;const uint32_t dest=g_cpu.R[5];
@@ -1890,15 +1957,29 @@ static void native_card_exit(void){
     }
 }
 static void native_card_report(void){
-    if(native_card_mode)fprintf(stderr,"DEV_NATIVE_CARD mode=%s hits=%llu pages=%llu words=%llu charged_ticks=%llu "
-        "fallbacks=registers:%llu,card:%llu,serial:%llu,code:%llu,dma:%llu,dest:%llu shadow_match=%llu shadow_mismatch=%llu shadow_abandoned=%llu shadow_pending=%u "
-        "clock_match=%llu clock_mismatch=%llu clock_irq=%llu exact_instructions=%llu exact_short_steps=%llu\n",
-        native_card_mode==1?"shadow":native_card_mode==2?"native-exact":native_card_mode==3?"native-ideal":"native-end",nc_hits,nc_pages,nc_words,nc_ticks,nc_fallbacks[DEV_NATIVE_CARD_REGISTERS],
-        nc_fallbacks[DEV_NATIVE_CARD_STATE],nc_fallbacks[DEV_NATIVE_CARD_SERIAL],nc_fallbacks[NC_CODE],nc_fallbacks[NC_DMA],nc_fallbacks[NC_DEST],
-        nc_match,nc_mismatch,nc_abandoned,nc_shadow.pending,nc_clock_match,nc_clock_mismatch,nc_clock_irq,nc_instructions,nc_stop_short);
-    if(native_card_mode==2)fprintf(stderr,"DEV_NATIVE_CARD_EXACT stops=other_cpu:%llu,device:%llu,final_read:%llu,exit:%llu "
-        "device_bound=timer:%llu,raster:%llu,rtc:%llu,radio:%llu,geometry:%llu\n",
-        nc_stop[1],nc_stop[2],nc_stop[3],nc_stop[4],nc_bound[0],nc_bound[1],nc_bound[2],nc_bound[3],nc_bound[4]);
+    if(native_card_mode)
+        fprintf(
+            stderr,
+            "DEV_NATIVE_CARD mode=%s hits=%llu pages=%llu words=%llu charged_ticks=%llu "
+            "fallbacks=registers:%llu,card:%llu,serial:%llu,code:%llu,dma:%llu,dest:%llu shadow_match=%llu shadow_mismatch=%llu shadow_abandoned=%llu shadow_pending=%u "
+            "clock_match=%llu clock_mismatch=%llu clock_irq=%llu exact_instructions=%llu exact_short_steps=%llu\n",
+            native_card_mode == 1   ? "shadow"
+            : native_card_mode == 2 ? "native-exact"
+            : native_card_mode == 3 ? "native-ideal"
+                                    : "native-end",
+            card_loop_entries, card_transfer_steps, card_words_read, card_transfer_ticks,
+            card_fallbacks[DEV_NATIVE_CARD_REGISTERS], card_fallbacks[DEV_NATIVE_CARD_STATE],
+            card_fallbacks[DEV_NATIVE_CARD_SERIAL], card_fallbacks[NC_CODE], card_fallbacks[NC_DMA],
+            card_fallbacks[NC_DEST], card_matches, card_mismatches, card_checks_abandoned, nc_shadow.pending,
+            card_clock_matches, card_clock_mismatches, card_clock_interruptions, card_instructions,
+            card_short_steps);
+    if(native_card_mode==2)
+        fprintf(stderr,
+                "DEV_NATIVE_CARD_EXACT stops=other_cpu:%llu,device:%llu,final_read:%llu,exit:%llu "
+                "device_bound=timer:%llu,raster:%llu,rtc:%llu,radio:%llu,geometry:%llu\n",
+                card_stop_reasons[1], card_stop_reasons[2], card_stop_reasons[3], card_stop_reasons[4],
+                card_device_limits[0], card_device_limits[1], card_device_limits[2], card_device_limits[3],
+                card_device_limits[4]);
     if(card_page_log)fprintf(stderr,"DEV_CARD_PAGES count=%llu digest=%08x\n",card_pages,card_page_digest);
 }
 #include "dev_region_blocks.inc"
@@ -2269,9 +2350,13 @@ void dev_boot_run(const DevBootProfile* p,DevBootReport* report){
         require(native_mi_mode<3,"IVALICE_DEV_NATIVE_MI must be shadow or 1");
         require(!math || !*math || !strcmp(math,"1"),"IVALICE_DEV_NATIVE_MATH must be 1");
         native_math=math && !strcmp(math,"1");maths.immediate=native_math;
-        memset(nm_calls,0,sizeof(nm_calls));memset(nm_done,0,sizeof(nm_done));memset(nm_fallbacks,0,sizeof(nm_fallbacks));
-        memset(nm_refused,0,sizeof(nm_refused));nm_refused_listed=0;
-        nm_bytes=nm_cycles=nm_guest=nm_match=nm_mismatch=nm_interrupted=nm_abandoned=0;
+        memset(memory_calls, 0, sizeof(memory_calls));
+        memset(memory_completed, 0, sizeof(memory_completed));
+        memset(memory_fallbacks, 0, sizeof(memory_fallbacks));
+        memset(memory_refused_regions, 0, sizeof(memory_refused_regions));
+        memory_refusals_logged = 0;
+        memory_bytes_written = memory_cycles = memory_guest_instructions = memory_matches = memory_mismatches =
+            memory_interruptions = memory_checks_abandoned = 0;
         if(nm_shadow.pending)dev_native_mi_shadow_end(&nm_shadow.overlay);
         memset(&nm_shadow,0,sizeof(nm_shadow));
         if(native_mi_mode || native_math)fprintf(stderr,"DEV_NATIVE_MI requested=%s native_math=%u\n",mi && *mi?mi:"off",native_math);
@@ -2313,9 +2398,13 @@ void dev_boot_run(const DevBootProfile* p,DevBootReport* report){
                          !strcmp(option,"ideal")?3u:!strcmp(option,"end")?4u:5u;
         require(native_card_mode<5,"IVALICE_DEV_NATIVE_CARD must be shadow, 1, end or ideal");
         card_page_log=pages && !strcmp(pages,"1");
-        nc_hits=nc_pages=nc_words=nc_ticks=nc_match=nc_mismatch=nc_abandoned=0;memset(nc_fallbacks,0,sizeof(nc_fallbacks));
-        nc_clock_match=nc_clock_mismatch=nc_clock_irq=nc_instructions=nc_stop_short=0;
-        memset(nc_stop,0,sizeof(nc_stop));memset(nc_bound,0,sizeof(nc_bound));
+        card_loop_entries = card_transfer_steps = card_words_read = card_transfer_ticks = card_matches =
+            card_mismatches = card_checks_abandoned = 0;
+        memset(card_fallbacks, 0, sizeof(card_fallbacks));
+        card_clock_matches = card_clock_mismatches = card_clock_interruptions = card_instructions =
+            card_short_steps = 0;
+        memset(card_stop_reasons, 0, sizeof(card_stop_reasons));
+        memset(card_device_limits, 0, sizeof(card_device_limits));
         memset(&nc_shadow,0,sizeof(nc_shadow));card_pages=0;card_page_digest=2166136261u;
         if(native_card_mode || card_page_log)fprintf(stderr,"DEV_NATIVE_CARD requested=%s pages=%u\n",option?option:"off",card_page_log);
     }

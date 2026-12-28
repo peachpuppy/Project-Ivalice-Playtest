@@ -50,6 +50,77 @@ class PlayerHandoff(unittest.TestCase):
              contextlib.redirect_stdout(io.StringIO()):
             return play.main(self.args)
 
+    @contextlib.contextmanager
+    def deny_metadata(self, filename):
+        # Reproduce the newer pathlib behaviour on every supported Python version.
+        # The convenience checks hide the error, but an explicit stat reports it.
+        original_stat = Path.stat
+        original_is_file = Path.is_file
+
+        def denied(path, *args, **kwargs):
+            if path.name == filename and kwargs.get('follow_symlinks', True):
+                raise PermissionError('Temporary metadata failure')
+            return original_stat(path, *args, **kwargs)
+
+        def hidden(path, *args, **kwargs):
+            if path.name == filename:
+                return False
+            return original_is_file(path, *args, **kwargs)
+
+        with patch.object(Path, 'stat', denied), patch.object(Path, 'is_file', hidden):
+            yield
+
+    def test_inaccessible_output_survives_both_close_and_recovery(self):
+        with self.deny_metadata('save-memory.bin'), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.start(self.fake), play.BLOCKED_EXIT)
+            marker = play.marker_path(self.package, self.paths[0])
+            self.assertTrue(marker.is_file())
+            self.assertEqual(self.start(self.fake), play.BLOCKED_EXIT)
+            self.assertEqual(len(self.paths), 1)
+            self.assertTrue(marker.is_file())
+            self.assertEqual(self.current.read_bytes(), self.before)
+        self.assertTrue(play.recover(self.package, self.saves, self.current))
+        self.assertEqual(self.current.read_bytes(), self.new)
+        self.assertFalse(marker.exists())
+
+    def test_missing_output_before_game_start_leaves_no_pending_session(self):
+        def no_game(command, **options):
+            return subprocess.CompletedProcess(command, 1)
+
+        self.assertEqual(self.start(no_game), 1)
+        self.assertEqual(self.current.read_bytes(), self.before)
+        self.assertFalse(list(self.package.glob('session-*')))
+
+    def test_inaccessible_current_cannot_skip_the_backup(self):
+        with self.deny_metadata('current.bin'), self.assertRaises(PermissionError):
+            play.replace_current(self.saves, self.current, self.new)
+        self.assertEqual(self.current.read_bytes(), self.before)
+        play.replace_current(self.saves, self.current, self.new)
+        copies = play.backup_files(self.saves / 'backups')
+        self.assertEqual([path.read_bytes() for path in copies], [self.before])
+
+    def test_marker_access_failure_protects_the_run_from_cleanup(self):
+        oldest = self.package / 'run-20250101-120000'
+        oldest.mkdir()
+        for day in range(2, play.KEEP_RUNS + 2):
+            (self.package / f'run-202501{day:02d}-120000').mkdir()
+        marker = play.marker_path(self.package, oldest)
+        marker.write_text('{}')
+        original_lstat = Path.lstat
+        original_exists = Path.exists
+
+        def denied(path, *args, **kwargs):
+            if path == marker:
+                raise PermissionError('Temporary marker failure')
+            return original_lstat(path, *args, **kwargs)
+
+        def hidden(path, *args, **kwargs):
+            return False if path == marker else original_exists(path, *args, **kwargs)
+
+        with patch.object(Path, 'lstat', denied), patch.object(Path, 'exists', hidden):
+            self.assertEqual(self.start(self.fake), 0)
+        self.assertTrue(oldest.is_dir())
+
     def test_two_opens_same_second_stale_progress_goes_to_review(self):
         def stale(argv, **kw):
             result = self.fake(argv, **kw)
@@ -146,6 +217,90 @@ with play.save_transaction(folder):
         play.replace_current(self.saves, self.current, self.new)
         self.assertEqual(self.current.read_bytes(), self.new)
         self.assertEqual(len(list(backups.iterdir())), 2)
+
+    def test_locked_save_retries_after_clock_rollback_do_not_evict_distinct_backups(self):
+        backups = self.saves / 'backups'
+        backups.mkdir()
+        history = [bytes(authored(seq1=20 + index)) for index in range(play.KEEP_BACKUPS)]
+        for index, data in enumerate(history[:-3]):
+            (backups / f'save-20250101-1200{index:02d}.bin').write_bytes(data)
+        (backups / 'save-20261227-140000.bin').write_bytes(history[-3])
+        (backups / 'save-20261227-140000-000003.bin').write_bytes(history[-2])
+        (backups / 'save-20990101-120000-999999.bin').write_bytes(history[-1])
+        self.dead_session('run-20261221-120000', self.before, self.new)
+        with patch.object(play.time, 'strftime', return_value='20261227-140000'):
+            with patch.object(play.os, 'replace', side_effect=PermissionError('locked')):
+                for _ in range(3):
+                    with self.assertRaises(PermissionError):
+                        play.recover(self.package, self.saves, self.current)
+            self.assertEqual(self.current.read_bytes(), self.before)
+            self.assertEqual(len(play.backup_files(backups)), play.KEEP_BACKUPS + 1)
+            self.assertTrue(play.recover(self.package, self.saves, self.current))
+        self.assertEqual(self.current.read_bytes(), self.new)
+        self.assertEqual((backups / 'save-20261227-140000-000004.bin').read_bytes(), self.before)
+        copies = [path.read_bytes() for path in play.backup_files(backups)]
+        self.assertEqual(len(copies), play.KEEP_BACKUPS)
+        self.assertTrue(set(copies) == set(history[1:] + [self.before]))
+
+    def test_restored_oldest_survives_two_saves_with_one_future_backup(self):
+        backups = self.saves / 'backups'
+        backups.mkdir()
+        for index in range(play.KEEP_BACKUPS):
+            year = 2099 if index == play.KEEP_BACKUPS - 1 else 2025
+            (backups / f'save-{year}0101-1200{index:02d}.bin').write_bytes(authored(seq1=20 + index))
+        restored = play.backup_files(backups)[0].read_bytes()
+        self.current.write_bytes(restored)
+        later = bytes(authored(seq1=51))
+        with patch.object(play.time, 'strftime', return_value='20261227-140000'):
+            play.replace_current(self.saves, self.current, self.new)
+        with patch.object(play.time, 'strftime', return_value='20261227-140001'):
+            play.replace_current(self.saves, self.current, later)
+        self.assertEqual(self.current.read_bytes(), later)
+        copies = [path.read_bytes() for path in play.backup_files(backups)]
+        self.assertEqual(len(copies), play.KEEP_BACKUPS)
+        self.assertTrue(restored in copies)
+        self.assertTrue(self.new in copies)
+
+    def test_locked_retries_reuse_the_copy_even_when_all_history_is_in_the_future(self):
+        backups = self.saves / 'backups'
+        backups.mkdir()
+        history = [bytes(authored(seq1=20 + index)) for index in range(play.KEEP_BACKUPS)]
+        for index, data in enumerate(history):
+            (backups / f'save-20990101-1200{index:02d}.bin').write_bytes(data)
+        with patch.object(play.os, 'replace', side_effect=PermissionError('locked')):
+            for index in range(play.KEEP_BACKUPS + 1):
+                with patch.object(play.time, 'strftime', return_value=f'20261227-1400{index:02d}'):
+                    with self.assertRaises(PermissionError):
+                        play.replace_current(self.saves, self.current, self.new)
+        self.assertEqual(self.current.read_bytes(), self.before)
+        self.assertEqual(len(play.backup_files(backups)), play.KEEP_BACKUPS + 1)
+        with patch.object(play.time, 'strftime', return_value='20261227-140100'):
+            play.replace_current(self.saves, self.current, self.new)
+        self.assertEqual(self.current.read_bytes(), self.new)
+        copies = [path.read_bytes() for path in play.backup_files(backups)]
+        self.assertEqual(len(copies), play.KEEP_BACKUPS)
+        self.assertTrue(set(copies) == set(history[1:] + [self.before]))
+
+    def test_clock_moving_forward_keeps_a_fresh_copy_of_restored_progress(self):
+        backups = self.saves / 'backups'
+        backups.mkdir()
+        (backups / 'save-20250101-120000.bin').write_bytes(self.before)
+        (backups / 'save-20250101-120001.bin').write_bytes(authored(seq1=15))
+        with patch.object(play.time, 'strftime', return_value='20261227-140000'):
+            play.replace_current(self.saves, self.current, self.new)
+        self.assertEqual((backups / 'save-20261227-140000.bin').read_bytes(), self.before)
+
+    def test_recovery_during_close_does_not_recreate_the_marker(self):
+        def other_launcher_recovers(lock):
+            with play.save_transaction(self.saves):
+                self.assertTrue(play.recover(self.package, self.saves, self.current))
+
+        with patch.object(play, 'wait_for_game', other_launcher_recovers):
+            self.assertEqual(self.start(self.fake), 0)
+        self.assertEqual(self.current.read_bytes(), self.new)
+        self.assertEqual(len(play.backup_files(self.saves / 'backups')), 1)
+        self.assertFalse(list(self.package.glob('session-*')))
+        self.assertTrue(play.can_prune_run(self.package, self.paths[0]))
 
     def test_legacy_recovery_keeps_an_older_release_compatible(self):
         import json
@@ -465,6 +620,9 @@ with play.save_transaction(folder):
         with contextlib.redirect_stderr(text):
             self.assertEqual(self.start(self.fake), play.DAMAGED_EXIT)
         self.assertIn(str(self.saves / 'backups'), text.getvalue())
+        self.assertFalse((self.saves / 'backups').exists())
+        self.assertIn('If no backup exists, keep the damaged file', text.getvalue())
+        self.assertNotIn('Copies of earlier saves are in', text.getvalue())
         self.assertEqual(self.current.read_bytes(), b'short')
 
     def test_four_launchers_at_once_keep_one_save_and_three_review_copies(self):

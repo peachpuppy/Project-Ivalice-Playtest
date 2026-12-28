@@ -1,5 +1,6 @@
 #pragma once
 #include "dev_dispatch_placed.hpp"
+#include "dev_dispatch_resume.hpp"
 #include "dev_dispatch_fade.hpp"
 #include "dev_late_parts.hpp"
 #include "dev_message_layer.hpp"
@@ -219,6 +220,12 @@ inline viewer_message_layer::ShownByPage messages_of(const Reading& state, const
     return result;
 }
 
+// These prompts write the words of a window into the bar. The others ask a question or have no window.
+inline bool has_instruction_words(Prompt prompt) {
+    return prompt == Prompt::leader_tip || prompt == Prompt::placement_tip || prompt == Prompt::party_tip ||
+           prompt == Prompt::party_message;
+}
+
 // One number per arrangement of cards. A change between two of them dissolves.
 enum class Cards {none,leader,leader_small,overview,tip,placed,placed_small,
                   party,party_full_strip,party_question,party_tip,party_message};
@@ -250,6 +257,7 @@ struct View {
     Canvas board;
     Banner banner;
     KeptBackButton board_back;               // of the pages that draw_board makes
+    InstructionWords instruction_words;
     Uncovered party,bare;                    // the page as it looks without a window, with a party and without
     ExitFade fade;
     int (*board_source)(uint32_t*)=nullptr;
@@ -280,7 +288,7 @@ struct View {
     // Pictures of the bare field shown while the page itself still fades in.
     int entering=0;
     void clear_frame(){wants_board=visible=native_pair=false;hits.pieces.clear();}
-    void forget(){shown=false;held=plain=entering=0;given_up=-1;change.stop();late_parts.clear();cards=Cards::none;banner.leave();party.clear();bare.clear();board_back.clear();}
+    void forget(){shown=false;held=plain=entering=0;given_up=-1;change.stop();late_parts.clear();cards=Cards::none;banner.leave();party.clear();bare.clear();board_back.clear();instruction_words.forget();}
     void reset(){clear_frame();forget();fade.clear();}
     // No touch target counts while two arrangements share the picture.
     void present(){
@@ -298,10 +306,39 @@ struct View {
         entering=0;
         cards=now;visible=true;present();
     }
-    void update(const uint32_t* upper,const uint32_t* lower,const uint8_t* ram,
-                const viewer_jobs_portrait::Catalog* portraits=nullptr){
+    // The leader tutorial opens over a held overview. Without it the first load shows the two
+    // screens and makes the tutorial touchable before the normal dissolve finishes.
+    void restore_overview(uint64_t frame) {
+        auto& saved = dispatch_resume::overview;
+        if (!saved.loaded) return;
+        const bool same_picture = frame == saved.loaded;
+        const int count = saved.take(target, frame);
+        if (!count) return;
+        canvas = target;
+        cards = Cards::overview;
+        shown = true;
+        held = count - (same_picture ? 1 : 0); // The normal hold increments once per update.
+        hits.pieces.clear();
+    }
+
+    void update(const uint32_t* upper, const uint32_t* lower, const uint8_t* ram,
+                const viewer_jobs_portrait::Catalog* portraits = nullptr, uint64_t frame = 0) {
         clear_frame();
-        const auto state=read_state({ram});
+        const auto state = read_state({ram});
+        const bool tutorial = state.page == Page::original && state.prompt == Prompt::leader_tip;
+        if (frame && tutorial) restore_overview(frame);
+        update_page(upper, lower, ram, portraits, state);
+        if (!frame) return;
+        if (tutorial && visible && shown && cards == Cards::overview && held && hits.pieces.empty() &&
+            !change.is_running()) {
+            dispatch_resume::overview.remember(canvas, held, frame);
+        } else {
+            dispatch_resume::overview = {};
+        }
+    }
+
+    void update_page(const uint32_t* upper, const uint32_t* lower, const uint8_t* ram,
+                     const viewer_jobs_portrait::Catalog* portraits, const Reading& state) {
         messages = messages_of(state, {ram});
         const Page page=state.page;
         if(page==Page::none){
@@ -330,6 +367,11 @@ struct View {
         if(placing || leading)party.clear();
         if(!leading)board_back.clear();
         if(placing || (state.assembled && (prompt==Prompt::party || prompt==Prompt::question)))bare.clear();
+        if (!has_instruction_words(prompt)) {
+            instruction_words.forget();
+        } else if (window_filled(lower, state.box)) {
+            lower = instruction_words.follow(lower, state.box);
+        }
         bool refused=false,open=true;
         std::vector<Rect> complete;
         const auto clean=[&]()->const uint32_t*{

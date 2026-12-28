@@ -2,7 +2,7 @@
 // Which page of an item list is up, read from the game's memory: the list, Item Info (R), or neither while the game
 // changes from one to the other. The cards ask this and never guess it from the colours of a DS picture; colours are
 // only for copying art and for how bright it is.
-// One shape for the Item List, the Shop and the Fitting Room. Used by dev_item_cards.hpp.
+// One shape for the Item List, the Shop and the Fitting Room. Used by dev_item_list_on_screen.hpp.
 #include "dev_unit_pages.hpp"
 
 namespace viewer_item_pages {

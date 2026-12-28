@@ -24,7 +24,7 @@ inline bool is_in_readout_area(const Card& piece) {
 }
 
 inline bool has_same_palette(const Card& one, const Card& other) {
-    return ((one.tex ^ other.tex) & palette_and_format) == 0;
+    return ((one.texture ^ other.texture) & palette_and_format) == 0;
 }
 
 inline bool opens_over_readout(const Window& window) {

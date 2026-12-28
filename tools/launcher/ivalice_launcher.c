@@ -46,6 +46,24 @@ static void fail(const wchar_t* text) {
     MessageBoxW(NULL, text, release_title, MB_OK | MB_ICONERROR);
 }
 
+/* Opening with CREATE_ALWAYS would truncate a game copy linked to the log
+ * before we could inspect it. Check the open handle, then clear that file only. */
+static HANDLE open_session_log(const wchar_t *path, SECURITY_ATTRIBUTES *inherit) {
+    HANDLE file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, inherit, OPEN_ALWAYS,
+                              FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (file == INVALID_HANDLE_VALUE) return file;
+    BY_HANDLE_FILE_INFORMATION info;
+    if (GetFileType(file) != FILE_TYPE_DISK ||
+        !GetFileInformationByHandle(file, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
+        info.nNumberOfLinks != 1 || info.nFileSizeHigh || info.nFileSizeLow >= 128u * 1024 * 1024 ||
+        !SetEndOfFile(file)) {
+        CloseHandle(file);
+        return INVALID_HANDLE_VALUE;
+    }
+    return file;
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show) {
     (void)instance; (void)previous; (void)show;
     wchar_t root[MAX_PATH];
@@ -60,22 +78,28 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
     swprintf(python, MAX_PATH + 64, L"%ls\\tools\\python\\python.exe", root);
     swprintf(log, MAX_PATH + 64, L"%ls\\last-session.txt", root);
     if (GetFileAttributesW(python) == INVALID_FILE_ATTRIBUTES) {
-        fail(L"tools\\python\\python.exe is missing. Please unzip the whole playtest package again.");
+        fail(L"tools\\python\\python.exe is missing or inaccessible.\n\n"
+             L"Keep this folder for save recovery. Extract the full ZIP into a new folder and run Setup.cmd there.");
         return 1;
     }
-    swprintf(command, 4 * MAX_PATH + 256,
-             L"\"%ls\" -B -u \"%ls\\game\\tools\\play.py\" --build \"%ls\\build\" --version " IVALICE_LAUNCH_VERSION L" %ls",
-             python, root, root, args ? args : L"");
+    const size_t command_room = sizeof command / sizeof command[0];
+    const wchar_t *options = args ? args : L"";
+    int prefix_length = swprintf(command, command_room,
+             L"\"%ls\" -B -u \"%ls\\game\\tools\\play.py\" --build \"%ls\\build\" --version " IVALICE_LAUNCH_VERSION L" ",
+             python, root, root);
+    if (prefix_length < 0 || (size_t)prefix_length + wcslen(options) >= command_room) {
+        fail(L"The launch command is too long. Shorten the paths and try again with the same save folder.");
+        return 1;
+    }
+
+    wcscpy(command + prefix_length, options);
 
     SECURITY_ATTRIBUTES inherit = {sizeof inherit, NULL, TRUE};
-    HANDLE output = CreateFileW(log, GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS,
-                                FILE_ATTRIBUTE_NORMAL, NULL);
-    /* Another copy of the game is open and holds that log: use the next free one, so that this
-     * session's messages are kept and the message box points to the right file. */
-    for (int n = 2; n <= 9 && output == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION; ++n) {
+    HANDLE output = open_session_log(log, &inherit);
+    /* Skip a busy or unsafe log and use a separate name for this session. */
+    for (int n = 2; n <= 9 && output == INVALID_HANDLE_VALUE; ++n) {
         swprintf(log, MAX_PATH + 64, L"%ls\\last-session-%d.txt", root, n);
-        output = CreateFileW(log, GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS,
-                             FILE_ATTRIBUTE_NORMAL, NULL);
+        output = open_session_log(log, &inherit);
     }
     STARTUPINFOW start = {0};
     start.cb = sizeof start;
@@ -88,7 +112,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
     PROCESS_INFORMATION process = {0};
     if (!CreateProcessW(NULL, command, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, root, &start, &process)) {
         if (output != INVALID_HANDLE_VALUE) CloseHandle(output);
-        fail(L"Could not start the game. Please run Setup again.");
+        fail(L"Could not start the game. Keep this folder for save recovery.\n\n"
+             L"If you need to reinstall, extract the full ZIP into a new folder and run Setup.cmd there.");
         return 1;
     }
     WaitForSingleObject(process.hProcess, INFINITE);
@@ -97,12 +122,36 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     if (output != INVALID_HANDLE_VALUE) CloseHandle(output);
-    /* The same folder that play.py uses unless --saves is given; the log always has the exact one. */
+    wchar_t details[MAX_PATH + 256] = L"No session log was written.";
+    if (output != INVALID_HANDLE_VALUE) {
+        swprintf(details, sizeof details / sizeof details[0],
+                 L"Session log\n%ls\n\nKeep the log private. If asked, share only a short excerpt "
+                 L"with names and personal paths removed.", log);
+    }
+    /* Python accepts abbreviated options and quoted paths. Avoid guessing the selected
+     * profile or telling players to rename files under the default profile. */
+    const int has_arguments = options[wcsspn(options, L" \t")] != L'\0';
+    wchar_t text[4 * MAX_PATH + 1024];
+    const size_t room = sizeof text / sizeof text[0];
+    if (has_arguments && (code == 3 || code == 4 || code == 6)) {
+        const wchar_t *advice;
+        if (code == 3) {
+            advice = L"Your main save changed. This session's progress is in the review folder.";
+        } else if (code == 4) {
+            advice = L"Could not access the save files. Check free space and permissions. Keep this installation "
+                     L"and reopen it with the same options to check for recoverable saves.";
+        } else {
+            advice = L"The game did not start. The damaged current.bin was left unchanged. "
+                     L"Check for a copy in the backups folder. If no backup exists, keep the damaged file.";
+        }
+        swprintf(text, room, L"%ls\n\nUse the save folder for this launch. If you supplied --saves, "
+                 L"use that folder. Check the location before changing any files.\n\n%ls", advice, details);
+        MessageBoxW(NULL, text, release_title, MB_OK | MB_ICONWARNING);
+        return (int)code;
+    }
     wchar_t data[MAX_PATH] = L"";
     DWORD got = GetEnvironmentVariableW(L"LOCALAPPDATA", data, MAX_PATH);
     if (got == 0 || got >= MAX_PATH) wcscpy(data, L"%LOCALAPPDATA%");
-    wchar_t text[4 * MAX_PATH + 1024];
-    const size_t room = sizeof text / sizeof text[0];
     if (code == 3) { /* play.py REVIEW_EXIT */
         swprintf(text, room,
                  L"The progress you saved in this session was kept, but not as your main save.\n\n"
@@ -110,33 +159,34 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
                  L"The newer main save was not replaced.\n\n"
                  L"This session's save is in the \"review\" folder:\n%ls\\ProjectIvalice\\saves\\review\n\n"
                  L"To play on from it, close the game, rename current.bin in the \"saves\" folder, copy the review "
-                 L"file there and name the copy current.bin.\n\nDetails are in:\n%ls", data, log);
+                 L"file there and name the copy current.bin.\n\n%ls", data, details);
         MessageBoxW(NULL, text, release_title, MB_OK | MB_ICONWARNING);
     } else if (code == 4) { /* play.py BLOCKED_EXIT */
         swprintf(text, room,
                  L"Project Ivalice could not write to your save folder:\n%ls\\ProjectIvalice\\saves\n\n"
-                 L"Your main save was not changed. Any progress you saved in the last session is still kept with "
-                 L"the game and will be picked up when you start the game again.\n\n"
+                 L"Keep the game folder. After fixing the problem, reopen this installation "
+                 L"to check for recoverable saves.\n\n"
                  L"First check that the disk is not full and that you are allowed to change files in that "
-                 L"folder.\n\nThe reason is written in:\n%ls", data, log);
+                 L"folder.\n\n%ls", data, details);
         MessageBoxW(NULL, text, release_title, MB_OK | MB_ICONWARNING);
     } else if (code == 5) { /* play.py KEPT_EXIT */
         swprintf(text, room,
                  L"The game ended with an error, but the progress you saved was kept.\n\n"
-                 L"Details are in:\n%ls\n\nPlease include that file when you report the problem.", log);
+                 L"%ls", details);
         MessageBoxW(NULL, text, release_title, MB_OK | MB_ICONWARNING);
     } else if (code == 6) { /* play.py DAMAGED_EXIT */
         swprintf(text, room,
                  L"Your save file is damaged or is not a game save, so the game was not started. The file was not "
-                 L"changed.\n\nCopies of earlier saves are in:\n%ls\\ProjectIvalice\\saves\\backups\n\n"
-                 L"To use one, rename the damaged current.bin in the \"saves\" folder, copy the newest backup there "
-                 L"and name the copy current.bin.\n\nDetails are in:\n%ls", data, log);
+                 L"changed.\n\nCheck for a backup here:\n%ls\\ProjectIvalice\\saves\\backups\n\n"
+                 L"If you find one, rename the damaged current.bin in the \"saves\" folder, "
+                 L"copy the newest backup there and name the copy current.bin.\n"
+                 L"If no backup exists, keep the damaged file. Check any original export.\n\n%ls", data, details);
         MessageBoxW(NULL, text, release_title, MB_OK | MB_ICONWARNING);
     } else if (code != 0) {
         swprintf(text, room,
-                 L"The game session ended with an error (code %lu). Your save was not changed.\n\n"
-                 L"Details are in:\n%ls\n\nPlease include that file when you report the problem.",
-                 (unsigned long)code, log);
+                 L"The game session ended with an error (code %lu). Check your progress before restoring a backup.\n\n"
+                 L"Keep this folder for save recovery. Reopen this installation after fixing the problem.\n\n%ls",
+                 (unsigned long)code, details);
         MessageBoxW(NULL, text, release_title, MB_OK | MB_ICONERROR);
     }
     return (int)code;

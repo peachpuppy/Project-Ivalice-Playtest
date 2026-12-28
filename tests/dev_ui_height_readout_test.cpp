@@ -1,4 +1,5 @@
 // A window of the game over the height of the ground is no part of it (dev_ui_height_readout.hpp). Authored cards only.
+#include "dev_ui_shift.hpp"
 #include "dev_ui_height_readout.hpp"
 
 #include <cstdio>
@@ -22,7 +23,7 @@ constexpr Window help_box{2, 4, 252, 56};
 
 Card piece(int left, int top, int right, int bottom, uint32_t picture) {
     Card card{left, top, right, bottom};
-    card.tex = picture;
+    card.texture = picture;
     return card;
 }
 

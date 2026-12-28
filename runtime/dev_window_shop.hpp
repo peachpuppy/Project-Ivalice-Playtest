@@ -1,12 +1,10 @@
 #pragma once
-/* Merchant Buy/Sell detail panel for the single-screen viewer.
+/* What the merchant's list shows (the selected item, its values and names), read from game memory, and the small
+ * letters, tags, icons and colours that several of our pages share. The pages themselves are cards
+ * (dev_shop_cards.hpp, dev_fitting_cards.hpp, dev_item_cards.hpp).
  *
- * Presentation only. When the game opens its merchant list, the viewer moves the
- * DS lower screen (the list and the shop scene, unchanged) to the left edge
- * and draws a newly made detail panel for the selected item on the right, in
- * the shop's own colours and border language with a newly drawn pixel font
- * and element icons. Nothing here writes guest memory, so the game's
- * instructions, RAM, saves and screens are unchanged.
+ * Presentation only. Nothing here writes guest memory, so the game's instructions, RAM, saves and screens are
+ * unchanged.
  *
  * Where the values come from (read-only views of ARM9 main RAM, which the
  * runtime hands to the viewer once; docs/WIDESCREEN_SHOP_BUY_PASS5.md says
@@ -23,12 +21,8 @@
  *     names) and its character list, found in RAM by their structure and
  *     re-checked every frame (they live on the heap).
  * Every read is bounds-checked and validated; when anything does not check
- * out the panel shows nothing invented (the game's own screens stay as they
- * are). How many entries there can be: at most 8 stat lines (8 fields), one
- * element (one byte) and 3 abilities (3 slots), so the panel always reserves
- * room for that many and compacts its spacing on small windows. */
+ * out nothing invented is shown (the game's own screens stay as they are). */
 #include <algorithm>
-#include "dev_ui_fade.hpp"
 #include <array>
 #include <cstdint>
 #include <cstdlib>
@@ -113,10 +107,12 @@ inline bool item_table_ok(const Ram& r){
     }
     return true;
 }
-// A message group header at `a` with `count` entries whose first string is a
-// short name (descriptions share the counts but are long sentences).
+// Names and descriptions share the same number of entries. Both can start with a short string.
 inline bool group_ok(const Ram& r,uint32_t a,int count,uint32_t max_first=40){
     if(!a || !r.ok(a,2u+10u*static_cast<uint32_t>(count)) || r.u16(a)!=count)return false;
+    // Ability descriptions have a nonzero flag even on short lines. Names have zero.
+    constexpr uint32_t first_flags = 2 + 4 + 4; // count, first length and first offset
+    if (count == ability_name_count && r.u16(a + first_flags) != 0) return false;
     const uint32_t len=r.u32(a+2),off=r.u32(a+6),len1=r.u32(a+12),off1=r.u32(a+16);
     if(off!=2u+10u*static_cast<uint32_t>(count) || len==0 || off1!=off+len || len1==0 || len1>max_first)return false;
     const uint32_t last_len=r.u32(a+2+10u*(count-1)),last_off=r.u32(a+6+10u*(count-1));
@@ -211,7 +207,6 @@ inline void decode(const Ram& r,uint32_t charset,uint32_t group,int index,char* 
 enum Stat {move,jump,evasion,speed,attack,defense,magick,resistance,stat_count};
 constexpr uint8_t stat_offset[stat_count]={0x19,0x1A,0x18,0x17,0x13,0x14,0x15,0x16};
 constexpr const char* stat_label[stat_count]={"Move","Jump","Evasion","Speed","Attack","Defense","Magick","Resistance"};
-constexpr const char* element_name[9]={"","Fire","Wind","Earth","Water","Ice","Lightning","Holy","Dark"};
 constexpr int max_abilities=3,name_cap=32;
 
 struct Item {
@@ -225,10 +220,6 @@ struct Item {
     std::array<std::array<char,name_cap>,max_abilities> ability_name{},job_name{};
     bool plain=false;                // not equipment (Items tab): name and icon only
 };
-// Weapons are item categories below the shields' 0x1A (Knife 1 ... ; Shield 0x1A, then helms,
-// hats, armour, clothes and accessories; item table dumps 2026-11-30).
-constexpr int category_shield=0x1A;
-inline bool is_weapon(const Item& it){return it.ok && it.category>=1 && it.category<category_shield;}
 constexpr int equipment_effect_count=83; // the game's effect lines (message group 18, entries 117..199)
 // Record fields only (no names).
 // A list entry that is not equipment (Items tab): name and icon only, no stats or abilities.
@@ -266,6 +257,17 @@ inline uint32_t px(const uint32_t* s,int x,int y){return s[y*screen_w+x]&0xfffff
 inline bool buy_list(const uint32_t* lower){
     return lower && close_to(px(lower,12,24),0xb66141) && close_to(px(lower,240,24),0xb66141) &&
            close_to(px(lower,24,30),0x4d1c1c) && close_to(px(lower,60,30),0x4d1c1c) && close_to(px(lower,128,30),0x4d1c1c);
+}
+inline int info_left(const uint32_t* l){
+    // The blue page slides in from the right. Its width changes while the
+    // game's Item Info and Help are open, even when no ability is available.
+    for(int x=3;x<240;++x)if(px(l,x,82)==0x2496a6 && px(l,x,148)==0x2496a6 &&
+            px(l,x+4,82)==0x2496a6)return x;
+    return -1;
+}
+constexpr int settled_info_left=113; // where that page comes to rest
+inline bool help_box(const uint32_t* l){
+    return px(l,8,8)==0x963c2c && px(l,245,45)==0x963c2c;
 }
 // Lower screen: the Buy page's own item information (L/R "Item Info"; blue page).
 inline bool item_info(const uint32_t* lower){
@@ -376,8 +378,16 @@ struct Tracker {
     void clear_detail(){
         shown_id=-1;item=Item{};detail_ready=false;++version;
     }
-    // The visit is over at once, without the pictures an open page is kept through (a soft reset).
-    void leave(){clear_detail();visit={};active=player_left=stock_info_open=unit_list=jobs_page=list_next=false;hold=unseen=0;}
+    // A reset or state load can move every text table. Don't make the restored
+    // shop wait for a search scheduled by the previous inventory screen.
+    void leave() {
+        clear_detail();
+        visit = {};
+        active = player_left = stock_info_open = unit_list = jobs_page = list_next = false;
+        hold = unseen = 0;
+        charset = item_names = ability_names = job_names = 0;
+        scan_wait = 0;
+    }
     void find_text(const Ram& r){
         if(!charset_ok(r,charset))charset=0;
         if(!group_ok(r,item_names,item_name_count))item_names=0;
@@ -414,7 +424,12 @@ struct Tracker {
             active=true;
             // The view is already in place. Wait for the genuine detail
             // screen before painting values retained from a previous visit.
-            if(!detail_ready && !start && !(allow_fading_merchant && list && item_top_light(upper)))return;
+            // A loaded state can begin on Item Info, which has the item's page above it like the list.
+            // Help covers the blue header. The lower panel still identifies
+            // Item Info when a load begins with the message already open.
+            const bool is_info_page = top && (item_info(lower) ||
+                (lower && help_box(lower) && info_left(lower) > 0));
+            if(!detail_ready && !start && !is_info_page && !(allow_fading_merchant && list && item_top_light(upper)))return;
             detail_ready=true;
         }else{
             // Keep the older pixel fallback for layouts where the guest
@@ -441,7 +456,9 @@ struct Tracker {
         }
         if(!active || !r.p)return;
         if(!item_table_ok(r)){if(item.ok){item=Item{};++version;}shown_id=-1;return;}
+        const uint32_t previous_names = ability_names;
         find_text(r);
+        if (ability_names != previous_names) shown_id = -1;
         const uint32_t id=r.u32(selected_item_addr);
         // v0.4 (owner: every Item List screen): the Items tab (Potion 412 ...) lists things that are
         // not equipment; like the game's own ITEM page, the panel then shows their name and icon only.
@@ -460,52 +477,6 @@ struct Tracker {
         shown_id=want;item=it;++version;
     }
 };
-
-// ---- layout -------------------------------------------------------------------
-struct Layout {
-    Rect main;     // DS lower screen (list + shop scene), at the left
-    Rect panel;    // detail panel (screen px), k x (pw x ph)
-    int k=0,pw=0,ph=0;
-    bool ok() const{return panel.w>0;}
-};
-constexpr int panel_min_w=110,panel_min_h=150; // v0.4: room for the DS words ("Resistance")
-// v0.4 (owner, 2026-11-30): the play screen keeps its size (it fills the window's height: no black
-// bands). The panel beside it is as tall and always panel_page_h DS pixels high, scaled to that
-// height like the play screen (owner: "why did we not use this version" - the 1280x720 look at
-// every window size, not a bigger grid with empty space). Its width is what fits at that scale,
-// at least panel_two_column_w so the Unit Info page fits in two columns. 1280x720: 192 x 320 at
-// exactly 2x; 1616x909: 191 x 320 at about 2.5x. Narrower windows keep the earlier grid.
-constexpr int panel_two_column_w=184,panel_page_h=320,panel_page_max_w=200;
-inline Layout layout(int w,int h){
-    Layout L;
-    w=std::max(0,w);h=std::max(0,h);
-    const int margin=std::max(0,h/50);
-    const int want=w*30/100; // the panel takes about 30% of the width beside a 4:3 play screen
-    L.main=viewer_layout::fit(0,0,std::max(0,w-want-3*margin),h);
-    L.main.x=margin;
-    if(L.main.h<=0)return L;
-    const int x=L.main.x+L.main.w+margin,room=std::max(0,w-x-margin);
-    // The page's own size, scaled to the play screen's height (room * panel_page_h / main.h DS pixels wide).
-    const int fit_w=static_cast<int>(static_cast<int64_t>(room)*panel_page_h/L.main.h);
-    if(fit_w>=panel_two_column_w && L.main.h>=panel_page_h){ // never below 1:1 (tiny windows keep the earlier grid)
-        L.pw=std::min(fit_w,panel_page_max_w);L.ph=panel_page_h;
-        L.k=std::max(1,(L.main.h+panel_page_h/2)/panel_page_h); // nearest whole scale (for reference only)
-        L.panel={x,L.main.y,static_cast<int>(static_cast<int64_t>(L.pw)*L.main.h/panel_page_h),L.main.h};
-        return L;
-    }
-    const int coarse=std::max(1,(L.main.h*3+384)/(4*screen_h));
-    L.k=coarse;
-    L.pw=std::max(0,room/L.k);
-    L.ph=std::max(0,L.main.h/L.k);
-    if(L.pw<panel_min_w || L.ph<panel_min_h){ // too small: no panel, the play view stays as it is
-        L.main=viewer_layout::fit(0,0,w,h);L.k=L.pw=L.ph=0;return L;
-    }
-    L.pw=std::min(L.pw,200);
-    L.panel={x,L.main.y,L.pw*L.k,L.ph*L.k};
-    return L;
-}
-// Window point -> panel? (the panel is not a touch area)
-inline bool in_panel(const Layout& L,int x,int y){return L.panel.contains(x,y);}
 
 // ---- newly drawn pixel font (game-style: light glyph, dark drop shadow) ------
 // 7-pixel caps, 2-pixel descenders; '#' = ink. Width = row length.
@@ -590,7 +561,7 @@ constexpr Glyph glyphs[]={
     {'=',{"....","....","####","....","####","....","...."}},
     {symbol_up,{"..#..",".###.","#.#.#","..#..","..#..","..#..","..#.."}}, // five R and P abilities end with it (Attack, Defense ...)
 };
-constexpr int glyph_rows=9,line_h=10;
+constexpr int glyph_rows=9;
 inline const Glyph* glyph(char c){
     c=plain_letter(c);
     for(const Glyph& g:glyphs)if(g.c==c)return &g;
@@ -603,17 +574,10 @@ inline int text_w(const char* s){
     return w>0?w:0;
 }
 
-// v0.4 (owner): the game's soft edge fade inside a Canvas::frame() panel (outline, rim, then the fill at
-// inset 2), with the panel's own fill and rim colours (dev_ui_fade.hpp).
-inline void frame_fade(uint32_t* out,int pw,int ph,uint32_t fill,uint32_t rim){
-    dev_ui_fade::apply(out,pw,ph,fill,rim,2,[&](int x,int y,int k){return dev_ui_fade::rounded_inside(x,y,pw,ph,0,k);});
-}
-
 // ---- the shop's colours (sampled from the Buy list) --------------------------
-constexpr uint32_t c_outer=0x101028,c_rim=0xb66141,c_rim_shade=0x552424,c_fill=0x7d3420,
+constexpr uint32_t c_fill=0x7d3420,
                    c_bar=0x4d1c1c,c_bar_text=0xc78665,c_text=0xdfd7cf,c_bright=0xffffef,
-                   c_shadow=0x3c1c1c,c_gold=0xffef6d,c_line=0x9e553c,c_dim=0xc78665,c_accent=0xf7961c,
-                   c_button=0xe7a634,c_button_light=0xffcf55,c_badge=0xffffef;
+                   c_shadow=0x3c1c1c,c_line=0x9e553c,c_dim=0xc78665;
 
 // Newly drawn 7x7 element icons; letters pick colours per icon.
 struct Icon {const char* row[7];uint32_t a,b,c;};
@@ -630,12 +594,8 @@ constexpr Icon element_icon[9]={
 };
 
 // v0.4 (owner: keep the original screens' icons): the ability-type tag the DS
-// shows before each ability. Ability IDs below 822 are action abilities (the
-// 822-row ability table); 822-850 are reactions (Reflex 826, Counter 829) and
-// 851+ passives (Turbo MP 855, Shieldbearer 867), per the game's ability-name
-// list (message group 3) and sysdata member 4's size.
+// shows before each ability.
 enum AbilityKind {a_ability=1,r_ability=2,p_ability=3};
-inline int ability_kind(int id){return id<822?a_ability:id<=850?r_ability:p_ability;}
 // Newly drawn tags (9 x 9): an arrow-tag in the type's colour with its letter.
 struct Tag {char letter;uint32_t fill,dark,light,ink;};
 constexpr Tag ability_tag[4]={{' ',0,0,0,0},{'A',0x41a228,0x086120,0x92cb10,0xdbfb82},
@@ -850,11 +810,10 @@ struct IconMemory {
     }
 };
 
-// ---- shared painting (the fitting-room panel; v0.4.3: the shop panel is gone) ------------
+// ---- shared painting ------------------------------------------------------------------
 // Draws into `out` (pw x ph, 0x00RRGGBB, row stride pw); everything is clipped.
 struct Canvas {
     uint32_t* out=nullptr;int pw=0,ph=0;
-    bool ok() const{return out && pw>0 && ph>0;}
     void put(int x,int y,uint32_t v) const{if(x>=0 && y>=0 && x<pw && y<ph)out[y*pw+x]=v;}
     void box(int x,int y,int w,int h,uint32_t v) const{for(int j=y;j<y+h;++j)for(int i=x;i<x+w;++i)put(i,j,v);}
     // Text with the game-style drop shadow; past `right_limit` a dot shows that it continues.
@@ -871,38 +830,6 @@ struct Canvas {
             x+=gw+1;
         }
     }
-    // Frame: dark outline, light rim top/left, shaded rim bottom/right, warm
-    // fill, corners cut by one pixel like the game's panels.
-    void frame() const{
-        box(0,0,pw,ph,c_outer);
-        box(1,1,pw-2,ph-2,c_rim);
-        box(2,ph-2,pw-3,1,c_rim_shade);box(pw-2,2,1,ph-3,c_rim_shade);
-        box(2,2,pw-4,ph-4,c_fill);
-        for(int cx:{0,pw-1})for(int cy:{0,ph-1})put(cx,cy,0);
-        for(int cx:{1,pw-2})for(int cy:{1,ph-2})put(cx,cy,c_outer);
-    }
-    // Controls at the foot: a gold button bar with newly drawn A / B badges.
-    // Returns the bar's top row.
-    int foot(const char* a_label) const{
-        const int foot=ph-18;
-        box(3,foot,pw-6,14,c_outer);box(4,foot+1,pw-8,12,c_button);box(4,foot+1,pw-8,1,c_button_light);
-        put(3,foot,c_fill);put(pw-4,foot,c_fill);put(3,foot+13,c_fill);put(pw-4,foot+13,c_fill);
-        auto badge=[&](int x,char letter){
-            static constexpr const char* disc[11]={"...#####...","..#######..",".#########.","###########","###########","###########","###########","###########",".#########.","..#######..","...#####..."};
-            for(int j=0;j<11;++j)for(int i=0;i<11;++i)if(disc[j][i]=='#')put(x+i,foot+1+j,c_badge);
-            const Glyph* g=glyph(letter);
-            for(int j=0;j<7 && g && g->row[j];++j)for(int i=0;g->row[j][i];++i)if(g->row[j][i]=='#')put(x+3+i,foot+3+j,c_outer);
-        };
-        badge(6,'A');text(19,foot+3,a_label,c_outer,pw/2,false);
-        badge(pw/2+2,'B');text(pw/2+15,foot+3,"Back",c_outer,pw-6,false);
-        return foot;
-    }
-    void bar(int y,const char* t,const char* right=nullptr) const{
-        box(3,y,pw-6,10,c_bar);box(3,y+10,pw-6,1,c_line);
-        text(5,y+1,t,c_bar_text,pw-5);
-        if(right)text(pw-5-text_w(right)+1,y+1,right,c_bar_text,pw-4);
-    }
-    void bullet(int x,int y) const{put(x,y+3,c_accent);put(x+1,y+3,c_accent);put(x,y+4,c_accent);put(x+1,y+4,c_accent);}
     // The ability-type tag (A / R / P), newly drawn in the game's tag shape.
     void tag(int x,int y,int type) const{
         if(type<1 || type>3)return;
@@ -931,12 +858,9 @@ struct Canvas {
     }
 };
 
-// The Unit Info menu's colours for the panel: the shop panel's frame, bars and shading in the
-// colours of the game's own Unit Info page (sampled from its upper screen: outline 182038, rim
-// 61FBFB, header bars 1859BA, dark field 004979, teal rule 08B2B2). Text, values, the gold A/B bar
-// and the green/red differences keep their colours, so both panels read the same way.
-constexpr std::array<std::array<uint32_t,2>,8> unit_info_colours{{
-    {c_outer,0x182038},{c_rim,0x61fbfb},{c_rim_shade,0x083869},
+// The colours of the game's own Unit Info page (sampled from its upper screen: header bars 1859BA, dark field 004979,
+// teal rule 08B2B2) for the shop's. Text and values keep theirs.
+constexpr std::array<std::array<uint32_t,2>,5> unit_info_colours{{
     {c_fill,0x004979},{c_bar,0x1859ba},{c_bar_text,0x9fe3f3},
     {c_line,0x08b2b2},{c_shadow,0x002830}}};
 inline uint32_t unit_info_colour(uint32_t v){

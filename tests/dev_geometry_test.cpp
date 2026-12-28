@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
+#include <cstring>
 static unsigned checks;
 #define CHECK(x) do{++checks;if(!(x)){std::fprintf(stderr,"geometry check failed line%d\n",__LINE__);std::exit(1);}}while(0)
 // No game memory here, so the terrain preview finds no map.
@@ -12,11 +13,17 @@ extern "C" void dev_fail(const char* reason){std::fprintf(stderr,"geometry host 
 static void write(uint32_t a,uint32_t value){dev_geometry_write(a,value,4);}
 static void command(unsigned cmd,uint32_t value=0){write(0x04000400+4*cmd,value);}
 static void matrices(){command(0x10,0);command(0x15);command(0x10,2);command(0x15);command(0x10,3);command(0x15);}
-static void triangle(bool texture){
+static void triangle(bool texture, int16_t depth = 0) {
     command(0x29,0x001f00c0);command(0x2a,texture?0x1c000000:0);command(0x20,texture?0x7fff:0x1f);command(0x40,0);
-    command(0x22,0);command(0x23,0xf800f800);command(0x23,0);
-    command(0x22,112);command(0x23,0xf8000800);command(0x23,0);
-    command(0x22,112u<<16);command(0x23,0x08000000);command(0x23,0);
+    command(0x22, 0);
+    command(0x23, 0xf800f800);
+    command(0x23, static_cast<uint16_t>(depth));
+    command(0x22, 112);
+    command(0x23, 0xf8000800);
+    command(0x23, static_cast<uint16_t>(depth));
+    command(0x22, 112u << 16);
+    command(0x23, 0x08000000);
+    command(0x23, static_cast<uint16_t>(depth));
     command(0x41);command(0x50,0);
 }
 static void setup(){
@@ -29,7 +36,85 @@ static void texture(uint16_t color){
     for(unsigned i=0;i<64;++i)dev_video_write(0,0x06800000+2*i,color,2);
     dev_video_write(0,0x04000240,0x83,1);
 }
+
+// The picture at line 215 must use the final texture, even if the worker started at VBlank.
+static void check_raster_timing() {
+    constexpr uint64_t ticks_per_line = 2130;
+    constexpr uint64_t lines_per_picture = 263;
+    constexpr uint64_t vblank_line = 192;
+    constexpr uint64_t render_line = 215;
+    constexpr uint32_t display_control_3d = 0x04000060; // Bit 0 enables texture mapping on this device.
+    constexpr uint16_t opaque_red = 0x801f;
+    constexpr uint16_t opaque_blue = 0xfc00;
+    constexpr uint32_t red_pixel = 0x1f00003f;
+    constexpr uint32_t blue_pixel = 0x1f3f0000;
+
+    setup();
+    write(display_control_3d, 1);
+    texture(opaque_red);
+    uint64_t first_line = 0;
+    const auto draw_picture = [&](uint16_t replacement, uint32_t expected_pixel) {
+        triangle(true);
+        dev_video_time(ticks_per_line * (first_line + vblank_line));
+        if (replacement) {
+            texture(replacement);
+        }
+        dev_video_time(ticks_per_line * (first_line + render_line));
+        CHECK(dev_geometry_line(96)[128] == expected_pixel); // centre of the triangle
+        first_line += lines_per_picture;
+    };
+    draw_picture(0, red_pixel); // no remap
+    draw_picture(opaque_red, red_pixel); // remap, same bytes
+    draw_picture(opaque_blue, blue_pixel); // remap, new bytes
+    dev_video_shutdown();
+}
+
+// A rectangle hides only a fully enclosed display. Frame ranges can hide the display after the rectangle is cleared.
+static void check_hidden_ui() {
+    constexpr uint64_t ticks_per_line = 2130;
+    constexpr uint64_t lines_per_picture = 263;
+    constexpr uint64_t render_line = 215;
+    constexpr uint32_t red_pixel = 0x1f00003f;
+    // Identity projection, with one unit equal to 4096. This puts the display in front of the world.
+    constexpr int16_t display_depth = -3072;
+    constexpr int16_t second_display_depth = -3200; // change the polygon so the renderer cannot reuse the last frame
+    constexpr int16_t world_depth = 0;
+    // The triangle extends from x=64 to the start of column 192, and from y=48 to the start of row 144.
+    constexpr int exact_box[] = {64, 48, 191, 143};
+    constexpr int short_box[] = {64, 48, 190, 143};
+
+    setup();
+    uint64_t first_line = 0;
+    const auto centre_pixel = [&](int16_t depth) {
+        triangle(false, depth);
+        dev_video_time(ticks_per_line * (first_line + render_line));
+        first_line += lines_per_picture;
+        return dev_geometry_line(96)[128];
+    };
+    dev_geometry_set_hidden_ui(short_box, 1);
+    CHECK(centre_pixel(display_depth) == red_pixel);
+    dev_geometry_set_hidden_ui(exact_box, 1);
+    CHECK(centre_pixel(world_depth) == red_pixel);
+    CHECK((centre_pixel(display_depth) >> 24) == 0);
+    dev_geometry_set_hidden_ui(nullptr, 0);
+    CHECK(centre_pixel(second_display_depth) == red_pixel);
+
+    // check_dev_geometry.py asks for pictures 5 and 7 only.
+    CHECK((centre_pixel(display_depth) >> 24) == 0);
+    CHECK(centre_pixel(second_display_depth) == red_pixel);
+    CHECK((centre_pixel(display_depth) >> 24) == 0);
+    dev_video_shutdown();
+}
+
 int main(int argc,char** argv){
+    if (argc == 2 && std::strcmp(argv[1], "--hidden-ui") == 0) {
+        check_hidden_ui();
+        return 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "--raster") == 0) {
+        check_raster_timing();
+        return 0;
+    }
     CHECK(dev_set_wall_seconds(0) && dev_wall_seconds()==5.0);
     CHECK(dev_set_wall_seconds(1) && dev_wall_seconds()==1.0);
     CHECK(dev_set_wall_seconds(360) && dev_wall_seconds()==360.0);

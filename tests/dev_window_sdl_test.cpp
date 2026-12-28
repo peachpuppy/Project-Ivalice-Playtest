@@ -1,6 +1,9 @@
 /* Authored display, input and audio only, using SDL's dummy devices. Including
  * the adapter tests actual event/composition paths without exposing test APIs. */
 #include "../runtime/dev_window_sdl.cpp"
+#include "../runtime/dev_geometry.h"
+#include "item_list_picture.hpp"
+#include <memory>
 #define CHECK(x) do {if(!(x)) {std::fprintf(stderr,"SDL viewer check failed line %d: %s\n",__LINE__,SDL_GetError());std::exit(1);}} while(0)
 
 namespace {
@@ -43,6 +46,32 @@ void check_pacing() {
     const auto late=now+std::chrono::seconds(2);
     CHECK(pacing.deadline(10,late)==late && pacing.rebases==1);
     CHECK(pacing.deadline(11,late)==late+std::chrono::microseconds(16715));
+}
+// Losing a controller during fast-forward leaves a held Tab in control.
+void check_fast_forward_disconnect(DevWindow* window) {
+    constexpr SDL_JoystickID controller_id = 44;
+    window->controllers.push_back({nullptr, controller_id, 0});
+    SDL_Event trigger{};
+    trigger.type = SDL_CONTROLLERAXISMOTION;
+    trigger.caxis.which = controller_id;
+    trigger.caxis.axis = SDL_CONTROLLER_AXIS_TRIGGERRIGHT;
+    trigger.caxis.value = SDL_JOYSTICK_AXIS_MAX;
+    handle_event(window, trigger);
+    CHECK(window->pacing.mode == Pacing::Mode::fast_forward);
+    key(window, SDL_SCANCODE_TAB, true);
+    key(window, SDL_SCANCODE_TAB, false);
+    CHECK(window->pacing.mode == Pacing::Mode::fast_forward);
+    CHECK(buttons(window) == 0);
+
+    key(window, SDL_SCANCODE_TAB, true);
+    SDL_Event removal{};
+    removal.type = SDL_CONTROLLERDEVICEREMOVED;
+    removal.cdevice.which = controller_id;
+    handle_event(window, removal);
+    CHECK(window->controllers.empty());
+    CHECK(window->pacing.mode == Pacing::Mode::fast_forward);
+    key(window, SDL_SCANCODE_TAB, false);
+    CHECK(window->pacing.mode == Pacing::Mode::resume);
 }
 void check_input(DevWindow* window) {
     focus(window,true);window->frames=10;
@@ -93,6 +122,7 @@ void check_input(DevWindow* window) {
     focus(window,false);CHECK(buttons(window)==0);
     window->controllers.clear();focus(window,true);
     CHECK(window->keys[SDL_SCANCODE_TAB]==0 && window->keys[SDL_SCANCODE_ESCAPE]==0);
+    check_fast_forward_disconnect(window);
     // Esc: a short press never closes; releasing cancels; a held Esc closes.
     key(window,SDL_SCANCODE_ESCAPE,true);CHECK(window->quit_hold.held && !window->closing);
     check_quit_hold(window);CHECK(!window->closing);
@@ -310,6 +340,287 @@ void check_lost_pictures() {
     CHECK(give_up_after_lost_picture(window));
     dev_window_destroy(window);
 }
+// On the big world map a click opens the clan page at the button's place (bottom right), and not at its old one.
+void check_clan_button_click() {
+    SDL_setenv("IVALICE_DEV_LAYOUT", "single-hud", 1);
+    SDL_setenv("IVALICE_DEV_WIDE", "1", 1);
+    DevWindow* window = dev_window_create(nullptr);
+    CHECK(window);
+    SDL_SetWindowSize(window->handle, 1280, 800);
+    pump(window);
+    focus(window, true);
+
+    std::vector<uint32_t> clan_sheet(256 * 192, 0x71ba82); // only the marks by which the viewer knows the sheet
+    clan_sheet[42 * 256 + 123] = 0xc3d392;
+    clan_sheet[21 * 256 + 226] = 0xd3c379;
+    clan_sheet[21 * 256 + 62] = 0x189279;
+    clan_sheet[164] = 0x283830;
+    viewer_clan_page::Input world_map;
+    world_map.allowed = true;
+    world_map.upper = clan_sheet.data();
+    world_map.spot = viewer_clan_page::Spot::world;
+    for (unsigned i = 0; i < viewer_clan_page::slide_frames; ++i) window->clan_page.update(world_map);
+    window->clan_layer = true;
+    CHECK(window->clan_page.visible());
+
+    const viewer_layout::Rect box = layout_box(window, 1280, 800);
+    const auto click_at = [&](int x, int y) { // in pixels of the 384x216 page
+        SDL_Event click{};
+        click.type = SDL_MOUSEBUTTONDOWN;
+        click.button.windowID = SDL_GetWindowID(window->handle);
+        click.button.button = SDL_BUTTON_LEFT;
+        click.button.x = box.x + (2 * x + 1) * box.w / (2 * viewer_clan::width);
+        click.button.y = box.y + (2 * y + 1) * box.h / (2 * viewer_clan::height);
+        handle_event(window, click);
+        click.type = SDL_MOUSEBUTTONUP;
+        handle_event(window, click);
+    };
+    click_at(349, 85); // the middle of the old place, under the date
+    CHECK(!window->clan_page.open);
+    click_at(357, 184);
+    CHECK(window->clan_page.open);
+    dev_window_destroy(window);
+    for (const char* name : {"IVALICE_DEV_LAYOUT", "IVALICE_DEV_WIDE"}) CHECK(::unsetenv(name) == 0);
+}
+
+// Give each part of the quest one visible piece, as read by viewer_parts::part and draws_anything.
+void write_settled_quest(std::vector<uint8_t>& ram) {
+    constexpr uint32_t first_part = viewer_shop::ram_base + 0x2000;
+    constexpr uint32_t part_spacing = 0x400;
+    constexpr uint32_t part_state = 0x78, at_rest = 7;
+    constexpr uint32_t table_offset = 0x28, count_offset = 0x2c;
+    constexpr uint32_t piece_state = 0x08, drawn = 0x400000;
+    const auto write_word = [&](uint32_t address, uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i) {
+            ram[address - viewer_shop::ram_base + i] = static_cast<uint8_t>(value >> (8 * i));
+        }
+    };
+    uint32_t count = 0;
+    for (const auto kind : {viewer_pub_cards::notice_page_part, viewer_pub_cards::notice_header_part,
+                            viewer_quest_text::page_number_part, viewer_pub_cards::notice_text_part}) {
+        const uint32_t part = first_part + part_spacing * count;
+        const uint32_t table = part + 0x200;
+        const uint32_t piece = part + 0x240;
+        write_word(viewer_parts::list + 4 * count, part);
+        write_word(part, kind);
+        write_word(part + part_state, at_rest);
+        write_word(part + table_offset, table);
+        write_word(part + count_offset, 1);
+        write_word(table, piece);
+        write_word(piece + piece_state, drawn);
+        ++count;
+    }
+    write_word(viewer_parts::list_count, count);
+}
+
+// The same touch belongs to quest text before the load and the Territory map immediately afterwards.
+void check_loaded_clan_targets(DevWindow* window) {
+    const auto* previous_memory = window->guest_ram;
+    const bool previous_prototype = window->clan_menu_prototype;
+    window->clan_menu_prototype = true;
+    std::vector<uint8_t> ram(viewer_shop::ram_size);
+    write_settled_quest(ram);
+    dev_window_guest_ram(window, ram.data());
+    std::vector<uint32_t> upper(256 * 192), lower(256 * 192, 0xa65138);
+    upper[42 * 256 + 123] = 0xc3d392;
+    upper[21 * 256 + 226] = 0xd3c379;
+    upper[21 * 256 + 62] = 0x189279;
+    upper[164] = 0x283830;
+    const auto touch_page = [&] {
+        auto& page = window->clan_transition;
+        page.update(upper.data(), lower.data(), nullptr, 256, false, nullptr, {}, {window->guest_ram});
+        CHECK(menu_view(window).hits == &page.hits);
+        return single_touch(window, viewer_clan::width, viewer_clan::height, 108, 93);
+    };
+    const auto quest = touch_page();
+    CHECK(quest.x == 108 && quest.y == 192 + 89);
+
+    std::fill(ram.begin(), ram.end(), 0);
+    std::fill(lower.begin(), lower.end(), 0x123456);
+    lower[31 * 256 + 3] = lower[110 * 256 + 4] = 0x753c2c;
+    lower[129 * 256 + 4] = lower[160 * 256 + 3] = lower[190 * 256 + 253] = 0xa6553c;
+    CHECK(viewer_clan::territory_page(lower.data()));
+    dev_window_snapshot_loaded(window);
+    CHECK(!window->clan_transition.visible && window->clan_transition.hits.pieces.empty());
+    for (int frame = 0; frame < 2; ++frame) {
+        const auto map = touch_page();
+        CHECK(map.x == 100 && map.y == 192 + 40);
+    }
+    window->clan_menu_prototype = previous_prototype;
+    dev_window_guest_ram(window, previous_memory);
+    dev_window_snapshot_loaded(window);
+}
+
+// The same restored slot must give the same picture in a new window and after another unit's inventory.
+void check_equipment_reload() {
+    using Equipment = viewer_party_equipment::View;
+    constexpr int native_rows = 0, card_rows = 1, columns = 342;
+    constexpr uint32_t inventory_colour = 0xcf2548, slot_colour = 0x25cf82;
+    const std::vector<uint8_t> memory(viewer_shop::ram_size);
+    const std::vector<uint32_t> roster(columns * 192, 0x304050);
+    const auto make_window = [&] {
+        auto window = std::make_unique<DevWindow>();
+        window->layout.mode = viewer_layout::Mode::single;
+        window->shop_panel = true;
+        window->wide_mode = true;
+        window->wide_w = columns;
+        dev_window_guest_ram(window.get(), memory.data());
+        return window;
+    };
+    const auto show = [&](DevWindow* window, int rows, uint64_t layout, uint32_t colour) {
+        auto& card = window->party_equipment;
+        card.visible = true;
+        card.drawn = layout;
+        card.canvas.assign(viewer_clan::width * viewer_clan::height, colour);
+        dev_window_presented_frame(window, rows, 0);
+        update_unit_view(window, roster.data(), window->frames);
+        return menu_view(window).canvas;
+    };
+    for (int rows : {card_rows, native_rows}) {
+        const auto fresh = make_window();
+        const auto used = make_window();
+        const auto* previous = show(used.get(), card_rows, Equipment::inventory_card, inventory_colour);
+        CHECK(previous && previous->front() == inventory_colour);
+        dev_window_snapshot_loaded(fresh.get());
+        dev_window_snapshot_loaded(used.get());
+        CHECK(!used->party_equipment.visible);
+        const auto* expected = show(fresh.get(), rows, Equipment::slots_card, slot_colour);
+        const auto* actual = show(used.get(), rows, Equipment::slots_card, slot_colour);
+        if (rows == native_rows) {
+            CHECK(!expected && !actual); // The presenter waits for rows without the game's own windows.
+        } else {
+            CHECK(expected && expected->front() == slot_colour);
+            CHECK(actual && *actual == *expected);
+        }
+        CHECK(used->unit_view.live_card == fresh->unit_view.live_card);
+        const auto* settled = show(used.get(), card_rows, Equipment::slots_card, slot_colour);
+        CHECK(settled && settled->front() == slot_colour && used->unit_view.live_card);
+    }
+    // The usual change of pages within a visit still dissolves the inventory into the slots.
+    const auto live = make_window();
+    show(live.get(), card_rows, Equipment::inventory_card, inventory_colour);
+    show(live.get(), card_rows, Equipment::slots_card, slot_colour);
+    CHECK(live->unit_view.fade_left > 0 && !live->unit_view.live_card);
+}
+
+void check_battle_reload(DevWindow* window, const viewer_layout::Rect& box) {
+    // A normal close can still show the previous unit. A load during that slide must end it immediately.
+    window->wide_w = 342;
+    window->shop_panel = true;
+    window->hud.battle_open = true;
+    window->fitting.active = true;
+    window->bpage = {viewer_hud::law_slide_frames, true};
+    const auto opened = hud_plan(window, box.w, box.h);
+    CHECK(opened.cover.w > 0);
+    viewer_battle_panel::update(window, merchant_show(window), opened, box.w, box.h);
+    window->fitting.leave();
+    window->bpage.step(false, 0, viewer_hud::law_slide_frames);
+    const auto field = hud_plan(window, box.w, box.h);
+    CHECK(field.cover.w == 0 && viewer_battle_panel::is_visible(window, field));
+
+    dev_window_snapshot_loaded(window);
+    window->bpage.step(false, 0, viewer_hud::law_slide_frames);
+    CHECK(!viewer_battle_panel::is_visible(window, field));
+    CHECK(window->bpage_px.empty() && window->bpage.slide == 0);
+}
+
+// Exercise the real load callback while the battle tracker is still waiting for the unit's values.
+// dev_window_fitting_test also drives the tracker from authored screens and records.
+void check_pending_reload() {
+    const auto window = std::make_unique<DevWindow>();
+    window->layout.mode = viewer_layout::Mode::single;
+    window->wide_mode = true;
+    window->shop_panel = true;
+    window->wide_w = 342;
+    auto& unit = window->fitting;
+    unit.tracking = true;
+    unit.unit.ok = true;
+    CHECK(!unit.active);
+    dev_window_snapshot_loaded(window.get());
+    CHECK(unit.tracking && unit.unit.ok); // outside battle the menus own this tracker
+    window->hud.battle_open = true;
+    dev_window_snapshot_loaded(window.get());
+    CHECK(!unit.tracking && !unit.active && !unit.unit.ok);
+}
+
+// The first geometry request follows a load before the window sees another picture.
+void check_shop_after_load() {
+    std::vector<uint8_t> memory(viewer_shop::ram_size);
+    const auto write = [&](uint32_t address, uint32_t value) {
+        std::memcpy(memory.data() + (address - viewer_shop::ram_base), &value, sizeof(value));
+    };
+    // The authored list and its widget occupy separate blocks of otherwise empty RAM.
+    constexpr uint32_t list = viewer_shop::ram_base + 0x2000;
+    constexpr uint32_t widget = viewer_shop::ram_base + 0x3000;
+    write(viewer_shop::list_ptr_addr, list);
+    write(viewer_shop::list_widget_ptr_addr, widget);
+    write(widget, viewer_shop::list_widget_class);
+    const auto window = std::make_unique<DevWindow>();
+    window->layout.mode = viewer_layout::Mode::single;
+    window->wide_mode = true;
+    window->wide_w = 342;
+    dev_window_guest_ram(window.get(), memory.data());
+    window->held_card = {0x123456};
+    window->held_family = viewer_card_owner::Family::fitting;
+    window->bidding_page = BiddingPage::modal;
+    window->bidding_has_picture = true;
+    window->touch.press(10, 200, window->frames);
+    window->law_cards.page.broken = true;
+    window->law_cards.popup.left = 1;
+    CHECK(dev_window_touch(window.get()).down);
+    dev_window_snapshot_loaded(window.get());
+    CHECK(!dev_window_touch(window.get()).down);
+    CHECK(!window->bidding_has_picture && window->bidding_page == BiddingPage::native);
+    CHECK(window->held_card.empty() && window->held_family == viewer_card_owner::Family::none);
+    CHECK(!window->law_cards.page.broken && window->law_cards.popup.left == 0);
+    CHECK(dev_window_presented_ui(window.get()) == dev_bare_scene_mode);
+
+    // Jump straight from the Unit Item List to a saved Buy or Sell list, without any closing pictures.
+    window->shop_panel = true;
+    window->law_assets.font.chars = {0x2603};
+    window->law_assets.font.width = {1};
+    window->law_assets.font.image.assign(16, 0);
+    const auto upper = item_list_picture::item_page();
+    const auto items = item_list_picture::item_list();
+    const auto stock = item_list_picture::shop_list();
+    const std::vector<uint32_t> room(window->wide_w * 192, 0x234567);
+    for (const auto mode : {viewer_shop::Mode::buy, viewer_shop::Mode::sell}) {
+        write(viewer_shop::list_ptr_addr, 0);
+        window->shop.update(upper.data(), items.data(), memory.data(), true, true);
+        CHECK(window->shop.unit_list && window->shop.list_next);
+        write(viewer_shop::list_ptr_addr, list);
+        write(list + 4, mode == viewer_shop::Mode::sell ? 1u : 0u);
+        dev_window_snapshot_loaded(window.get());
+        window->shop.update(upper.data(), stock.data(), memory.data(), true);
+        viewer_merchant_cards::update_shop_or_unit_menu(window.get(), upper.data(), stock.data(), room.data(), 1);
+        CHECK(window->shop_cards.visible && !window->shop_cards.canvas.empty());
+        CHECK(window->shop.visit.mode == mode && !window->item_cards.visible);
+    }
+
+    write(viewer_shop::list_ptr_addr, 0);
+    window->touch.press(10, 200, window->frames);
+    dev_window_snapshot_loaded(window.get());
+    CHECK(dev_window_touch(window.get()).down); // no auction modal to cancel
+    CHECK(dev_window_presented_ui(window.get()) != dev_bare_scene_mode);
+}
+
+// SDL keeps its presented picture across a story flash. A load retires it even during battle.
+void check_restart_picture() {
+    const auto window = std::make_unique<DevWindow>();
+    window->layout.mode = viewer_layout::Mode::single;
+    window->presented_single = true;
+    std::vector<uint8_t> memory(viewer_shop::ram_size);
+    constexpr auto scene = viewer_page_memory::scene_addr - viewer_shop::ram_base;
+    memory[scene + 3] = 1; // the high byte marks the battle module
+    dev_window_guest_ram(window.get(), memory.data());
+    window->bpage.slide = 1;
+    window->shop.active = true;
+    forget_restarted(window.get());
+    CHECK(!window->shop.active && window->bpage.slide == 1 && window->has_last_picture());
+    dev_window_snapshot_loaded(window.get());
+    CHECK(!window->has_last_picture() && window->bpage.slide == 0);
+}
+
 void check_widescreen() {
     SDL_setenv("IVALICE_DEV_LAYOUT","single-hud",1);SDL_setenv("IVALICE_DEV_WIDE","1",1);
     SDL_setenv("IVALICE_DEV_WIDE_ASSETS","/nonexistent/wide-assets.ivwa",1);
@@ -322,6 +633,7 @@ void check_widescreen() {
     SDL_SetWindowSize(window->handle,1280,800);pump(window);
     int w=0,h=0;output_size(window,w,h);CHECK(w==1280 && h==800);
     const viewer_layout::Rect box=layout_box(window,w,h);CHECK(box.w==1280 && box.h==720 && box.y==40);
+    check_loaded_clan_targets(window);
     // A ready card covers the whole 16:9 box; the bars outside it stay black.
     std::fill(window->pixels.begin(),window->pixels.begin()+256*192,0x00ff0000);
     std::fill(window->pixels.begin()+256*192,window->pixels.end(),0x000000ff);
@@ -376,6 +688,9 @@ void check_widescreen() {
     }
     CHECK(!dev_window_wide_hud(window)); // no battle on screen: the runtime keeps every HUD piece at its DS place
     dev_window_snapshot_loaded(window);CHECK(!window->presented_single && !window->jobs_cards.visible);
+
+    check_battle_reload(window, box);
+
     dev_window_destroy(window);
     std::error_code ec;std::filesystem::remove(dir,ec);
     for(const char* name:{"IVALICE_DEV_LAYOUT","IVALICE_DEV_WIDE","IVALICE_DEV_WIDE_ASSETS",
@@ -403,6 +718,11 @@ int main() {
     CHECK(std::strcmp(std::getenv("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD"),"1")==0);
     dev_window_destroy(window);
     check_lost_pictures();
+    check_clan_button_click();
+    check_equipment_reload();
+    check_pending_reload();
+    check_shop_after_load();
+    check_restart_picture();
     check_widescreen();
     CHECK(SDL_WasInit(SDL_INIT_VIDEO|SDL_INIT_GAMECONTROLLER|SDL_INIT_AUDIO)==0);
     std::puts("SDL viewer authored pixels, input, pacing, audio, widescreen cards, capture and lifecycle: PASS");

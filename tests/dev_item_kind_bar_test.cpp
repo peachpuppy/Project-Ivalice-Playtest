@@ -37,7 +37,7 @@ void test_item_list_header(const Bar& bar) {
     const Picture picture(bar);
     viewer_item_cards::Canvas card(card_pixels, paper);
     viewer_clan::Layout touch_places;
-    viewer_item_cards::Painter{card, touch_places, nullptr}.header(picture.pixels.data());
+    viewer_item_cards::Painter{card, touch_places, nullptr}.draw_header(picture.pixels.data());
 
     for (int y = 0; y <= 20; ++y) {
         for (int x = 0; x < 256; ++x) {

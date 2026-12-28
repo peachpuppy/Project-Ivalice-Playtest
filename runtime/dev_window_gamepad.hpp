@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include "dev_input.h"
 
 namespace viewer_pad {
@@ -134,17 +135,23 @@ struct PadMap {
     // pad[i] = PAD_* bits that press DS button bit i (DEV_BUTTON_* = 1u<<i).
     uint32_t pad[12]={PAD_CROSS,PAD_CIRCLE,PAD_CREATE,PAD_OPTIONS,PAD_RIGHT,PAD_LEFT,PAD_UP,PAD_DOWN,
                       PAD_R1,PAD_L1,PAD_TRIANGLE,PAD_SQUARE};
-    uint32_t apply(uint32_t physical) const{
-        uint32_t out=0;
-        for(unsigned bit=0;bit<12;++bit)if(physical&pad[bit])out|=1u<<bit;
-        if(physical&PAD_R3)out|=VIEWER_HOST_INFO;
-        if(physical&PAD_L3)out|=VIEWER_HOST_LAW;
-        // R2 fast-forwards only while no DS button uses it (players may map it).
-        if(physical&PAD_R2){
-            bool mapped=false;for(unsigned bit=0;bit<12;++bit)if(pad[bit]&PAD_R2)mapped=true;
-            if(!mapped)out|=VIEWER_HOST_FAST;
+    uint32_t apply(uint32_t physical) const {
+        uint32_t output = 0;
+        uint32_t assigned_buttons = 0;
+        for (size_t bit = 0; bit < std::size(pad); ++bit) {
+            assigned_buttons |= pad[bit];
+            if (physical & pad[bit]) {
+                output |= 1u << bit;
+            }
         }
-        return out;
+        if (physical & PAD_R3) output |= VIEWER_HOST_INFO;
+        if (physical & PAD_L3) output |= VIEWER_HOST_LAW;
+
+        // A custom DS binding takes priority over the default R2 shortcut.
+        if ((physical & PAD_R2) && !(assigned_buttons & PAD_R2)) {
+            output |= VIEWER_HOST_FAST;
+        }
+        return output;
     }
 };
 

@@ -985,6 +985,70 @@ static bool test_destination_leaves_as_a_whole() {
     return true;
 }
 
+// After A the game clears an instruction's words and leaves its window standing empty for about ten pictures. Our bar keeps
+// the words for as long, while the board above it lives on, and both go together.
+static bool test_instruction_keeps_its_words_until_the_bar_goes() {
+    constexpr Rect words_on_ds{29, 83, 180, 10};
+    constexpr uint32_t words = 0xf0f0f0, empty_window = 0x963c2c, unit = 0x8040a0;
+    constexpr int word_x = 24, word_y = 181;
+    StripPage page(dev_game_language::Language::english, 104);
+    page.scene.party();
+    if (!page.settle()) return false;
+    const Canvas at_rest = page.view.canvas;
+
+    page.instruction();
+    if (!page.settle() || !same(page.view, word_x, word_y, words)) return false;
+    const Canvas with_words = page.view.canvas;
+    Scene::fill(page.scene.lower, words_on_ds, empty_window);
+    for (int picture = 0; picture < 10; ++picture) {
+        if (!page.step() || page.view.canvas != with_words) return false;
+    }
+    Scene::fill(Scene::layer(), {110, 86, 14, 4}, unit); // the unit stretches
+    if (!page.step() || !same(page.view, word_x, word_y, words) || page.view.canvas == with_words) return false;
+    Scene::layer() = page.scene.board;
+
+    page.scene.party();
+    const auto blue_at_word = [&](const Canvas& canvas) {
+        return int(canvas[word_y * viewer_clan::width + word_x] & 255);
+    };
+    int last_distance = 256;
+    for (int picture = 0; picture < View::dissolve; ++picture) {
+        if (!page.step()) return false;
+        const int distance = std::abs(blue_at_word(page.view.canvas) - blue_at_word(at_rest));
+        if (distance >= last_distance) return false;
+        last_distance = distance;
+    }
+    return page.view.canvas == at_rest;
+}
+
+// The next words in the same window take the place of the old ones at once, and nothing of those is left beside them.
+static bool test_next_instruction_replaces_the_words() {
+    constexpr Rect long_line{29, 83, 180, 10}, short_line{29, 83, 90, 10};
+    constexpr uint32_t words = 0xf0f0f0, next_words = 0xe0e0e0, empty_window = 0x963c2c;
+    StripPage page(dev_game_language::Language::english, 104);
+    if (!page.settle()) return false; // the party page, which stays behind the instruction
+    page.instruction();
+    if (!page.settle() || !same(page.view, 150, 181, words)) return false;
+    Scene::fill(page.scene.lower, long_line, empty_window);
+    if (!page.step() || !same(page.view, 150, 181, words)) return false;
+    Scene::fill(page.scene.lower, short_line, next_words);
+    return page.step() && same(page.view, 24, 181, next_words) && !same(page.view, 150, 181, words);
+}
+
+// Words of an instruction that has gone never come back in the window of a later one.
+static bool test_a_new_instruction_window_has_no_old_words() {
+    constexpr uint32_t words = 0xf0f0f0, empty_window = 0x963c2c;
+    StripPage page(dev_game_language::Language::english, 104);
+    if (!page.settle()) return false;
+    page.instruction();
+    if (!page.settle() || !same(page.view, 24, 181, words)) return false;
+    page.scene.party();
+    if (!page.settle()) return false;
+    page.instruction();
+    Scene::fill(page.scene.lower, {29, 83, 180, 10}, empty_window);
+    return page.settle() && !same(page.view, 24, 181, words);
+}
+
 static bool test_french_late_parts() { return test_late_parts_fade_in(dev_game_language::Language::french, 190); }
 static bool test_english_late_parts() { return test_late_parts_fade_in(dev_game_language::Language::english, 104); }
 // A unit walks on the board while the question comes up: outside the bar every picture is the live one, so the unit is
@@ -1421,6 +1485,35 @@ static bool test_refused(){
     step();
     return v.visible && v.held==1 && v.fade.full==1234;
 }
+// The old overview is visible but is never a target while the first instructions open.
+static bool check_held_overview(const uint8_t* ram) {
+    Canvas blank(256 * 192);
+    const Canvas picture(dispatch_resume::pixels, 0x413c53);
+    constexpr uint64_t frame = 120;
+    View previous;
+    previous.target = previous.canvas = picture;
+    previous.cards = Cards::overview;
+    previous.shown = true;
+    previous.held = 1;
+    previous.update(blank.data(), blank.data(), ram, nullptr, frame);
+    if (!previous.visible || previous.held != 2 || !previous.hits.pieces.empty()) return false;
+    Canvas data;
+    auto& saved = dispatch_resume::overview;
+    saved.append(data, frame);
+    if (data.empty()) return false;
+    for (uint64_t delay : {0u, 1u}) {
+        if (saved.read(data.data(), data.size() * sizeof(uint32_t), 0, frame) != 0) return false;
+        View loaded;
+        loaded.update(blank.data(), blank.data(), ram, nullptr, frame + delay);
+        if (!loaded.visible || loaded.native_pair || loaded.canvas != picture ||
+            !loaded.hits.pieces.empty() || loaded.held != 2 + static_cast<int>(delay)) {
+            return false;
+        }
+    }
+    saved = {};
+    return true;
+}
+
 // Dispatch opened a second time. The buttons of the first visit are still in the game's list, in places far behind:
 // the leader's Back (0x63) hidden, the party page's Back (0x61) shown in its stead.
 static bool test_later_visit() {
@@ -1467,7 +1560,7 @@ static bool test_later_visit() {
     put_part(3, formation, 0x02135158, shown, 0x0800010d);
     put_part(7, 0x02294000, 0x0213d3dc, shown, 0);
     put_part(9, 0x02295000, 0x020e2588, shown, 0);
-    return read_state({ram.data()}).prompt == Prompt::leader_tip;
+    return read_state({ram.data()}).prompt == Prompt::leader_tip && check_held_overview(ram.data());
 }
 static bool test_boundary(){
     std::vector<uint8_t> ram(4u*1024u*1024u);
@@ -1538,7 +1631,11 @@ int main(){
         {"owner",test_owner},{"leftovers",test_leftovers},{"dispatch",test_dispatch},{"placement",test_placement},{"overview",test_overview},{"back stands still",test_back_stands_still_while_the_game_slides_it_out},
         {"back stands still, older leader page",test_back_stands_still_on_the_older_leader_page},{"party",test_party},{"header edge",test_header_without_the_ds_edge},{"leader in the panel",test_leader_in_panel},{"message over the party page",test_message_over_party},
         {"English strip",test_english_strip},{"French late parts",test_french_late_parts},{"English late parts",test_english_late_parts},
-        {"destination leaves",test_destination_leaves_as_a_whole},{"no empty panel",test_no_empty_panel_before_the_destination},
+        {"destination leaves",test_destination_leaves_as_a_whole},
+        {"instruction keeps its words",test_instruction_keeps_its_words_until_the_bar_goes},
+        {"next instruction",test_next_instruction_replaces_the_words},
+        {"new instruction window",test_a_new_instruction_window_has_no_old_words},
+        {"no empty panel",test_no_empty_panel_before_the_destination},
         {"wide question",test_wide_question_over_placement},
         {"long answer",test_long_answer_is_whole},{"ears behind heading",test_ears_behind_heading},{"Spanish strip",test_spanish_strip},{"French strip",test_french_strip},
         {"unit beside the Spanish bar",test_unit_beside_the_spanish_bar},

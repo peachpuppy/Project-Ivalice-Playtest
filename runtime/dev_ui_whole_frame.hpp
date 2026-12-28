@@ -46,7 +46,7 @@ private:
     }
 
     bool is_piece(int k) const {
-        return cards_[k].tex && !cards_[k].pointer && !bar_core(cards_[k]);
+        return cards_[k].texture && !cards_[k].pointer && !is_bar_middle(cards_[k]);
     }
 
     bool are_neighbours(int a, int b) const {
@@ -112,7 +112,7 @@ private:
             if (frame_of_[slot(k)] == frame || (goes_elsewhere && lies_on_frame(k, frame, box))) {
                 result_.dx[slot(k)] = planned_.dx[slot(leader)];
                 result_.bar[slot(k)] = planned_.bar[slot(leader)];
-                result_.root[slot(k)] = planned_.root[slot(leader)];
+                result_.group[slot(k)] = planned_.group[slot(leader)];
             }
         }
     }
@@ -123,7 +123,7 @@ private:
             return false;
         }
         for (int piece = 0; piece < count_; ++piece) {
-            if (frame_of_[slot(piece)] == frame && planned_.root[slot(piece)] == planned_.root[slot(k)]) {
+            if (frame_of_[slot(piece)] == frame && planned_.group[slot(piece)] == planned_.group[slot(k)]) {
                 return true;
             }
         }

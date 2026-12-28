@@ -10,7 +10,7 @@
 #include <string>
 
 namespace dev_clan_name {
-// The hero's name follows in the same kind of field (hero_name_addr in dev_window_fitting.hpp). The page on which the
+// The hero's name follows in the same kind of field (hero_name_addr in dev_unit_record.hpp). The page on which the
 // player writes the name has nine places.
 constexpr uint32_t name_address = 0x0212b0b8;
 constexpr uint32_t name_bytes = 20; // with the 0 at its end

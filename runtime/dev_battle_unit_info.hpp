@@ -37,15 +37,15 @@ struct Pen {
     void right(int end,int top,const char* s,uint32_t ink)const{text(end-width(s),top,s,ink);}
 };
 }
-inline void render_wide(const Tracker& t,uint32_t* out,int pw,int ph,const viewer_shop::ItemIcons* icons,
+inline void render_wide(const Tracker& t,uint32_t* out,int pw,const viewer_shop::ItemIcons* icons,
                         const viewer_shop::IconMemory* memory,const viewer_shop::PageArt* art,const viewer_law::Assets* assets){
     using namespace viewer_shop;
     if(!assets || !assets->font.ok() || assets->words.language==dev_game_language::Language::english){
-        render_wide(t,out,pw,ph,icons,memory,art);
+        render_wide(t,out,pw,icons,memory,art);
         return;
     }
-    if(!out || pw<=0 || ph<page_min_h)return;
-    render_wide(t,out,pw,ph,icons,memory,art,false);
+    if(!out || pw<=0)return;
+    render_wide(t,out,pw,icons,memory,art,false);
     const wide_words::Pen pen{out,wide_page_w(pw),wide_page_h,*assets};
     const auto& words=assets->words;
     char v[24];

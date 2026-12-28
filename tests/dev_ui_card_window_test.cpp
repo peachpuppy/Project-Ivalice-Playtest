@@ -2,6 +2,7 @@
 // (dev_ui_glide.hpp). Authored cards only, no game data.
 #include "dev_ui_glide.hpp"
 #include <cstdio>
+#include <cstdlib>
 #include <random>
 #include <vector>
 
@@ -24,8 +25,8 @@ constexpr int depth_step = 4096; // from one card of a window to the next
 
 Card card(int left, int top, int right, int bottom, uint32_t palette, int depth) {
     Card made{left, top, right, bottom};
-    made.tex = static_cast<uint32_t>(depth / depth_step) << 16 | palette;
-    made.z = depth;
+    made.texture = static_cast<uint32_t>(depth / depth_step) << 16 | palette;
+    made.depth = depth;
     return made;
 }
 
@@ -98,7 +99,7 @@ void text_in_front_of_a_figure_is_a_window_of_its_own() {
         card(-25, 8, 126, 191, 0x40c0, 2358784),
         card(60, 28, 75, 43, letter_palette, 574976),
     };
-    cards[0].deep = true;
+    cards[0].behind_displays = true;
     const CardWindows windows(cards, 2, always);
     CHECK(windows.of(0) != windows.of(1));
 }
@@ -107,7 +108,7 @@ void text_in_front_of_a_figure_is_a_window_of_its_own() {
 // nor its icon touch their last place, and for a picture not one letter is known. The plate above it rests in the same
 // group and has nothing to say about the bar.
 void a_fast_bar_keeps_together() {
-    Memory memory;
+    LastPicture memory;
     constexpr int edge = -43; // while it touches the edge of the DS screen it stands at the edge of the 16:9 picture
     struct Step {
         int left, depth, planned, wanted;
@@ -132,11 +133,11 @@ void the_window_decides_when_its_pieces_disagree() {
     std::uniform_int_distribution<int> any_shift(-43, 43);
     const std::vector<Card> bar = reward_bar(60, 480768);
     for (int round = 0; round < 200; ++round) {
-        Memory memory;
+        LastPicture memory;
         for (const Card& piece : bar) {
             if (random() % 3 != 0) {
-                memory.card[static_cast<size_t>(memory.n++)] = {piece.x0, piece.y0, piece.x1, piece.y1,
-                                                                piece.tex, any_shift(random), 0, 0};
+                memory.cards[static_cast<size_t>(memory.count++)] = {piece.x0, piece.y0, piece.x1, piece.y1,
+                                                                piece.texture, any_shift(random), 0, 0};
             }
         }
         Result result{};
@@ -157,11 +158,11 @@ void one_piece_that_was_taken_for_another_does_not_lead() {
     for (int x = 18; x < 80; x += 5) {
         strip.push_back(card(x, 0, x + 15, 15, letter_palette, 429568));
     }
-    Memory memory;
+    LastPicture memory;
     for (const Card& piece : strip) {
-        const int remembered = piece.tex == strip[0].tex ? 0 : 43;
-        memory.card[static_cast<size_t>(memory.n++)] = {piece.x0, piece.y0 + 5, piece.x1, piece.y1 + 5,
-                                                        piece.tex, remembered, remembered, 0};
+        const int remembered = piece.texture == strip[0].texture ? 0 : 43;
+        memory.cards[static_cast<size_t>(memory.count++)] = {piece.x0, piece.y0 + 5, piece.x1, piece.y1 + 5,
+                                                        piece.texture, remembered, remembered, 0};
     }
     Result result = one_group_going_to(43, strip.size());
     glide(strip.data(), static_cast<int>(strip.size()), result, memory);

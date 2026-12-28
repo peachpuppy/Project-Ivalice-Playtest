@@ -115,7 +115,29 @@ static int vblank_dma_clock_test(){
     if(vblank_edges!=4)return 5;
     dev_video_shutdown();std::puts("AUTHORED_VBLANK_DMA_CLOCK_PASS");return 0;
 }
+// Ignore the request before the first complete picture and keep the first checkpoint as the clock advances.
+static int checkpoint_capture_test() {
+    constexpr uint64_t ticks_per_line = 2130;
+    constexpr unsigned visible_lines = 192;
+    constexpr unsigned lines_per_frame = 263;
+
+    dev_video_reset();
+    dev_video_capture_checkpoint_if_requested();
+    dev_video_time(ticks_per_line * visible_lines);
+    dev_video_capture_checkpoint_if_requested();
+    dev_video_time(ticks_per_line * (lines_per_frame + visible_lines));
+    dev_video_capture_checkpoint_if_requested();
+    if (dev_video_frames() != 2 || produced != 2 || scanlines != 2 * visible_lines) {
+        return 3;
+    }
+    dev_video_shutdown();
+    return 0;
+}
+
 int main(int argc,char** argv){
+    if (argc == 2 && !std::strcmp(argv[1], "checkpoint")) {
+        return checkpoint_capture_test();
+    }
     if(argc==2 && !std::strcmp(argv[1],"hblank-dma"))return hblank_dma_clock_test();
     if(argc==2 && !std::strcmp(argv[1],"vblank-dma"))return vblank_dma_clock_test();
     if(argc==2 && !std::strcmp(argv[1],"host-pause")){

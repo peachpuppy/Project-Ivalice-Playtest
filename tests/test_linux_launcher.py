@@ -76,6 +76,30 @@ class LinuxLauncher(unittest.TestCase):
         self.assertIn('Reason: [Errno 28] No space left on device', text)
         self.assertIn('Details are in:\n%s' % (self.root.resolve() / 'last-session.txt'), text)
         self.assertIn('No space left on device', self.log())
+        self.assertNotIn('Your main save was not changed', self.log())
+
+    def test_startup_failure_after_recovery_does_not_claim_an_unchanged_save(self):
+        from test_ffta2_save_commit import authored
+        saves = self.data / 'project-ivalice/saves'
+        saves.mkdir(parents=True)
+        current = saves / 'current.bin'
+        current.write_bytes(authored())
+        package = self.native.parent
+        run = package / 'run-20261221-120000'
+        run.mkdir()
+        recovered = authored(seq1=12)
+        (run / 'save-memory.bin').write_bytes(recovered)
+        marker = play.write_marker(package, run, current, play.digest(current))
+        marker.with_suffix('.lock').touch()  # The test process is alive, but the old game is gone.
+
+        # A missing controls file stops startup after recovery and before any game is launched.
+        command = [sys.executable, '-B', str(REPO / 'tools/linux_launcher.py'), '--root', str(self.root),
+                   '--controls', str(self.root / 'missing.ini')]
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True)
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(current.read_bytes(), recovered)
+        self.assertIn('controls file not found', self.shown())
+        self.assertNotIn('Your save was not changed', self.shown())
 
     def test_every_exit_code_has_the_windows_text(self):
         source = (REPO / 'tools/launcher/ivalice_launcher.c').read_text(encoding='utf-8')
@@ -85,18 +109,21 @@ class LinuxLauncher(unittest.TestCase):
             play.REVIEW_EXIT: ['The progress you saved in this session was kept, but not as your main save.',
                                'The newer main save was not replaced.',
                                'close the game, rename current.bin in the "saves" folder, copy the review file there'],
-            play.BLOCKED_EXIT: ['could not write to your save folder', 'Your main save was not changed.',
+            play.BLOCKED_EXIT: ['could not write to your save folder', 'Keep the game folder.',
                                 'First check that the disk is not full and that you are allowed to change files in that folder.'],
             play.KEPT_EXIT: ['The game ended with an error, but the progress you saved was kept.'],
             play.DAMAGED_EXIT: ['Your save file is damaged or is not a game save, so the game was not started. The file was not changed.',
-                                'rename the damaged current.bin in the "saves" folder, copy the newest backup there'],
-            1: ['The game session ended with an error (code', 'Your save was not changed.'],
+                                'rename the damaged current.bin in the "saves" folder, copy the newest backup there',
+                                'If no backup exists, keep the damaged file'],
+            1: ['The game session ended with an error (code', 'Check your progress before restoring a backup.'],
         }.items():
             text = launcher.message(code, Path('/s/saves'), Path('/g/last-session.txt'))
             for sentence in sentences:
                 self.assertIn(sentence, squeeze(windows))
                 self.assertIn(sentence, squeeze(text))
             self.assertIn('/g/last-session.txt', text)
+        self.assertNotIn('Copies of earlier saves are in', windows)
+        self.assertNotIn('Copies of earlier saves are in', launcher.message(play.DAMAGED_EXIT, Path('/s'), None))
         self.assertIsNone(launcher.message(0, Path('/s'), None))
         self.assertIn('No log could be written.', launcher.message(4, Path('/s'), None))
 
@@ -159,6 +186,49 @@ class LinuxLauncher(unittest.TestCase):
         (self.root / 'last-session.txt').symlink_to(target)
         self.assertEqual(launcher.open_log([self.root]), (None, None))
         self.assertEqual(target.read_text(), 'mine')
+
+    def test_hard_link_keeps_the_other_file_intact(self):
+        original = self.root / 'notes.txt'
+        original.write_text('keep this')
+        os.link(original, self.root / 'last-session.txt')
+        self.check_fallback_log()
+        self.assertEqual(original.read_text(), 'keep this')
+
+    def test_large_log_is_left_alone(self):
+        path = self.root / 'last-session.txt'
+        limit = 128 * 1024 * 1024
+        with path.open('wb') as stream:
+            stream.seek(limit - 1)
+            stream.write(b'!')
+        self.check_fallback_log()
+        self.assertEqual(path.stat().st_size, limit)
+        with path.open('rb') as stream:
+            stream.seek(-1, os.SEEK_END)
+            self.assertEqual(stream.read(), b'!')
+
+    def test_log_just_below_limit_can_be_reused(self):
+        path = self.root / 'last-session.txt'
+        with path.open('wb') as stream:
+            stream.truncate(128 * 1024 * 1024 - 1)
+        number, selected = launcher.open_log([self.root])
+        self.assertIsNotNone(number)
+        self.addCleanup(os.close, number)
+        self.assertEqual(selected, path)
+        self.assertLess(path.stat().st_size, 128)
+
+    def test_pipe_is_left_alone(self):
+        path = self.root / 'last-session.txt'
+        os.mkfifo(path)
+        self.check_fallback_log()
+        self.assertTrue(path.is_fifo())
+
+    def check_fallback_log(self):
+        fallback = self.data / 'project-ivalice'
+        number, path = launcher.open_log([self.root, fallback])
+        self.assertIsNotNone(number)
+        self.addCleanup(os.close, number)
+        self.assertEqual(path, fallback / 'last-session.txt')
+        self.assertTrue(path.read_bytes().startswith(b'Project Ivalice:'))
 
     def test_no_terminal_needed_and_a_terminal_gets_everything(self):
         import pty

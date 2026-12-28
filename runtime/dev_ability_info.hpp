@@ -17,7 +17,6 @@ struct Page {
     bool ok=false;
     int count=0,rows=0,columns=1,visible=0,first=0,row=0,column=0;
     bool choices()const{return open && (kind==reaction || kind==passive);}
-    bool detail()const{return open && kind==info;}
 };
 inline Page read(const viewer_shop::Ram& r){
     if(!r.p || r.u32(0x021326d4)!=0)return {}; // guest step 0, as Set Abilities

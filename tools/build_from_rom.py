@@ -6,8 +6,9 @@ usage: build_from_rom.py --rom PATH --ndsrecomp PATH [--out DIR] [--recipe DIR]
 Steps, each checked before the next:
 1. the ROM is the supported FFTA2 USA dump (size and sha256);
 2. the ndsrecomp checkout is the pinned commit (source check, not a binary hash);
-3. every package input is regenerated from the ROM, the translator and the recipe,
-   and each file's sha256 is compared with the recipe manifest;
+3. every input is prepared from the ROM, the translator and the recipe, then checked
+   against the manifest. A Linux update can reuse a complete translated bank from
+   the compiler mirror when all its files match the current recipe exactly;
 4. the region blocks are stitched with tools/prepare_region_blocks.py and checked;
    the 172 MB ARM9 body is then cut into equal parts (tools/split_cpu0_body.py) so it
    compiles in parallel, and each part is checked;
@@ -27,7 +28,9 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -157,11 +160,53 @@ def checked_write(path, data, entry, values, name):
     path.write_bytes(data)
 
 
-def regenerate(recipe, rom, ndsrecomp, translator, out, jobs):
-    manifest = R.load_manifest(recipe)
-    stored = R.read_tar((recipe / manifest['archive']).read_bytes())
-    if R.sha256((recipe / manifest['archive']).read_bytes()) != manifest['archive_sha256']:
+def read_recipe_archive(recipe, manifest):
+    """Check the exact bytes that will be unpacked, even if the file changes during setup."""
+    archive = (recipe / manifest['archive']).read_bytes()
+    if R.sha256(archive) != manifest['archive_sha256']:
         raise SystemExit('recipe archive differs from its manifest')
+    stored = R.read_tar(archive)
+    expected = {name for name, entry in manifest['files'].items() if entry['kind'] == 'text'}
+    expected.update(rule['patch'] for bank in manifest['banks']
+                    for rule in bank['files'].values() if rule.get('patch'))
+    missing = expected.difference(stored)
+    if missing:
+        raise SystemExit('recipe archive missing member: ' + min(missing))
+    extra = stored.keys() - expected
+    if extra:
+        raise SystemExit('unexpected recipe archive member: ' + min(extra))
+    return stored
+
+
+def reuse_translation(source, output, bank, files):
+    """Reuse only complete, byte-identical translations from the locked compiler mirror."""
+    verified = {}
+    for name in bank['files']:
+        entry = files[name]
+        if entry['kind'] != 'translate' or entry.get('bank') != bank['bank'] or entry.get('template_sha256'):
+            return False
+        path = source / name
+        if path.name != name or path.suffix not in ('.c', '.h'):
+            return False
+        try:
+            if path.is_symlink() or not path.is_file():
+                return False
+            data = path.read_bytes()
+        except OSError:
+            return False
+        if R.sha256(data) != entry.get('sha256'):
+            return False
+        verified[name] = data
+
+    # Use the verified bytes directly. A linked file could change underneath the new installation.
+    for name, data in verified.items():
+        (output / name).write_bytes(data)
+    return bool(verified)
+
+
+def regenerate(recipe, rom, ndsrecomp, translator, out, jobs, cached_source=None):
+    manifest = R.load_manifest(recipe)
+    stored = read_recipe_archive(recipe, manifest)
     header = R.verify_rom(rom)
     say('ROM verified (FFTA2 USA, sha256 ok)')
     devboot = out / 'DevBoot'
@@ -204,6 +249,10 @@ def regenerate(recipe, rom, ndsrecomp, translator, out, jobs):
         checked_write(pre / name, data, files[name], values, name)
     say('wrote %d ROM-derived and recipe files' % len(made))
     banks = manifest['banks']
+    if cached_source is not None and not cached_source.is_symlink() and cached_source.is_dir():
+        pending = [bank for bank in banks if not reuse_translation(cached_source, pre, bank, files)]
+        say('reused %d/%d translated banks after checking every file' % (len(banks) - len(pending), len(banks)))
+        banks = pending
     work = out / 'tmp-translate'
     work.mkdir(exist_ok=True)
     done = 0
@@ -296,21 +345,81 @@ def compile_progress(log):
     return marks[-1] if marks else ''
 
 
-def run_with_heartbeat(command, what, log=None, every=HEARTBEAT_SECONDS):
+def stop_build_group(process):
+    """Give the private build group time to exit before releasing the wrapper's lock."""
+    # Do not reap the group leader until after the final signal. That keeps its
+    # PID reserved even if a compiler is slower to stop than its parent.
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        time.sleep(1)
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait()
+
+
+def wait_for_cached_builder(process, timeout):
+    """Observe the Linux builder's exit without freeing its process group ID."""
+    deadline = time.monotonic() + timeout
+    while True:
+        exit_info = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+        if exit_info is not None:
+            if exit_info.si_code != os.CLD_EXITED or exit_info.si_status != 0:
+                # A failed builder may have left a compiler writing to our cache.
+                stop_build_group(process)
+            return process.wait()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(process.args, timeout)
+        time.sleep(min(0.2, remaining))
+
+
+def run_with_heartbeat(command, what, log=None, every=HEARTBEAT_SECONDS, cache_lock=None):
     """Run a long compile step and say it is still working every `every` seconds, so a long
     step (one big file can take an hour on a handheld) never looks frozen. Returns the exit code."""
     started = time.time()
-    process = subprocess.Popen(command, **low_priority())
+    options = low_priority()
+    cached = cache_lock is not None and os.name == 'posix'
+    watch_group = cached and sys.platform.startswith('linux') and hasattr(os, 'waitid')
+    if cached:
+        # Keep the flock alive if the wrapper disappears before the builder exits.
+        # A retry must never mistake a live compiler workspace for a stale one.
+        options.update(pass_fds=(cache_lock.fileno(),), start_new_session=True)
+    process = None
+    stop_requested = False
+
+    def request_stop(signum, frame):
+        nonlocal stop_requested
+        stop_requested = True
+        if process is not None:
+            raise SystemExit(128 + signum)
+
+    if cached:
+        previous = signal.signal(signal.SIGTERM, request_stop)
     try:
+        process = subprocess.Popen(command, **options)
+        if stop_requested:
+            raise SystemExit(128 + signal.SIGTERM)
         while True:
             try:
+                if watch_group:
+                    return wait_for_cached_builder(process, every)
                 return process.wait(timeout=every)
             except subprocess.TimeoutExpired:
                 mark = compile_progress(log) if log else ''
                 say('still %s: %d min so far%s' % (what, (time.time() - started) // 60, ', at ' + mark if mark else ''))
     except BaseException:
-        process.terminate()  # Ctrl+C or the setup script stopped: do not leave a compiler behind
+        if process is None:
+            raise
+        if cached and process.returncode is None:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            stop_build_group(process)
+        elif not cached:
+            process.terminate()
         raise
+    finally:
+        if cached:
+            signal.signal(signal.SIGTERM, previous)
 
 
 def split_copy_banks(final):
@@ -353,6 +462,33 @@ def sync_tree(src, dst):
             path.rmdir()
 
 
+def build_settings_identity():
+    """CMake reads these when it first creates a build tree. Keep private values out of the stamp."""
+    names = ('CC', 'CXX', 'CFLAGS', 'CXXFLAGS', 'LDFLAGS', 'CMAKE_TOOLCHAIN_FILE',
+             'CMAKE_GENERATOR', 'CMAKE_GENERATOR_PLATFORM', 'CMAKE_GENERATOR_TOOLSET')
+    settings = {name: os.environ[name] for name in names if os.environ.get(name)}
+    if not settings:
+        return None  # Keep existing default installations incremental.
+    for key in ('CC', 'CXX', 'CMAKE_TOOLCHAIN_FILE'):
+        if key not in settings:
+            continue
+        try:
+            if key == 'CMAKE_TOOLCHAIN_FILE':
+                path = Path(settings[key])
+            else:
+                driver = shlex.split(settings[key])[0]
+                path = Path(shutil.which(driver) or driver)
+            if path.is_file():
+                settings[key + '_file'] = [str(path.resolve()), R.sha256(path.read_bytes())]
+        except (OSError, ValueError, IndexError):
+            # Keep the raw selection in the digest. CMake diagnoses an invalid setting.
+            continue
+    return R.sha256(json.dumps(settings, sort_keys=True).encode('utf-8'))
+
+
+DEFAULT_SETTINGS = 'build settings default\n'
+
+
 def compiler_identity():
     """Text that changes whenever the C/C++ compiler, assembler, linker or CMake changes."""
     lines = []
@@ -368,7 +504,35 @@ def compiler_identity():
             lines.append('%s %s' % (prog, R.sha256(path.read_bytes())))
         except OSError:
             lines.append(prog + ' missing')
-    return '\n'.join(lines) + '\n'
+    settings = build_settings_identity()
+    suffix = 'build settings ' + settings + '\n' if settings else DEFAULT_SETTINGS
+    return '\n'.join(lines) + '\n' + suffix
+
+
+def compiler_matches(recorded, current, work):
+    if recorded == current:
+        return True
+    # Older Setup versions did not record environment overrides. Only adopt
+    # a legacy default build if CMake confirms the ordinary Linux settings.
+    if recorded + DEFAULT_SETTINGS != current:
+        return False
+    try:
+        entries = (work / 'build' / 'CMakeCache.txt').read_text().splitlines()
+    except (OSError, UnicodeError):
+        return False
+    values = {}
+    for line in entries:
+        if line and not line.startswith(('#', '//')) and '=' in line:
+            key, value = line.split('=', 1)
+            values[key.partition(':')[0]] = value
+    for language, driver in (('C', 'cc'), ('CXX', 'c++')):
+        expected = shutil.which(driver)
+        if not expected or values.get('CMAKE_' + language + '_COMPILER') != expected:
+            return False
+    flags = ('CMAKE_C_FLAGS', 'CMAKE_CXX_FLAGS', 'CMAKE_EXE_LINKER_FLAGS')
+    return (all(values.get(key) == '' for key in flags)
+            and not values.get('CMAKE_TOOLCHAIN_FILE')
+            and values.get('CMAKE_GENERATOR') == 'Unix Makefiles')
 
 
 def start_afresh(cache, reason):
@@ -412,20 +576,23 @@ def open_cache(cache):
     if linked:
         raise SystemExit('%s is a link to another folder, so it was left alone. Remove the link and run Setup again'
                          % (cache / linked[0]))
-    (cache / CACHE_MARKER).write_text('Project Ivalice setup cache: safe to delete (the next setup is slower).\n')
+    (cache / CACHE_MARKER).write_text(
+        'Project Ivalice setup cache: clear only after all installations and compilers stop. '
+        'The next installation will take longer.\n')
     handle = (cache / 'setup.lock').open('w')
     if os.name != 'nt':
         import fcntl
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
+            handle.close()
             raise SystemExit('another setup is using %s. Wait until it is done and run Setup again' % cache)
     work, stamp = cache / 'work', cache / 'compiler.txt'
     identity = compiler_identity()
     reason = None
     if (work / 'BUILD_IN_PROGRESS').exists() or work.exists() and not (work / 'MANAGED_BY_IVALICE').is_file():
         reason = 'an earlier setup stopped midway'
-    elif stamp.is_file() and stamp.read_text() != identity:
+    elif stamp.is_file() and not compiler_matches(stamp.read_text(), identity, work):
         reason = 'the compiler changed'
     elif not stamp.is_file() and work.exists():
         reason = 'no compiler record'
@@ -438,7 +605,7 @@ def open_cache(cache):
 
 
 def compile_package(devboot, final, ndsrecomp, jobs=2, cpu0_parts=0, linux=os.name != 'nt', split_banks=(),
-                    repo=REPO, workspace=None):
+                    repo=REPO, workspace=None, cache_lock=None):
     command = [sys.executable, '-B', str(repo / 'tools' / 'build_private_dev_boot.py'), '--package', str(final),
                '--private-root', str(devboot), '--source', str(ndsrecomp), '--configuration', 'Release',
                '--software-3d', '--runtime-ipo', '--label', 'native-build-01']
@@ -459,7 +626,8 @@ def compile_package(devboot, final, ndsrecomp, jobs=2, cpu0_parts=0, linux=os.na
             % (max(1, jobs), ', ARM9 body as %d parts' % cpu0_parts if cpu0_parts else ''))
     else:
         say('compiling (this takes a while)')
-    code = run_with_heartbeat(command, 'compiling', final / 'native-build-01' / 'build.log')
+    code = run_with_heartbeat(command, 'compiling', final / 'native-build-01' / 'build.log',
+                              cache_lock=cache_lock)
     if code:
         raise SystemExit('compile failed; see %s' % (final / 'native-build-01' / 'build.log'))
     exe = final / 'native-build-01' / ('ivalice_dev_boot' if linux else 'ivalice_dev_boot.exe')
@@ -503,7 +671,9 @@ def main(argv=None):
         repo, ndsrecomp, workspace = cache / 'repo', cache / 'ndsrecomp', cache / 'work'
     translator = find_translator(ndsrecomp, a.translator)
     say('ndsrecomp checkout ok; translator', translator)
-    devboot, final = regenerate(a.recipe.resolve(), a.rom.resolve(), ndsrecomp, translator, out, max(1, a.jobs))
+    cached_source = workspace / 'source' if workspace is not None and sys.platform.startswith('linux') else None
+    devboot, final = regenerate(a.recipe.resolve(), a.rom.resolve(), ndsrecomp, translator, out,
+                                max(1, a.jobs), cached_source=cached_source)
     cpu0_parts = (R.load_manifest(a.recipe.resolve()).get('split') or {}).get('parts', 0)
     say('package ready in %.0f s: %s' % (time.time() - started, final))
     if a.no_build:
@@ -521,7 +691,7 @@ def main(argv=None):
         if workspace is not None:
             tidy_cache(cache, final)
         compile_package(devboot, final, ndsrecomp, max(1, a.jobs), cpu0_parts if linux else 0,
-                        split_banks=banks, repo=repo, workspace=workspace)
+                        split_banks=banks, repo=repo, workspace=workspace, cache_lock=cache_lock)
     # Widescreen panels: names the game does not keep in memory (the battle laws), read from this cartridge dump
     # into a private file beside the game (tools/make_widescreen_assets.py). Optional: without it the viewer keeps
     # its previous panels, so a failure here never fails the build.

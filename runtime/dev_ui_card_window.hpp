@@ -4,11 +4,14 @@
 // The game draws a window as several pieces: corners, edges and the middle, or two round ends and a bar between them.
 // Letters and icons lie on top. On the DS all of it moves as one thing, so in 16:9 it must have one shift as well,
 // whatever is known of each piece. Pure logic (tests/dev_ui_card_window_test.cpp).
-#include "dev_ui_shift.hpp"
+#include "dev_ui_card.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdlib>
 
 namespace dev_ui {
 
-constexpr uint32_t palette_and_format = 0xffffu; // the lower half of Card::tex; the upper half is the depth
 constexpr int same_window_depth = 16384;         // the pieces of a window lie one or two steps of 4096 apart
 
 inline bool is_thin_line(const Card& card) {
@@ -20,7 +23,7 @@ inline bool is_thin_line(const Card& card) {
 // come close to each other behind "Commence" and are no window, also in the picture in which they are equally long.
 inline bool are_side_by_side(const Card& a, const Card& b) {
     if (!is_thin_line(a) && !is_thin_line(b)) {
-        return near(a, b);
+        return are_close(a, b);
     }
     return a.x0 <= b.x1 + 1 && b.x0 <= a.x1 + 1 && a.y0 <= b.y1 + 1 && b.y0 <= a.y1 + 1;
 }
@@ -28,10 +31,10 @@ inline bool are_side_by_side(const Card& a, const Card& b) {
 // The pieces have the same picture and stand beside each other in the same rows, or above each other in the same
 // columns.
 inline bool are_pieces_of_one(const Card& a, const Card& b) {
-    const bool same_picture = ((a.tex ^ b.tex) & palette_and_format) == 0;
+    const bool same_picture = ((a.texture ^ b.texture) & palette_and_format) == 0;
     const bool same_rows = a.y0 == b.y0 && a.y1 == b.y1;
     const bool same_columns = a.x0 == b.x0 && a.x1 == b.x1;
-    const bool same_depth = std::abs(a.z - b.z) <= same_window_depth;
+    const bool same_depth = std::abs(a.depth - b.depth) <= same_window_depth;
     return same_picture && same_depth && (same_rows || same_columns) && are_side_by_side(a, b);
 }
 
@@ -58,7 +61,7 @@ public:
 private:
     struct Box {
         int x0 = 0, y0 = 0, x1 = -1, y1 = -1;
-        bool deep = false; // a backdrop, farther away than every display
+        bool behind_displays = false; // a backdrop, farther away than every display
 
         int area() const {
             return (x1 - x0 + 1) * (y1 - y0 + 1);
@@ -87,18 +90,18 @@ private:
             const Card& card = cards[k];
             Box& box = box_[slot(of(k))];
             if (box.x1 < box.x0) {
-                box = {card.x0, card.y0, card.x1, card.y1, card.deep};
+                box = {card.x0, card.y0, card.x1, card.y1, card.behind_displays};
                 continue;
             }
             box = {std::min(box.x0, card.x0), std::min(box.y0, card.y0),
-                   std::max(box.x1, card.x1), std::max(box.y1, card.y1), box.deep};
+                   std::max(box.x1, card.x1), std::max(box.y1, card.y1), box.behind_displays};
         }
     }
 
     // At least half of it: a box that only reaches over the edge of a banner is no part of the banner. Text in front of
     // a figure in the background lies on nothing.
     static bool lies_on(const Box& upper, const Box& lower) {
-        if (upper.deep != lower.deep) {
+        if (upper.behind_displays != lower.behind_displays) {
             return false;
         }
         const int width = std::min(upper.x1, lower.x1) - std::max(upper.x0, lower.x0) + 1;

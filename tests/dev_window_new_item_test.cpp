@@ -50,7 +50,7 @@ struct Page {
         widgets(false,false);
     }
     void widgets(bool words,bool button){
-        const uint32_t base=viewer_page_memory::widget_list_addr;
+        const uint32_t base=viewer_parts::list;
         w32(base,root);w32(root,0x020def9c);w32(root+0x78,7);
         w32(base+4,words?panel:0);w32(panel,0x021078a0);
         w32(base+8,button?pill:0);w32(pill,0x020deb14);w32(pill+0x7c,0x49);
@@ -243,6 +243,29 @@ int main(){
             for(int x=36;x<rim-6;x+=2)q.fill(x-away,180,1,7,letter);
             q.fill(5-away,180,8,6,0xffffef);
         };
+        // No end of a line stands alone while its beginning is still behind the game's button.
+        const auto lines_are_whole = [&] {
+            constexpr uint32_t ink = 0x492923;
+            constexpr int line_start_x = 19, right_of_button_x = 150, our_button_top = 194, our_button_end = 211;
+            for (int y = 140; y < height; ++y) {
+                const bool is_beside_our_button = y >= our_button_top && y < our_button_end;
+                if (!is_beside_our_button && q.at(right_of_button_x, y) == ink && q.at(line_start_x, y) != ink) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        // Our button stands higher on the panel than the game's: no line is half behind it either.
+        const auto no_line_touches_our_button = [&] {
+            constexpr uint32_t ink = 0x492923;
+            constexpr int right_of_button_x = 150, our_button_top = 194, our_button_end = 211;
+            for (int y = our_button_top; y < our_button_end; ++y) {
+                if (q.at(right_of_button_x, y) == ink) {
+                    return false;
+                }
+            }
+            return true;
+        };
         const auto pill_end=[&]{int x=0;for(int i=0;i<width;++i)if(q.at(i,203)==0xe7a634)x=i;return x;};
         q.item_page();q.window(-1);
         int before=0,wide=-1;std::vector<std::pair<int,Canvas>> coming;
@@ -251,6 +274,8 @@ int main(){
             q.way(panel,in[i],in[i]<4096?0x11f:7);q.way(pill,i<6?in_pill[i]:4096,i<6?0x11f:7);
             const int low=State::left(before,96),away=State::left(i && i<7?in_pill[i-1]:i?4096:0,128);
             picture(low,away);q.step();
+            CHECK(lines_are_whole());
+            CHECK(no_line_touches_our_button());
             if(away && away<100)coming.push_back({away,q.state.overlay});
             const int lines=(height-24-5-(q.first_row(200)-low))/13;
             if(low<24)CHECK(lines==4);

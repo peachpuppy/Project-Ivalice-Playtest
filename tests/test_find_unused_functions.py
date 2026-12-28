@@ -52,6 +52,16 @@ class ReadsAssembly(unittest.TestCase):
         for after in (other_text, other_call):
             self.assertEqual(F.compare(F.fingerprints(before), F.fingerprints(after))[2], ['title'])
 
+    def test_variables_and_texts_with_a_note_are_no_functions(self):
+        def noted(number):
+            label = f'.L.str.{number}'
+            variable = 'names:                                  # @names\n\t.quad\t.L.str\n\n'
+            text = f'{label}:                               # @.str.{number}\n\t.asciz\t"Shop"\n\n'
+            return self.read(function('title', number, 20, label) + variable + text + function('last', 9, 40, label))
+        self.assertEqual(sorted(noted(3)), ['last', 'title'])
+        self.assertIn('Shop', noted(3)['title'][0])
+        self.assertEqual(noted(3), noted(7))
+
     def test_gone_and_new(self):
         before = self.read(function('title', 1, 20, '.L.str') + function('old', 2, 30, '.L.str') + texts(str='Shop'))
         after = self.read(function('title', 1, 20, '.L.str') + function('young', 2, 30, '.L.str') + texts(str='Shop'))

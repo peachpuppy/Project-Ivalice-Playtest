@@ -57,13 +57,6 @@ inline uint32_t dim(uint32_t c,int fade){
     for(int k=0;k<3;++k)out|=static_cast<uint32_t>(channel(c,k)*fade/full)<<(8*k);
     return out;
 }
-// The game's menu "paper" (where the crest shows through), tested on the colour
-// before the fade so fading paper keeps showing the (faded) crest.
-inline bool paper(uint32_t color,int fade){
-    const auto lit=[&](int k){return std::min(255,channel(color,k)*full/std::max(fade,1));};
-    const int red=lit(2),green=lit(1),blue=lit(0);
-    return green>=50 && green<230 && green-red>=23 && green-red<=95 && green-blue>=-36 && green-blue<=60;
-}
 
 // ---- Widescreen title v3 (2026-11-29) ------------------------------------
 // A v3 art file holds a 16:9 background + crest picture only. The game's own
@@ -300,24 +293,16 @@ struct TitleWide {
 };
 
 struct TitleCrest {
-    static constexpr int width=1024, height=576;   // legacy (v1/v2) art: the 4:3 menu at 3x in a 16:9 picture
     std::array<uint32_t,6> signature{};
-    std::vector<uint32_t> art, frame;
-    int fade=0, frame_fade=title_crest::full;
-    TitleWide wide;      // v3 art (valid() when loaded)
+    int fade=0;
+    TitleWide wide;      // the art (valid() when loaded)
     bool shown=false;    // title recognised on the last presented frame
     int missed=0;
-    bool loaded()const{return !frame.empty() || wide.valid();}
-    // Legacy file: 6 check values + 1024x576 BGRX. v3 file: "IVT3" header (TitleWide::parse).
+    bool loaded()const{return wide.valid();}
+    // An "IVT3" file of tools/make_title_skin.py (TitleWide::parse). With any other file the game's own title stays.
     bool load_bytes(const std::vector<uint8_t>& file){
-        art.clear();frame.clear();wide=TitleWide{};
-        if(wide.parse(file,signature))return true;
-        if(file.size()!=(signature.size()+static_cast<size_t>(width)*height)*4)return false;
-        std::memcpy(signature.data(),file.data(),signature.size()*4);
-        art.resize(static_cast<size_t>(width)*height);
-        std::memcpy(art.data(),file.data()+signature.size()*4,art.size()*4);
-        frame=art;
-        return true;
+        wide=TitleWide{};
+        return wide.parse(file,signature);
     }
 #ifdef _WIN32
     void load(){
@@ -349,7 +334,7 @@ struct TitleCrest {
         fade=title_crest::level(lower,signature);
         return fade>0;
     }
-    // Once per game frame: recognise the title; v3 also composes the frame here.
+    // Once per game frame: recognise the title and compose the frame.
     bool present(const uint32_t* upper,const uint32_t* lower){
         shown=matches(lower);
         if(wide.valid()){
@@ -357,24 +342,5 @@ struct TitleCrest {
             else if(++missed>30)wide.reset(); // another screen: learn the paper again next time
         }
         return shown;
-    }
-    void menu_region(const uint32_t* lower,int left,int top,int right,int bottom){
-        for(int y=top;y<bottom;++y)for(int x=left;x<right;++x){
-            const uint32_t color=lower[y*256+x]&0xffffff;
-            const bool paper=title_crest::paper(color,fade);
-            const int origin=3*y*width+128+3*x;
-            for(int j=0;j<3;++j)for(int i=0;i<3;++i){
-                const int at=origin+j*width+i;
-                frame[at]=paper?title_crest::dim(art[at],fade):color;
-            }
-        }
-    }
-    void update(const uint32_t* lower){
-        if(fade!=frame_fade){ // whole picture at the game's fade level
-            for(size_t i=0;i<art.size();++i)frame[i]=title_crest::dim(art[i],fade);
-            frame_fade=fade;
-        }
-        menu_region(lower,67,96,187,178);
-        menu_region(lower,47,179,209,192);
     }
 };

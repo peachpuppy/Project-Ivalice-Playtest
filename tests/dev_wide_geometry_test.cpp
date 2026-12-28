@@ -7,7 +7,12 @@
 #include "GPU3D_Soft.h"
 #include "Platform.h"
 #ifndef IVALICE_PINNED_GEOMETRY
+#include "dev_geometry_backdrop.hpp"
+#include "dev_geometry_displays.hpp"
 #include "dev_wide_effect.hpp"
+#include "dev_geometry_system_pages.hpp"
+#include "dev_geometry_roster_scenes.hpp"
+#include "dev_geometry_world_map.hpp"
 #endif
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +20,22 @@
 #include <memory>
 #include <random>
 #include <vector>
+
+#ifndef IVALICE_PINNED_GEOMETRY
+#include "dev_geometry_bands.hpp"
+
+// The wide geometry test has no video backend. Supply only the texture bytes read by the band.
+static std::array<uint8_t, 512 * 1024> test_texture;
+static uint64_t test_texture_generation;
+
+uint64_t nds_vram_texture_generation() {
+    return test_texture_generation;
+}
+
+void nds_vram_copy_texture(uint8_t* destination) {
+    std::memcpy(destination, test_texture.data(), test_texture.size());
+}
+#endif
 
 namespace melonDS {
 void NDS::SetIRQ(u32, u32) {}
@@ -132,6 +153,219 @@ bool same(const Polygon& a, const Polygon& b, int side) {
     }
     return true;
 }
+
+struct MapQuad {
+    Polygon piece{};
+    Vertex corners[4]{};
+
+    MapQuad(GPU3D& gpu, int extra, const dev_ui::Card& card, int depth) {
+        piece.NumVertices = 4;
+        for (int i = 0; i < 4; ++i) {
+            const int x = i < 2 ? card.x0 : card.x1 + 1;
+            corners[i].FinalPosition[0] = x + extra;
+            corners[i].FinalPosition[1] = i == 1 || i == 2 ? card.y1 + 1 : card.y0;
+            corners[i].TexCoords[0] = static_cast<s16>((x - card.x0) * 16);
+            piece.Vertices[i] = &corners[i];
+            piece.FinalZ[i] = depth;
+        }
+        gpu.RenderPolygonRAM[gpu.RenderNumPolygons++] = &piece;
+    }
+};
+
+void check_band_piece(const Polygon& piece, int left, int right, int texture_left, int texture_right) {
+    CHECK(piece.XTop == left && piece.XBottom == right);
+    for (unsigned i = 0; i < 4; ++i) {
+        const Vertex& vertex = *piece.Vertices[i];
+        const int x = i < 2 ? left : right;
+        CHECK(vertex.FinalPosition[0] == x);
+        CHECK(vertex.HiresPosition[0] == x * 16);
+        CHECK(vertex.TexCoords[0] == (i < 2 ? texture_left : texture_right));
+    }
+}
+
+// The letters stay in place, only the two flat columns stretch, and the next picture gets the original back.
+void complete_band_extensions() {
+    constexpr int width = 256;
+    constexpr int extra = 43;
+    constexpr int rows = 4;
+    constexpr int first_row = 1;
+    constexpr dev_ui::Card card{0, 40, width - 1, 40 + rows - 1};
+    Screen screen(width + 2 * extra);
+    GPU3D& gpu = screen.gpu;
+    gpu.RenderNumPolygons = 0;
+    MapQuad band(gpu, extra, card, 0);
+    band.piece.TexParam = (1u << 26) | (5u << 20); // A3I5, 256 columns
+    band.piece.VBottom = 2;
+    band.piece.XTop = extra;
+    band.piece.XBottom = extra + width;
+    for (Vertex& vertex : band.corners) {
+        vertex.HiresPosition[0] = vertex.FinalPosition[0] * 16;
+        vertex.TexCoords[1] = static_cast<s16>((first_row + vertex.FinalPosition[1] - card.y0) * 16);
+    }
+    std::fill_n(test_texture.begin() + first_row * width, rows * width, 0xe0);
+    ++test_texture_generation;
+    CHECK(!dev_geometry::widen_complete_band(gpu, &band.piece, card, extra, false));
+    ++band.corners[3].TexCoords[1];
+    CHECK(!dev_geometry::widen_complete_band(gpu, &band.piece, card, extra, true));
+    --band.corners[3].TexCoords[1];
+    CHECK(gpu.RenderNumPolygons == 1 && !dev_geometry::band_undo.piece);
+
+    CHECK(dev_geometry::widen_complete_band(gpu, &band.piece, card, extra, true));
+    CHECK(gpu.RenderNumPolygons == 4 && dev_geometry::added_piece_count == 3);
+    constexpr int split = 191; // lower middle column of the flat run from 128 through 255
+    constexpr int middle = split * 16 + 8;
+    check_band_piece(band.piece, extra, extra + split, 0, split * 16);
+    check_band_piece(*gpu.RenderPolygonRAM[1], 0, extra, 8, 8);
+    check_band_piece(*gpu.RenderPolygonRAM[2], extra + split, 2 * extra + split, middle, middle);
+    check_band_piece(*gpu.RenderPolygonRAM[3], 2 * extra + split, 2 * extra + width, split * 16, width * 16);
+
+    dev_geometry::band_undo.restore();
+    gpu.RenderNumPolygons = dev_geometry::first_added_piece;
+    dev_geometry::added_piece_count = 0;
+    check_band_piece(band.piece, extra, extra + width, 0, width * 16);
+    test_texture[first_row * width] = 0; // the changed texture no longer reaches the left edge
+    ++test_texture_generation;
+    CHECK(!dev_geometry::widen_complete_band(gpu, &band.piece, card, extra, true));
+}
+
+// A late description box keeps its text still. Markers move with the map even below the box's top edge.
+void overworld_description_last() {
+    constexpr int extra = 43;
+    constexpr unsigned map_texture = (3u << 26) | (6u << 20); // 16 colours, 512 columns
+    constexpr unsigned frame_texture = 1u << 26;
+    constexpr unsigned frame_palette = 7;
+    Screen screen(256 + 2 * extra);
+    GPU3D& gpu = screen.gpu;
+    gpu.RenderNumPolygons = 0;
+    MapQuad map(gpu, extra, {0, 0, 255, 191}, dev_ui::map_picture_depth);
+    map.piece.TexParam = map_texture;
+    MapQuad marker(gpu, extra, {117, 150, 147, 180}, dev_ui::marker_depth_min);
+    marker.piece.TexParam = frame_texture;
+    marker.piece.TexPalette = frame_palette + 1;
+    MapQuad name(gpu, extra, {33, 141, 48, 156}, 0);
+    MapQuad text(gpu, extra, {38, 142, 53, 157}, 0);
+    MapQuad frame(gpu, extra, {0, 0, 7, 191}, dev_ui::marker_depth_min);
+    frame.piece.TexParam = frame_texture;
+    frame.piece.TexPalette = frame_palette;
+    MapQuad description(gpu, extra, {0, 142, 255, 191}, 562688);
+
+    dev_geometry::OverworldScene scene;
+    dev_geometry::find_overworld(gpu, scene, extra, frame_texture, frame_palette, nullptr);
+    CHECK(scene.map == &map.piece && scene.shift == -extra);
+    CHECK(scene.ui_bottom == 142 && scene.piece_count == 3);
+    CHECK(scene.pieces[0] == &map.piece);
+    CHECK(scene.pieces[1] == &marker.piece);
+    CHECK(scene.pieces[2] == &name.piece);
+
+    // Without the box, the same letter goes with the map. A different palette releases the frame too.
+    description.piece.Degenerate = true;
+    dev_geometry::find_overworld(gpu, scene, extra, frame_texture, frame_palette + 2, nullptr);
+    CHECK(scene.ui_bottom == 192 && scene.piece_count == 5);
+    CHECK(scene.pieces[3] == &text.piece);
+    CHECK(scene.pieces[4] == &frame.piece);
+}
+
+// Widen only the middle of the Save header, even when neighbouring pieces share a corner.
+void check_save_header(int extra) {
+    constexpr int wide_left = 4;
+    constexpr int end_width = 8;
+    const int wide_right = 256 + 2 * extra - wide_left;
+    Screen screen(static_cast<unsigned>(256 + 2 * extra));
+    GPU3D& gpu = screen.gpu;
+    gpu.RenderNumPolygons = 0;
+    MapQuad left(gpu, extra, {4, 5, 11, 24}, 1);
+    MapQuad middle(gpu, extra, {12, 5, 244, 24}, 2);
+    MapQuad right(gpu, extra, {245, 5, 252, 24}, 3);
+    MapQuad letter(gpu, extra, {4, 5, 19, 20}, 4);
+    constexpr unsigned bar_texture = 1u << 26;
+    constexpr unsigned letter_texture = (2u << 26) | (1u << 20);
+    left.piece.TexParam = bar_texture;
+    middle.piece.TexParam = bar_texture;
+    right.piece.TexParam = bar_texture;
+    letter.piece.TexParam = letter_texture;
+    middle.piece.Vertices[0] = &left.corners[3];
+    middle.piece.VBottom = 2;
+    constexpr int fraction = 5;
+    left.corners[3].HiresPosition[0] = (12 + extra) * 16 + fraction;
+
+    // A crowded row must be rejected before moving any corner.
+    const unsigned before = dev_geometry::save_header_frames;
+    const unsigned original_count = gpu.RenderNumPolygons;
+    constexpr unsigned bar_pieces = 3;
+    constexpr unsigned too_many = 33;
+    for (unsigned i = bar_pieces; i < too_many; ++i) {
+        gpu.RenderPolygonRAM[gpu.RenderNumPolygons++] = &middle.piece;
+    }
+    dev_geometry::lay_out_save_header(gpu, extra);
+    CHECK(dev_geometry::save_header_frames == before);
+    CHECK(left.corners[0].FinalPosition[0] == wide_left + extra);
+
+    gpu.RenderNumPolygons = original_count;
+    dev_geometry::lay_out_save_header(gpu, extra);
+    CHECK(dev_geometry::save_header_frames == before + 1);
+    CHECK(left.piece.XTop == wide_left);
+    CHECK(middle.piece.XTop == wide_left + end_width);
+    CHECK(middle.piece.XBottom == wide_right - end_width);
+    CHECK(right.corners[3].FinalPosition[0] == wide_right);
+    CHECK(left.corners[3].HiresPosition[0] == (wide_left + end_width) * 16 + fraction);
+    CHECK(letter.corners[0].FinalPosition[0] == wide_left + extra);
+}
+
+// Only full-width light bands and matching pattern tiles belong to the floor.
+void read_floor_layers() {
+    constexpr int width = 342;
+    Screen screen(width);
+    auto& views = screen.nds->GPU;
+    Polygon band{};
+    Vertex corners[4]{};
+    band.NumVertices = 4;
+    for (unsigned i = 0; i < 4; ++i) {
+        const bool right = i >= 2;
+        const bool bottom = i == 1 || i == 2;
+        corners[i].FinalPosition[0] = right ? width : 0;
+        corners[i].FinalPosition[1] = bottom ? 96 : 12;
+        corners[i].FinalColor[1] = bottom ? 77 : 99;
+        // Reversed coordinates must keep their direction.
+        corners[i].TexCoords[0] = right ? -12 : 44;
+        corners[i].TexCoords[1] = bottom ? 31 : 52;
+        band.Vertices[i] = &corners[i];
+        band.FinalZ[i] = scene_room::backdrop_depth;
+    }
+
+    // A5I3, 128 by 128, starting eight bytes before texture memory wraps.
+    Polygon tile = band;
+    tile.TexParam = (6u << 26) | (4u << 23) | (4u << 20) | 0xffffu;
+    tile.TexPalette = 1;
+    tile.Attr = 19u << 16;
+    views.VRAMFlat_Texture[0x7fff8] = 29;
+    views.VRAMFlat_Texture[0] = 43;
+    views.VRAMFlat_TexPal[16] = 0x34;
+    views.VRAMFlat_TexPal[17] = 0x12;
+    Polygon mismatch = tile;
+    ++mismatch.TexPalette;
+    screen.gpu.RenderPolygonRAM[0] = &band;
+    screen.gpu.RenderPolygonRAM[1] = &tile;
+    screen.gpu.RenderPolygonRAM[2] = &mismatch;
+    screen.gpu.RenderNumPolygons = 3;
+    dev_geometry::read_roster_floor(screen.gpu, views);
+    const auto& floor = dev_geometry::floor_pieces;
+    CHECK(floor.frame == width && floor.bands == 1 && floor.tiles == 1 && floor.strange == 1);
+    CHECK(floor.band[0].y0 == 12 && floor.band[0].y1 == 96);
+    CHECK(floor.band[0].c0[1] == 99 && floor.band[0].c1[1] == 77);
+    CHECK(floor.tile[0].s0 == 44 && floor.tile[0].s1 == -12);
+    CHECK(floor.tile[0].t0 == 52 && floor.tile[0].t1 == 31);
+    CHECK(floor.alpha == 19 && floor.texel[0] == 29 && floor.texel[8] == 43 && floor.colour[0] == 0x1234);
+
+    // A nearer polygon is ignored. Uneven shading makes both remaining rectangles unrecognisable.
+    band.FinalZ[3] -= 1;
+    ++corners[3].FinalColor[1];
+    dev_geometry::read_roster_floor(screen.gpu, views);
+    CHECK(!floor.any() && floor.frame == 0 && floor.alpha == 0 && floor.strange == 2);
+    screen.gpu.AbortFrame = true;
+    dev_geometry::read_roster_floor(screen.gpu, views);
+    CHECK(!floor.any() && floor.strange == 0);
+}
+
 // A spell's whole-screen layer (runtime/dev_wide_effect.hpp), as the engine now places it: DS columns
 // 0..256. Its two strips meet it exactly and go on at its own slope.
 void spell_layer() {
@@ -162,12 +396,98 @@ void spell_layer() {
         CHECK(s.gpu.RenderNumPolygons == 1);
     }
 }
+
+// Widening keeps the original texels. An endpoint outside signed 16-bit range leaves the whole quad untouched.
+void check_backdrop(int left, int right, int expected_left, int expected_right, bool widened) {
+    constexpr int ds_width = 256;
+    constexpr int wide_width = 342;
+    constexpr int margin = (wide_width - ds_width) / 2;
+    constexpr unsigned textured = 1u << 26;
+    constexpr unsigned repeat_s = 1u << 16;
+    constexpr unsigned polygon_id = 5;
+    Screen screen(wide_width);
+    Polygon layer{};
+    Vertex corners[4]{};
+    layer.NumVertices = 4;
+    layer.TexParam = textured;
+    layer.Attr = polygon_id << 24;
+    layer.XTop = margin;
+    layer.XBottom = margin + ds_width;
+    layer.VBottom = 2;
+    for (int i = 0; i < 4; ++i) {
+        Vertex& vertex = corners[i];
+        vertex.FinalPosition[0] = i < 2 ? margin : margin + ds_width;
+        vertex.FinalPosition[1] = i == 1 || i == 2 ? 192 : 0;
+        vertex.HiresPosition[0] = vertex.FinalPosition[0] * 16;
+        vertex.TexCoords[0] = static_cast<s16>(i < 2 ? left : right);
+        layer.Vertices[i] = &vertex;
+        layer.FinalZ[i] = dev_geometry::backdrop_depth;
+    }
+    screen.gpu.RenderPolygonRAM[0] = &layer;
+    screen.gpu.RenderNumPolygons = 1;
+    const auto accepted = dev_geometry::backdrop_widened;
+    const auto refused = dev_geometry::backdrop_refused;
+    const int old_mode = dev_geometry::backdrop_mode;
+    dev_geometry::backdrop_mode = 1;
+    dev_geometry::widen_backdrop(screen.gpu, dev_wide_effect::SpellWings{});
+    dev_geometry::backdrop_mode = old_mode;
+
+    CHECK(dev_geometry::backdrop_widened == accepted + widened);
+    CHECK(dev_geometry::backdrop_refused == refused + !widened);
+    CHECK(dev_geometry::backdrop_ids[0] == (widened ? 1ull << polygon_id : 0));
+    CHECK(dev_geometry::backdrop_ids[1] == 0);
+    CHECK(layer.TexParam == (widened ? textured | repeat_s : textured));
+    CHECK(layer.XTop == (widened ? 0 : margin));
+    CHECK(layer.XBottom == (widened ? wide_width : margin + ds_width));
+    for (int i = 0; i < 4; ++i) {
+        const int x = i < 2 ? layer.XTop : layer.XBottom;
+        CHECK(corners[i].FinalPosition[0] == x);
+        CHECK(corners[i].HiresPosition[0] == x * 16);
+        CHECK(corners[i].TexCoords[0] == (i < 2 ? expected_left : expected_right));
+    }
+}
+
+// A bar ending at DS column 253 reaches the widened map frame. At column 252 it stays put.
+void check_map_bar_edges() {
+    constexpr int extra = (342 - 256) / 2; // columns on each side of the DS picture
+    constexpr int last_column = 255;
+    constexpr dev_ui::Card touching{3, 8, 253, 23};
+    constexpr dev_ui::Card inset{4, 8, 252, 23};
+    constexpr unsigned no_group = 0;
+
+    const auto frame = dev_geometry::find_bar_ends(touching, no_group, extra, true);
+    CHECK(touching.x0 + frame.left == -extra);
+    CHECK(touching.x1 + frame.right == last_column + extra);
+    const auto inside = dev_geometry::find_bar_ends(inset, no_group, extra, true);
+    CHECK(inside.left == 0 && inside.right == 0);
+    const auto plain = dev_geometry::find_bar_ends(touching, no_group, extra, false);
+    CHECK(plain.left == 0 && plain.right == 0);
+
+    // The right end can follow its own group. Only the left end then reaches the frame.
+    const auto following = dev_geometry::find_bar_ends(touching, dev_ui::follows_right, extra, true);
+    CHECK(following.left == frame.left && following.right == extra);
+}
+
+void backdrop_texture_endpoints() {
+    // Several pairs preserve the samples in all 256 columns. The search tries the smallest left coordinate first.
+    check_backdrop(100, 2140, -247, 2487, true);
+    check_backdrop(2140, 100, 2478, -238, true);
+    // Extending by 43 pixels at 16 units per pixel takes the right endpoint to 33440.
+    check_backdrop(28656, 32752, 28656, 32752, false);
+}
 #endif
 }
 
 int main() {
 #ifndef IVALICE_PINNED_GEOMETRY
+    check_save_header(8); // the shared corner lands on the old left edge
+    check_save_header(43);
+    overworld_description_last();
+    read_floor_layers();
     spell_layer();
+    check_map_bar_edges();
+    backdrop_texture_endpoints();
+    complete_band_extensions();
 #endif
     std::mt19937 random(20261221);
     unsigned long long hash = 14695981039346656037ull;

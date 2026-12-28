@@ -232,9 +232,9 @@ int main(){
             CHECK(std::string(t.words[viewer_words::nothing])==(language==2?"Nada":language==3?"Rien":"None"));
         }
         const State en=lines(t,0),es=lines(t,2),fr=lines(t,3),de=lines(t,1);
-        CHECK(en.ok && !en.translated && std::string(en.law)=="Ranged Weapons" && std::string(en.law_label)=="FORBIDDEN" && std::string(en.grant_label)=="PRIVILEGE");
-        CHECK(en.key==read(r,charset,a).key && de.key==en.key && !de.translated);            // English as without the other languages
-        CHECK(es.ok && es.translated && std::string(es.law)=="Zwei" && std::string(es.grant)=="Zwo" && std::string(es.law_label)=="NEIN" && std::string(es.grant_label)=="JA");
+        CHECK(en.ok && std::string(en.law)=="Ranged Weapons" && std::string(en.law_label)=="FORBIDDEN" && std::string(en.grant_label)=="PRIVILEGE");
+        CHECK(en.key==read(r,charset,a).key && de.key==en.key);            // English as without the other languages
+        CHECK(es.ok && std::string(es.law)=="Zwei" && std::string(es.grant)=="Zwo" && std::string(es.law_label)=="NEIN" && std::string(es.grant_label)=="JA");
         CHECK(fr.ok && std::string(fr.law)=="Drei" && std::string(fr.grant)=="Dritte" && std::string(fr.law_label)=="N\xC8IN" && fr.key!=es.key && es.key!=en.key);
         CHECK(viewer_shop::glyph('\xC8')==viewer_shop::glyph('E'));                          // only the card's labels have the accent (below)
         CHECK(std::string(lines(a,3).law)=="Ranged Weapons" && std::string(lines(a,3).law_label)=="FORBIDDEN"); // an older file: English
@@ -352,13 +352,38 @@ int main(){
                 int outside=0;for(int y=0;y<66;++y)for(int x=0;x<lw;++x)if(x<32 || x>=37 || y<42 || y>49){const size_t i=static_cast<size_t>(y)*lw+x;outside+=plain[i]!=grave[i];}
                 CHECK(outside==0);                                                            // the rule above and the other letters stay
             }
-            // The narrow tab: two law lines in English, as many as needed (up to four) in the longer languages.
-            std::snprintf(ls.law,sizeof ls.law,"AA AA AA AA AA AA AA AA AA");
-            CHECK(tab_height(ls,ca)==58);ls.translated=true;CHECK(tab_height(ls,ca)==74);
+            {   // The narrow tab: a law gets as many lines as it needs, in English too ("Targeting Adjacent Units" lost its "s").
+                std::snprintf(ls.law, sizeof ls.law, "AA AA AA AA AA AA AA AA AA");
+                CHECK(tab_height(ls, ca) == 74);
+                CHECK(tab_rows(ls, ca).law_x == card_text_x);
+                // A word wider than the column ("Rapprochements"): law and cross begin further left, nothing is cut.
+                std::snprintf(ls.law, sizeof ls.law, "AAAAAAAAAAAAA"); // 65 px, the column has 57
+                const TabRows wide_word = tab_rows(ls, ca);
+                CHECK(wide_word.law.size() == 1 && wide_word.law_x == tab_w - tab_text_margin - 65);
+                const int height = tab_height(ls, ca);
+                std::vector<uint32_t> pixels(static_cast<size_t>(tab_w) * static_cast<size_t>(height), 0);
+                render_tab(ls, ca, pixels.data(), tab_w, height);
+                const auto has_ink = [&](int first_x, int last_x) {
+                    for (int y = wide_word.paper; y < wide_word.rule; ++y) {
+                        for (int x = first_x; x <= last_x; ++x) {
+                            if (pixels[static_cast<size_t>(y * tab_w + x)] == ink_law.ink) {
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                };
+                CHECK(has_ink(wide_word.law_x, wide_word.law_x + 4) && has_ink(tab_w - 8, tab_w - 4));
+            }
         }
         // v0.4.3 gap 6: the narrow privilege-menu tab ('A' 5 px, space 4 px; 69 px for the objective).
         CHECK(wrap_text(f,"AA AA",9,2).size()==2 && wrap_text(f,"",50,2).size()==1 && wrap_text(f,"AA AA AA",9,1).size()==1);
         CHECK(wrap_text(f,"AA AA AA AA AA",69,2).size()==1 && wrap_text(f,"AA AA AA AA AA AA",69,2).size()==2);
+        {   // A line also ends after a hyphen, and a hyphen never gets a space.
+            const std::vector<std::string> hyphen = wrap_text(f, "AA-AA", 19, 3);
+            CHECK(hyphen.size() == 2 && hyphen[0] == "AA-" && hyphen[1] == "AA");
+            CHECK(wrap_text(f, "AA-AA", 90, 3)[0] == "AA-AA");
+        }
         std::memcpy(cs.objective,"AA AA AA AA AA AA",18);
         const int th=tab_height(cs,ca);CHECK(th==58);                                     // two bar lines, one law line
         std::vector<uint32_t> tabpx(static_cast<size_t>(tab_w)*th,0);

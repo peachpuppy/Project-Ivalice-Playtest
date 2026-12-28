@@ -102,7 +102,8 @@ int main(){
         CHECK(t.x==100 && t.y==192+50);
         CHECK(viewer_clan::touch(c.hits,house::width,house::height,300,100).x<0); // the panel is not the touch screen
         // Every copied pixel keeps 3 px of panel before the gold border (lead's check: ink ends at 371, border 375).
-        for(int y=0;y<house::height;++y)for(int x=house::panel_right+1;x<house::border_x;++x){
+        constexpr int gold_edge = 375; // the panel's own line at its right end
+        for(int y=0;y<house::height;++y)for(int x=house::panel_right+1;x<gold_edge;++x){
             const uint32_t v=c.canvas[static_cast<size_t>(y*house::width+x)]&0xffffffu;
             CHECK(v!=0xdbd3cb && v!=0x381818 && v!=0x49badb && v!=0xfbfbeb && v!=0xf38a10 && v!=0xfbc351);
         }

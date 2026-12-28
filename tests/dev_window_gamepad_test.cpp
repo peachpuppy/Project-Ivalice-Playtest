@@ -121,6 +121,44 @@ static void check_fast_forward(){
     CHECK(mapped.apply(PAD_R2)==DEV_BUTTON_A);
 }
 
+// Pressing another button alongside R2 must not change which action owns the trigger.
+static void check_overlapping_trigger_bindings() {
+    PadMap bindings;
+    const uint32_t held = PAD_CROSS | PAD_R2 | PAD_R3;
+    const uint32_t confirm = DEV_BUTTON_A;
+    CHECK(bindings.apply(held) == (confirm | VIEWER_HOST_FAST | VIEWER_HOST_INFO));
+
+    // Bind at the last DS slot to catch a scan that stops at the first active button.
+    constexpr size_t y_slot = 11;
+    bindings.pad[y_slot] |= PAD_R2;
+    CHECK(bindings.apply(held) == (confirm | DEV_BUTTON_Y | VIEWER_HOST_INFO));
+    CHECK(bindings.apply(PAD_R2 | PAD_SQUARE) == DEV_BUTTON_Y);
+    CHECK(bindings.apply(PAD_R2) == DEV_BUTTON_Y);
+    CHECK(bindings.apply(PAD_SQUARE) == DEV_BUTTON_Y);
+    CHECK(bindings.apply(0) == 0);
+}
+
+// A missing report releases both controller shortcuts and the stick's previous direction.
+static void check_disconnected_controller() {
+    DualSenseState controller;
+    controller.layout = Layout::usb;
+    controller.buttons = PAD_CROSS | PAD_R2;
+    controller.lx = 0;
+    uint32_t stick = 0;
+    CHECK(dualsense_to_ds(controller, stick) == (DEV_BUTTON_LEFT | DEV_BUTTON_A | VIEWER_HOST_FAST));
+
+    controller.layout = Layout::none;
+    CHECK(dualsense_to_ds(controller, stick) == 0);
+    CHECK(stick == 0);
+
+    // This deflection can maintain an existing hold but cannot start a new one.
+    constexpr uint8_t slightly_left = 128 - 50;
+    controller.layout = Layout::usb;
+    controller.buttons = 0;
+    controller.lx = slightly_left;
+    CHECK(dualsense_to_ds(controller, stick) == 0);
+}
+
 static void check_stick(){
     CHECK(stick_dpad(0,0,0)==0);
     CHECK(stick_dpad(-63,63,0)==0);                        // below engage threshold
@@ -162,6 +200,8 @@ static void check_xinput(){
 
 int main(){
     check_fast_forward();
+    check_overlapping_trigger_bindings();
+    check_disconnected_controller();
     check_crc();
     check_layouts();
     check_buttons();

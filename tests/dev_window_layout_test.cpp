@@ -36,45 +36,34 @@ static void check_sizes(){
     const int sizes[][2]={{1280,800},{1920,1200},{1920,1080},{1280,720},{800,600},{640,400},{400,300},{3,2},{0,0}};
     for(const auto& s:sizes){
         const int w=s[0],h=s[1];
-        for(bool info:{false,true}){
-            const Plan p=plan(w,h,info);
-            if(w>=8 && h>=6){CHECK(four_three(p.main));}
-            CHECK(inside(p.main,w,h));
-            CHECK(p.main==fit(0,0,w,h));
-            if(!info){CHECK(p.info.w==0 && !p.info_on_top);continue;}
-            if(w>=64 && h>=48){CHECK(four_three(p.info));CHECK(inside(p.info,w,h));}
-            CHECK(p.info_on_top);
-        }
+        const Plan p=plan(w,h);
+        if(w>=8 && h>=6){CHECK(four_three(p.main));}
+        CHECK(inside(p.main,w,h));
+        CHECK(p.main==fit(0,0,w,h));
     }
 }
 
 static void check_reference_numbers(){
-    // 1280x800 (16:10): main 1066x800 with ~107 px bars, info pop-up 384x288.
-    Plan p=plan(1280,800,true);
+    // 1280x800 (16:10): main 1066x800 with ~107 px bars.
+    Plan p=plan(1280,800);
     CHECK(p.main==(Rect{107,0,1066,800}));
-    CHECK(p.info==(Rect{1280-384-16,16,384,288}));
-    // 1280x720 (the widescreen 16:9 box): main exactly 3.75x, pop-up 345x259.
-    p=plan(1280,720,true);
+    // 1280x720 (the widescreen 16:9 box): main exactly 3.75x.
+    p=plan(1280,720);
     CHECK(p.main==(Rect{160,0,960,720}));
-    CHECK(p.info==(Rect{1280-345-14,14,345,259}));
     // 1920x1200 handheld panel: main exactly 6.25x.
-    p=plan(1920,1200,false);
+    p=plan(1920,1200);
     CHECK(p.main==(Rect{160,0,1600,1200}));
 }
 
 static void check_touch(){
-    Plan p=plan(1280,800,false);
+    Plan p=plan(1280,800);
     Point t=to_stacked(p,107,0);CHECK(t.x==0 && t.y==192);        // lower screen origin
     t=to_stacked(p,107+1065,799);CHECK(t.x==255 && t.y==383);     // far corner
     t=to_stacked(p,107+533,400);CHECK(t.x==128 && t.y==192+96);   // centre
     t=to_stacked(p,106,400);CHECK(t.x==-1 && t.y==-1);            // left bar
     t=to_stacked(p,1173,400);CHECK(t.x==-1);                      // right bar
-    // Info pop-up blocks touches beneath it; next to it they still work.
-    p=plan(1280,800,true);
-    t=to_stacked(p,1000,100);CHECK(t.x==-1);
-    t=to_stacked(p,500,100);CHECK(t.x>=0 && t.y>=192);
     // Every pixel of the main view maps inside the lower screen.
-    p=plan(1920,1200,false);
+    p=plan(1920,1200);
     for(int y=p.main.y;y<p.main.y+p.main.h;y+=7)for(int x=p.main.x;x<p.main.x+p.main.w;x+=7){
         t=to_stacked(p,x,y);CHECK(t.x>=0 && t.x<256 && t.y>=192 && t.y<384);
     }
@@ -147,7 +136,23 @@ static void check_map_dial(){
     CHECK(!classic && !dial.returning);
 }
 
+static void check_classic_rects() {
+    Rect top, bottom;
+    classic_rects(1025, 600, top, bottom);
+    CHECK((top == Rect{0, 108, 512, 384}));
+    CHECK((bottom == Rect{512, 108, 513, 384}));
+    CHECK(!top.contains(512, 108) && bottom.contains(512, 108));
+    CHECK(bottom.contains(1024, 491) && !bottom.contains(1024, 492));
+
+    classic_rects(1280, 384, top, bottom);
+    CHECK((top == Rect{128, 0, 512, 384}));
+    CHECK((bottom == Rect{640, 0, 512, 384}));
+    classic_rects(0, 0, top, bottom);
+    CHECK(top == Rect{} && bottom == Rect{});
+}
+
 int main(){
+    check_classic_rects();
     check_map_dial();
     check_parse();check_sizes();check_reference_numbers();check_touch();check_initial();
     std::puts("dev_window_layout: all checks passed");

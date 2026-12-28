@@ -24,21 +24,21 @@ sits above the picture: the picture keeps exactly the same size (for example
 
 - **File > Quit:** ends the session at once, exactly like closing the window
   (the launcher keeps the save the same way).
+- **State** lets you save a state (F5) or load it (F8) with the default keys.
 - **Settings > Controls...:** the Controls window (below).
-- **View:** Full screen (F11), Show top screen (I), Objective panel / Clan
-  page (J), Next
-  layout (F2). Items the current layout cannot use are greyed out, as their
+- **View:** Full screen (F11), Show DS screens (I), Objective panel / Clan
+  page (J). Items the current layout cannot use are greyed out, as their
   keys do nothing there.
 - **Help > Controls:** the current keys and buttons. **Help > About:** the
   version.
 
-The Linux/SDL window has no menu bar in v0.2.0 (SDL has no native menus);
-there, use the controls file directly.
+The Linux/SDL window has no menu bar. Use the keyboard shortcuts and edit
+the controls file directly.
 
 ### The Controls window
 
-Lists every DS button with its keyboard keys and gamepad buttons. The game
-waits while it is open.
+Lists every DS button with its keyboard keys and gamepad buttons, followed by
+the two keyboard-only save-state shortcuts. The game waits while it is open.
 
 - Click a keyboard or gamepad box, then press the new key or pad button. The
   change works at once. Ctrl+click adds a key or button instead of replacing.
@@ -60,8 +60,8 @@ waits while it is open.
 
 - **First start:** the window opens on the monitor the mouse pointer is on,
   centred, as large as fits about 85% of that monitor's free area (the screen
-  minus the taskbar). The picture keeps its exact shape: 16:9 in widescreen,
-  16:10 in the plain single-screen view, two 4:3 screens in Standard.
+  minus the taskbar). The picture keeps its exact shape, 16:9 in Widescreen
+  and two 4:3 screens in Standard.
 - **Windows scaling (125%, 150%, ...):** the window works in real screen
   pixels, so the picture is sharp and fits the screen. Windows scales the
   title bar and menu bar itself; the Controls window and Standard's help line
@@ -70,7 +70,7 @@ waits while it is open.
 - **Remembered:** when the game closes, it writes the window's last size,
   place and maximized state to `window.ini` next to `controls.ini` (the
   launcher's user folder, e.g. `%LOCALAPPDATA%\ProjectIvalice\window.ini`), and
-  uses it next time. Widescreen, single-screen and Standard each remember
+  uses it next time. Widescreen and Standard each remember
   their own. Full screen itself is not remembered (F11 again). A place that is
   no longer on any screen (a monitor that was unplugged, or less than about
   100 pixels of title bar left to grab) is ignored and the first-start rule is
@@ -87,8 +87,9 @@ Set the environment variable `IVALICE_DEV_CONTROLS` to the path of a controls
 file. The playtest launcher (`play.py`) does this for you: on the first run it
 writes a fully commented `controls.ini` next to your saves
 (`%LOCALAPPDATA%\ProjectIvalice\controls.ini` on Windows,
-`~/.local/share/project-ivalice/controls.ini` on Linux) and passes it every
-time. Edit it with any text editor, save, and start the game again. Delete it
+`~/.local/share/project-ivalice/controls.ini` on Linux by default) and passes it every
+time. On Linux an absolute `$XDG_DATA_HOME` replaces `~/.local/share`.
+Edit it with any text editor, save, and start the game again. Delete it
 to get the defaults back.
 
 Without the variable (or with an empty one) the game uses exactly the built-in
@@ -112,6 +113,9 @@ pad.L = L1, L2
   defaults. If the same button appears twice, the later line wins.
 - Names are not case-sensitive.
 - A key may press two DS buttons at once; the game log notes it.
+- `SaveState = F5` and `LoadState = F8` are the default keyboard shortcuts.
+  Use `none` to disable either shortcut. Give each action its own key because
+  these shortcuts take priority over DS buttons.
 
 **Keyboard keys:** `A`-`Z`, `0`-`9`, `F1`-`F9`, `F12`, `Up Down Left Right`,
 `Enter`, `Space`, `Backspace`, `Shift`, `Ctrl`, `Insert Delete Home End PageUp
@@ -120,16 +124,17 @@ RightBracket Minus Equals Backslash Backquote`.
 Aliases: `Return`, `Control`, `Del`, `Ins`, `PgUp`, `PgDn`, `Apostrophe`,
 `Grave`, `Plus`.
 Kept for the window and refused: `Esc` (hold to quit), `Tab` (fast-forward),
-`I` (top screen), `J` (objective panel), `F2` (layout), `F11` (full screen),
-and `F10`/`Alt` (Windows uses them for its menu).
+`I` (both DS screens), `J` (objective panel or clan page), `F11` (full screen),
+and `F10`/`Alt` (Windows uses them for its menu). `F2` remains reserved but
+no longer changes the layout.
 
 **Gamepad buttons**, by position, so Xbox and PlayStation pads behave the same:
 `South`/`Cross`, `East`/`Circle`, `West`/`Square`, `North`/`Triangle`,
 `L1`/`LB`, `R1`/`RB`, `L2`/`LT`, `R2`/`RT`, `Start`/`Options`/`Menu`,
 `Select`/`Back`/`Create`/`Share`/`View`, and the D-pad `DUp DDown DLeft DRight`
-(or `Up Down Left Right`). Triggers count as pressed past XInput's standard
-threshold. Kept for the window: `L3` (objective panel in
-a battle, clan page on the area map) and `R3` (top screen).
+(or `Up Down Left Right`). In Widescreen, `L3` works like `J` (objective panel
+in battle, clan page on the area map) and `R3` works like `I` (both DS screens).
+Both stick clicks are reserved in either layout.
 The left stick always also moves the D-pad.
 
 ### Built-in controls (no file, or an untouched launcher file)
@@ -145,7 +150,9 @@ The left stick always also moves the D-pad.
 | Select | Shift | Select / Back / Create |
 | D-pad | arrow keys | D-pad, left stick |
 
-L2/R2 are unused unless a file maps them.
+Hold `Tab` or `R2`/`RT` to fast-forward up to 3× normal speed. Assigning
+`R2` to any DS button disables fast-forward on that trigger. `Tab` still works.
+`L2`/`LT` is unassigned by default.
 
 ### Mistakes in the file
 

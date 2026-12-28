@@ -19,6 +19,46 @@ int scaled(int x, std::uint32_t w, unsigned width) {
     return int((std::uint32_t(small) + w) * width / (w << 1));
 }
 constexpr unsigned widths[] = {258, 342, 384, 448};
+constexpr std::int32_t map_z = 8367616; // the big world map's depth
+
+// An upright piece between two DS columns at one depth, one texel per pixel.
+void upright_piece(int left, int right, std::int32_t depth, Vertex* v) {
+    for (int i = 0; i < 4; ++i) {
+        const bool is_right = i >= 2;
+        v[i] = {};
+        v[i].Position[0] = ((is_right ? right : left) - 128) * 32;
+        v[i].Position[1] = i == 1 || i == 2 ? -4096 : 4096;
+        v[i].Position[2] = depth / 2048 - 4096;
+        v[i].Position[3] = 4096;
+        v[i].TexCoords[0] = std::int16_t(is_right ? (right - left) * 16 : 0);
+    }
+}
+
+// The big world map moves in 16:9 after the game has drawn it. What comes into the picture then has to be there.
+bool map_pieces_go_on_beyond_the_view() {
+    using namespace dev_wide_clip;
+    Vertex v[10];
+    surroundings = {43, 2800000};
+    upright_piece(-109, 256, map_z, v); // the map with the camera in the far east
+    if (clip(v, 4, 0, 342) != 4) return false;
+    if (pixel(v[0].Position[0], 4096, 342) != -43 || v[0].TexCoords[0] != (109 - 86) * 16) return false;
+    if (pixel(v[2].Position[0], 4096, 342) != 299 || v[2].Clipped) return false;
+    upright_piece(303, 360, map_z, v); // a region wholly outside: columns 346 to 403 of the picture
+    if (clip(v, 4, 0, 342) != 4) return false;
+    if (pixel(v[0].Position[0], 4096, 342) != 346 || sixteenth(v[0].Position[0], 4096, 342) != 346 * 16) return false;
+    if (pixel(v[2].Position[0], 4096, 342) != 385) return false;
+    upright_piece(343, 360, map_z, v); // farther than the map ever moves
+    if (clip(v, 4, 0, 342) != 0) return false;
+    upright_piece(290, 306, 11776, v); // a menu in front of the map still ends at the view's edge
+    if (clip(v, 4, 0, 342) != 4 || pixel(v[2].Position[0], 4096, 342) != 342) return false;
+    upright_piece(303, 319, 11776, v);
+    if (clip(v, 4, 0, 342) != 0) return false;
+    upright_piece(290, 306, 0, v); // a region's name
+    if (clip(v, 4, 0, 342) != 4 || pixel(v[2].Position[0], 4096, 342) != 349) return false;
+    surroundings = {}; // no big map
+    upright_piece(303, 360, map_z, v);
+    return clip(v, 4, 0, 342) == 0;
+}
 }
 
 int main() {
@@ -49,7 +89,7 @@ int main() {
         CHECK(pixel(-end, w, width) == 0 && pixel(end, w, width) == int(width));
         CHECK(sixteenth(-end, w, width) == 0 && sixteenth(end, w, width) == int(width) * 16);
         int last = 0;
-        for (int x = -end - 5; x <= end + 5; ++x) { const int p = pixel(x, w, width); CHECK(p >= last && p <= int(width)); last = p; }
+        for (int x = -end; x <= end; ++x) { const int p = pixel(x, w, width); CHECK(p >= last && p <= int(width)); last = p; }
     }
     CHECK(edge(4096, 342) == 5472 && edge(4096, 384) == 6144 && edge(1000, 342) == 1336 && !edge(0, 342));
     CHECK(!pixel(0, 0, 342) && !sixteenth(77, 0, 342));
@@ -82,6 +122,7 @@ int main() {
     quad(-50, -34, v);
     CHECK(clip(v, 4, 0, 342) == 4);
     for (int i = 0; i < 4; ++i) if (v[i].Clipped) CHECK(!pixel(v[i].Position[0], 4096, 342) && v[i].TexCoords[0] == 7 * 16);
+    CHECK(map_pieces_go_on_beyond_the_view());
     // Wholly outside, exactly on the edge, and wider than the view.
     quad(300, 316, v);  CHECK(clip(v, 4, 0, 342) == 0);
     quad(283, 299, v);  CHECK(clip(v, 4, 0, 342) == 4 && !v[2].Clipped && pixel(v[2].Position[0], 4096, 342) == 342);

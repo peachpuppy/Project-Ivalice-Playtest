@@ -30,15 +30,15 @@ inline Reading read(const uint8_t* ram){
     if((v&255)!=1 || (v>>8&255)<1 || (v>>8&255)>3 || (v>>16&255)==255 || (m.u32(record+4)&255)==0)return {};
     for(uint32_t i=0;i<3;++i)if(m.u32(record+8+4*i)!=0xffffffffu)return {};
     Reading r;r.page=true;r.item=int(m.u32(viewer_shop::selected_item_addr)); // set since 6827
-    const auto way=[&](uint32_t object){
+    const auto slide_progress=[&](uint32_t object){
         const uint32_t state=m.u32(object+0x78);
         if(!(state&4))return 0;
         return state&0x120?std::clamp<int>(static_cast<int16_t>(m.u32(object+0x60)&0xffff),0,full):full;
     };
     bool button=false;
     for(unsigned i=0;i<w.n;++i){
-        if(w.cls[i]==0x021078a0u){r.words=way(w.obj[i]);r.leaving=(m.u32(w.obj[i]+0x78)&0x20)!=0;}
-        if(w.cls[i]==0x020deb14u && m.u32(w.obj[i]+0x7c)==0x49u){button=true;r.buttons=way(w.obj[i]);}
+        if(w.cls[i]==0x021078a0u){r.words=slide_progress(w.obj[i]);r.leaving=(m.u32(w.obj[i]+0x78)&0x20)!=0;}
+        if(w.cls[i]==0x020deb14u && m.u32(w.obj[i]+0x7c)==0x49u){button=true;r.buttons=slide_progress(w.obj[i]);}
     }
     if(!button && r.leaving)r.buttons=r.words;
     const uint32_t manager=m.u32(0x021299ec);
@@ -96,10 +96,10 @@ struct State {
     viewer_clan::Layout hits;
     void reset(){page=visible=native_pair=false;overlay.clear();hits.pieces.clear();shown={};item={};face.clear();said.clear();face_lines=0;paper.clear();pill.clear();}
 
-    static constexpr int body=37,card_x=207,card_w=174,words_way=96,button_way=128;
+    static constexpr int body=37,card_x=207,card_w=174,words_offset=96,button_offset=128;
     static constexpr Rect message_place{5,30,198,50};
     static constexpr uint32_t message_fill=0x963c2c;
-    static int left(int way,int distance){return (distance*(full-way)+full-1)/full;} // still to go, as the game rounds it
+    static int left(int slide_progress,int distance){return (distance*(full-slide_progress)+full-1)/full;} // still to go, as the game rounds it
 
     void update(Screen upper,Screen lower,const uint8_t* ram,viewer_fitting_room::Tracker& names,const viewer_law::Assets* assets){
         const Reading now=read(ram);
@@ -123,7 +123,7 @@ struct State {
         overlay.assign(static_cast<size_t>(width)*height,clear);
         const viewer_clan::DrawData d{assets};
         if(on.words>0)words(upper,lower,on,r,d);
-        if(on.buttons>0)buttons(lower,left(on.buttons,button_way),on.leaving,d);
+        if(on.buttons>0)buttons(lower,left(on.buttons,button_offset),on.leaving,d);
         if(on.size>0)message(lower,on);
         jobs(upper,lower,on);
         if(on.words<full || on.buttons<full || on.leaving)hits.pieces.clear();
@@ -152,7 +152,7 @@ private:
     }
     // The description's panel at the lower edge and the item card at the right, on the way of the game's panel.
     void words(Screen upper,Screen lower,const Reading& on,const viewer_shop::Ram& r,const viewer_clan::DrawData& d){
-        const int low=left(on.words,words_way),cap=button_end(lower);
+        const int low=left(on.words,words_offset),cap=button_end(lower);
         if(on.leaving && !paper.empty()){
             if(!face.empty())put(face,left(on.words,width-card_x),0);
             put(paper,0,low);
@@ -160,7 +160,7 @@ private:
         }
         // The game's lower screen as if its panel stood in its place; what is under the edge or the button is empty.
         native.assign(256*192,0);
-        for(int y=112;y+low<192;++y)for(int x=y+low>=176?cap:0;x<256;++x)
+        for(int y=112;y+low<192;++y)for(int x=y+low>=button_top?cap:0;x<256;++x)
             native[static_cast<size_t>(y*256+x)]=viewer_shop::px(lower,x,y+low);
         const auto lines=viewer_shop_cards::find_description(native.data(),106,std::min(175,192-low),true);
         // The kind of the item, the line of its effect, its text. The panel needs the number before it can see them all.
@@ -183,13 +183,35 @@ private:
         if(!face.empty())put(face,left(on.words,width-card_x),0);
         sheet.assign(static_cast<size_t>(width)*height,clear);
         viewer_clan::card(sheet,3,top-5,378,height+3-top);
-        for(int i=0;i<lines.count;++i)
-            viewer_shop_cards::paper_line(native.data(),sheet,lines.lines[static_cast<size_t>(i)],15,top+13*i,i==0 && item.element,i==1 && item.effect,
-                                           lines.lift[static_cast<size_t>(i)]);
+        const int hidden_from = cap ? button_top - low : 192;
+        for (int i = 0; i < lines.count; ++i) {
+            const Rect& line = lines.lines[static_cast<size_t>(i)];
+            const int line_y = top + 13 * i;
+            const int lift = lines.lift[static_cast<size_t>(i)];
+            const int our_y_on_the_way = line_y - lift + low;
+            if (is_line_behind_button(line.y, line.h, hidden_from) ||
+                (low > 0 && is_line_behind_button(our_y_on_the_way, line.h, our_button_top))) {
+                continue;
+            }
+            viewer_shop_cards::paper_line(native.data(), sheet, line, 15, line_y, i == 0 && item.element,
+                                          i == 1 && item.effect, lift);
+        }
         put(sheet,0,low);
         if(on.words>=full && on.buttons>=full)paper=sheet;
         hits.map({0,116,256,60},15,top);
     }
+    // The first row of the game's button on the lower screen, and of ours on the page.
+    static constexpr int button_top = 176;
+    static constexpr int our_button_top = 195;
+
+    // On the way in the description comes up behind the game's button, which hides the beginning of a line. Our button
+    // stands higher on the panel, so the rest of the line would stand alone below and beside it, or only the tops of its
+    // letters above it. Such a line is drawn as soon as neither button hides any of it.
+    static bool is_line_behind_button(int line_y, int line_height, int hidden_from) {
+        const int first_empty_row = line_y + line_height - 1;
+        return first_empty_row >= hidden_from;
+    }
+
     // The column after the game's button: its black rim beside the gold one (94 in English, 109 in French). 0: no button there.
     static int button_end(Screen lower){
         for(int x=1;x<256;++x){
@@ -208,7 +230,7 @@ private:
         for(int y=178;y<190;++y)for(int x=0;x<std::min(away,256);++x)native[static_cast<size_t>(y*256+x)]=0x3c1c1c;
         for(int y=172;y<192;++y)for(int x=away;x-away<(y<180 || y>187?rim-5:rim);++x)native[static_cast<size_t>(y*256+x)]=viewer_shop::px(lower,x-away,y);
         sheet.assign(static_cast<size_t>(width)*height,clear);
-        viewer_shop_cards::shoulders(native.data(),sheet,hits,10,195,d.language()==dev_game_language::Language::english);
+        viewer_shop_cards::shoulders(native.data(),sheet,hits,10,our_button_top,d.language()==dev_game_language::Language::english);
         // It stands up to 13 columns further right than the game's: what is still beyond the DS screen's edge has to be
         // beyond ours as well, or it comes in as an empty button (6748).
         put(sheet,away?-away-13:0,0);

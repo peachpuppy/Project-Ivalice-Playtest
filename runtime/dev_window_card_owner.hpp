@@ -1,31 +1,6 @@
 #pragma once
-// v0.4.3 (owner, Dec 6): retire the old widescreen draft panels.
-//
-// Before: under every merchant card (Shop Buy/Sell/Item Info, Item List, Fitting Room) the
-// window still drew the older widescreen draft (the game's list moved left and a drawn detail
-// panel at the right: viewer_shop::render, the brown viewer_fitting_room::render). Whenever a
-// card was not ready for a frame, that draft showed through; a bounded 6-frame hold of the last
-// card picture only hid short gaps.
-//
-// Now one rule, decided once per frame from game state (no pixel matching, no frame counts):
-//  - a card that is ready is drawn (Show::card);
-//  - once a Shop or Fitting Room card has been shown, its last picture stays up while the game
-//    says that visit is still open (merchant visit / Fitting Room owner in guest memory); it never
-//    times out into an old draft (Show::held);
-//  - a merchant visit, Fitting Room or Item List without a card picture shows the game's own
-//    screen in the normal 16:9 place (Show::native), never the old draft panel;
-//  - v0.4.3 (owner, Dec 12: "weve had multiple instances where old menus were flashing ... You must remove
-//    those not just patch over"): the drawn Unit Info page (viewer_fitting_room::render beside a 4:3 list)
-//    is gone from widescreen. Cards now own the party Unit Info pages (roster and Unit Menu, Equipment,
-//    Jobs, Set Abilities, Item List); a frame without a card shows the game's own 16:9 screen
-//    (Show::native), e.g. the 7 frames the roster card waits for the sliding portrait back from the
-//    Item List (main PC build 36, items route 4200-4206), never the old page;
-//  - battles keep the battle Unit Info panel exactly as before (Show::battle);
-//  - the R3 / I classic view shows the two DS screens only (Show::classic).
-// v0.4.3 (owner, Dec 12, decision 3 "Delete"): the non-widescreen single-screen layouts and their
-// panels (their Show value, the older Shop / Item List detail panel) are gone; the HUD layout is
-// always widescreen.
-// Pure logic (no Win32), so tests/dev_window_card_owner_test.cpp checks every case.
+// Shop and Fitting Room keep their last card while the same visit is open.
+// Other menus handle their own transitions before this choice. Classic view always wins.
 #include <cstdint>
 
 namespace viewer_card_owner {
@@ -49,11 +24,8 @@ struct Frame {
     Family card_family=Family::none; // which family that card belongs to (none: no hold)
     bool merchant=false;       // merchant_layout: shop panel tracker or unit tracker active
     bool battle=false;         // inside a battle (battle Unit Info layout)
-    bool holding_parent=false; // a card asked to keep its parent page while it gets ready
     bool shop_visit=false;     // guest memory: a merchant Buy/Sell visit is open
     bool fitting_room=false;   // guest memory: the shop's Fitting Room owns the menu
-    bool shop_list=false;      // the item tracker outside a visit: the Item List (or its pixel fallback)
-    bool unit_page=false;      // the unit tracker (Unit Info family) is showing a unit (diagnostic only)
 };
 
 inline bool owned(const Frame& f,Family family){
@@ -82,8 +54,8 @@ inline Family next_held(const Frame& f,Family held){
     return held;
 }
 
-// The drawn page laid over the battlefield (battle Unit Info), viewer_shop::layout's geometry.
-inline bool legacy_geometry(Show s){return s==Show::battle;}
+// The panel over the battlefield (battle Unit Info) is up.
+inline bool shows_battle_panel(Show s){return s==Show::battle;}
 
 // QA only (IVALICE_DEV_CARD_DROP, off unless set): up to four game-frame ranges "from-to,from-to"
 // in which a ready Shop / Fitting Room card is treated as not ready, so a spare-laptop run can

@@ -476,7 +476,7 @@ constexpr int help_cover=78;
 constexpr int help_least=50; // the Help box's height for up to three lines
 inline bool help_box(Canvas& c,Layout& hits,const DrawData& d,const uint32_t* lower,int* drawn_h=nullptr){
     const auto area=viewer_item_cards::message_box(lower);
-    if(!area.w || area.x>4 || area.y>8 || area.w<240 || !viewer_item_cards::message_text(lower,area))return false;
+    if(!area.w || area.x>4 || area.y>8 || area.w<240 || !viewer_item_cards::has_message_text(lower,area))return false;
     const int top=area.y+1,rows=std::min(area.h-2,72);
     std::array<bool,72> used{};
     for(int j=0;j<rows;++j)for(int x=area.x+2;x<area.x+area.w-2;++x)

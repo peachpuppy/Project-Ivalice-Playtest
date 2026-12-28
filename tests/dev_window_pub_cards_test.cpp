@@ -64,7 +64,7 @@ static void at_once(State& s,const Screen& lower,const std::vector<uint8_t>& ram
 // the selection pill on `row`, a scroll thumb over the first half of the track.
 static Screen list_frame(int row,bool fee=true){
     Screen s(256*192,0x18142c);
-    fill(s,0,6,256,1,0);fill(s,0,7,256,1,bar_lit);fill(s,0,8,256,13,bar);fill(s,0,21,256,1,0x863c2c);fill(s,0,22,256,1,0);
+    fill(s,0,6,256,1,0);fill(s,0,7,256,1,0x863c28);fill(s,0,8,256,13,bar);fill(s,0,21,256,1,0x863c2c);fill(s,0,22,256,1,0);
     fill(s,3,12,10,4,0xffffef);                 // a "D-pad" glyph
     fill(s,26,10,8,8,0xdfd7cf);                 // the selected tab's lettering
     fill(s,1,28,254,1,0x040408);fill(s,2,29,252,1,rim_outer);fill(s,2,30,252,1,rim_inner);
@@ -869,8 +869,9 @@ int main(){
     CHECK(two.size()==2 && two[0]==first+sp+second && two[1]==first);
     // --- page recognition ---
     Screen list=list_frame(2);
-    CHECK(list_row(list.data())==2);
-    CHECK(!notice_page(list.data()) && notice_page(notice_frame(false).data()));
+    CHECK(list_row(Src{list.data()})==2);
+    const Screen first_notice=notice_frame(false);
+    CHECK(!notice_page(Src{list.data()}) && notice_page(Src{first_notice.data()}));
 
     // --- the list card ---
     Canvas c;Layout hits;Note note;Tabs words;
@@ -950,7 +951,7 @@ int main(){
         const Screen feet_notice=dim(good_notice,0,165),head_notice=dim(good_notice,30,165);
         Canvas pieces(static_cast<size_t>(width)*height,clear);
         CHECK(footers(feet_notice.data(),pieces,nullptr));
-        CHECK(!notice_page(feet_notice.data()) && !notice_page(head_notice.data()));
+        CHECK(!notice_page(Src{feet_notice.data()}) && !notice_page(Src{head_notice.data()}));
         const auto stuck=[&](const Screen& bad,const std::vector<uint8_t>& bad_ram,bool settled_before){
             const auto& ram=on_notice;const Screen& good=good_notice;
             State t;at_once(t,good_list,on_list);

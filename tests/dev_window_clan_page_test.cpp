@@ -70,7 +70,7 @@ static void symbol(){
 static void places(){
     // The strip stands on the panel at every height; the button gives way and never leaves the picture or
     // touches the X Main Menu tag (card rows 0..19).
-    const auto button_over=[](int top){return button_at(area_place(top).button);};
+    const auto button_over=[](int top){return button_at(area_place(top));};
     bool hidden=false;
     for(int top=59;top<=138;++top){
         CHECK(panel_row(top)*192>=top*height && (panel_row(top)-1)*192<top*height);
@@ -102,7 +102,7 @@ static void strip(){
         const size_t clear_pixels=count_pixels(c,l.box,clear);
         CHECK(drawn(c)==static_cast<size_t>(l.box.w*l.box.h)-clear_pixels && clear_pixels<40);
     }
-    // On the big world map in two lines: the date over the Gil, both ending at the same column, clear of the land.
+    // On the big world map in two lines: the date over the Gil, both ending at the same column.
     for(const auto& size:{std::pair<int,int>{20,8},{70,30},{78,60},{114,60}}){
         const Screen s=sheet(size.first,size.second);
         const Strip l=strip_layout(s.data(),world_place);
@@ -263,7 +263,46 @@ static void presence(){
     const Rect b=strip_layout(s.data(),area_place(125)).box;
     CHECK(at(v.canvas,b.x+20,b.y)==0x91623e && at(v.canvas,b.x+20,b.y-1)==clear);
 }
-// The big world map: the same strip and button under the Main Menu tag, with a lower rim of their own.
+// The big world map's button (owner, 2026-12-24: bottom right): beside the region's description, whole in the picture, and
+// nothing is left of it, for the eye or for a click, at its old place under the date.
+static void world_button_beside_description(const State& state) {
+    constexpr int description_end = 333; // the first column to the right of the description's frame
+    constexpr int lower_rim = 2;
+    const Rect button = button_at(world_place);
+    CHECK(button.x > description_end && button.x + button.w <= width);
+    CHECK(button.y == 157 && button.y + button.h + lower_rim <= height);
+    const Rect with_rim{button.x, button.y, button.w, button.h + lower_rim};
+    const Rect strip_with_rim{edge_right - 130, world_place.strip, 130, strip_two_h + lower_rim};
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            if (!with_rim.contains(x, y) && !strip_with_rim.contains(x, y)) CHECK(at(state.canvas, x, y) == clear);
+    CHECK(state.hit(width, height, button.x + 1, button.y + 1) == Hit::toggle);
+    CHECK(state.hit(width, height, button.x + button.w - 1, button.y + button.h - 1) == Hit::toggle);
+    CHECK(state.hit(width, height, 349, 85) == Hit::none); // the middle of the old place
+    // Under the Main Menu it stands at the same place, without the date.
+    const Rect under_menu = button_at(place_of(Spot::world_menu, -1));
+    CHECK(under_menu.x == button.x && under_menu.y == button.y && world_menu_place.strip < 0);
+}
+// The button stands a little further right than the page reaches: it slides away while the page comes in. No picture may
+// lose more than one step of it, and nothing of it may stick out beside the open page.
+static void world_button_makes_room(State state, const Input& world) {
+    const Rect home = button_at(world_place);
+    const auto column_after_page = [&] {
+        size_t left = 0;
+        for (int y = home.y; y < height; ++y) left += at(state.canvas, home.x + home.w - 1, y) != clear;
+        return left;
+    };
+    CHECK(column_after_page() > 0 && state.toggle());
+    int last = home.x;
+    for (unsigned step = 1; step <= slide_frames; ++step) {
+        state.update(world);
+        const int now = state.button_place().x;
+        CHECK(now - home.x == slide_offset(home.x, slide_frames - step) && now >= last);
+        last = now;
+    }
+    CHECK(state.page == slide_frames && last >= width && column_after_page() == 0);
+}
+// The big world map: the strip under the Main Menu tag and the button at the bottom right, with a lower rim of their own.
 static void world_map(){
     const Screen s=sheet(114,60);
     const auto world=[&](){Input i=input(s,-1);i.spot=Spot::world;return i;};
@@ -278,14 +317,16 @@ static void world_map(){
     CHECK(world_place.strip>19 && world_place.strip+strip_two_h+2<world_place.button && world_place.button+button_h+2<=height);
     State v;for(unsigned i=0;i<slide_frames;++i)v.update(world());
     CHECK(v.shown==slide_frames);
-    const Rect b=strip_layout(s.data(),world_place).box,k=button_at(world_place.button);
-    CHECK(b.x==edge_right-130 && b.y==20 && b.h==31 && k.y==57); // as wide as the wider of the two lines
+    const Rect b=strip_layout(s.data(),world_place).box,k=button_at(world_place);
+    CHECK(b.x==edge_right-130 && b.y==20 && b.h==31); // as wide as the wider of the two lines
     CHECK(at(v.canvas,b.x+20,b.y)==0x91623e && at(v.canvas,b.x+20,b.y-1)==clear);
     CHECK(at(v.canvas,b.x+20,b.y+b.h)==0x795637 && at(v.canvas,b.x+20,b.y+b.h+1)==0x795637 && at(v.canvas,b.x+20,b.y+b.h+2)==clear);
     CHECK(count_pixels(v.canvas,b,0x491810)==60*8);
     CHECK(v.hit(width,height,k.x+10,k.y+10)==Hit::toggle && v.hit(width,height,k.x+10,k.y-3)==Hit::none);
     CHECK(v.hit(width,height,b.x+5,b.y+5)==Hit::block && v.hit(width,height,b.x-3,b.y+5)==Hit::none); // not to the map
     const Canvas rest=v.canvas;
+    world_button_beside_description(v);
+    world_button_makes_room(v,world());
     // The page opens and closes from here as on the area map.
     CHECK(v.toggle());for(unsigned i=0;i<slide_frames;++i)v.update(world());
     CHECK(v.page==slide_frames && v.hit(width,height,page_rect.x+20,100)==Hit::toggle);
@@ -360,7 +401,7 @@ static void keys(){
     CHECK(key_target(false,true)==Key::clan && key_target(false,false)==Key::none);
     const Screen s=sheet();
     State v=shown_state(s);
-    const Rect b=button_at(area_place(138).button);
+    const Rect b=button_at(area_place(138));
     const int w=1280,h=720;
     const auto px=[&](int cx){return cx*w/width+1;};
     CHECK(v.hit(w,h,px(b.x+10),px(b.y+10))==Hit::toggle);
@@ -408,7 +449,7 @@ static void spots(){
     const auto put=[&](uint32_t a,uint32_t v){for(unsigned i=0;i<4;++i)ram[a-memory::ram_base+i]=static_cast<uint8_t>(v>>(8*i));};
     const auto widgets=[&](std::initializer_list<uint32_t> kinds){
         uint32_t i=0;
-        for(const uint32_t k:kinds){const uint32_t object=0x02200000u+0x200*i;put(object,k);put(memory::widget_list_addr+4*i++,object);}
+        for(const uint32_t k:kinds){const uint32_t object=0x02200000u+0x200*i;put(object,k);put(viewer_parts::list+4*i++,object);}
         set_open_part_count(put, i);
     };
     constexpr uint32_t manager=0x02001000,node=0x02002000;
@@ -426,6 +467,8 @@ static void spots(){
     CHECK(viewer_clan_spots::read(nullptr,SystemCard::none,follows)==Spot::none && read()==Spot::none);
     widgets({memory::map_widget_first,memory::map_widget_last});
     CHECK(read()==Spot::none && read(true)==Spot::key); // the map alone; Config over it
+    window(false,opened,0,0);CHECK(read()==Spot::world_menu); // the big world map alone: its button keeps its place
+    widgets({memory::map_widget_first,memory::map_widget_last,memory::area_map_widget});
     for(const bool system:{false,true}){
         window(system,opening,0,0);CHECK(read()==Spot::menu);
         window(system,opened,0,0);CHECK(read()==Spot::menu);
@@ -467,7 +510,7 @@ static void menus(){
     const auto on=[&](Spot spot){Input i=input(s,-1);i.spot=spot;return i;};
     State v;
     for(unsigned i=0;i<slide_frames;++i)v.update(on(Spot::menu));
-    const Rect b=button_at(menu_place.button);
+    const Rect b=button_at(menu_place);
     CHECK(v.spot()==Spot::menu && v.visible() && !v.blocks() && b.x+b.w==edge_right && b.y+b.h<201); // clear of the Gil bar
     size_t drawn=0,outside=0;
     for(int y=0;y<height;++y)for(int x=0;x<width;++x)if(at(v.canvas,x,y)!=clear){++drawn;outside+=!(b.contains(x,y) || b.contains(x,y-2));}
@@ -493,7 +536,48 @@ static void key_frames(){
     const KeyFrames k("12,340, 5");
     CHECK(k.at.size()==3 && k.has(12) && k.has(340) && k.has(5) && !k.has(34));
 }
+// A settled map strip must not repeat its entrance after a reload or open the page.
+static void restored_map_strip() {
+    const Screen upper = sheet(114, 60);
+    constexpr uint64_t frame = 100;
+    auto& strip = video_resume::map_strip;
+    for (Spot spot : {Spot::area, Spot::world}) {
+        strip = {};
+        Input map = input(upper, spot == Spot::area ? 137 : -1);
+        map.spot = spot;
+        State live;
+        for (unsigned left = slide_frames; left > 1; --left) {
+            live.update(map, frame - left + 1);
+            CHECK(strip.flags(frame - left + 1) == 0);
+        }
+        live.update(map, frame);
+        const uint32_t saved = strip.flags(frame);
+        CHECK(saved == (spot == Spot::area ? video_resume::area_strip : video_resume::world_strip));
+        CHECK(!strip.flags(frame + 1));
+        for (uint64_t first : {frame, frame + 1}) {
+            strip.expect(saved, frame);
+            State fresh;
+            fresh.update(map, first);
+            CHECK(fresh.shown == slide_frames && fresh.canvas == live.canvas);
+            CHECK(!fresh.open && !fresh.blocks() && !strip.take(first));
+        }
+        strip.expect(saved, frame);
+        State late;
+        late.update(map, frame + 2);
+        CHECK(late.shown == 1);
+        strip.expect(saved ^ video_resume::map_strips, frame);
+        State other;
+        other.update(map, frame);
+        CHECK(other.shown == 1);
+        CHECK(live.toggle());
+        live.update(map, frame + 1);
+        CHECK(!strip.flags(frame + 1));
+    }
+    strip = {};
+}
+
 int main(){
+    restored_map_strip();
     symbol();places();strip();page();badges();hint();movement();presence();world_map();fade();panels_with_the_upper_screen();keys();key_guard();spots();menus();key_frames();
     std::puts("dev_window_clan_page: PASS");
 }

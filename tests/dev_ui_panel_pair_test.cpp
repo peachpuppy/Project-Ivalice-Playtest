@@ -1,4 +1,5 @@
 // Two equal panels side by side stay together in the middle (dev_ui_panel_pair.hpp). Authored cards only, no game data.
+#include "dev_ui_shift.hpp"
 #include "dev_ui_panel_pair.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -27,9 +28,9 @@ using Page = std::vector<Card>;
 
 void add(Page& page, int left, int top, int right, int bottom, uint32_t picture) {
     Card card{left, top, right, bottom};
-    card.tex = static_cast<uint32_t>(page.size()) << 16 | picture;
-    card.clear = true;
-    card.z = 500000 - 2048 * static_cast<int>(page.size());
+    card.texture = static_cast<uint32_t>(page.size()) << 16 | picture;
+    card.see_through = true;
+    card.depth = 500000 - 2048 * static_cast<int>(page.size());
     page.push_back(card);
 }
 

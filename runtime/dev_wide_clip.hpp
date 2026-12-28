@@ -28,25 +28,49 @@ constexpr std::int64_t inside(std::int32_t x, std::int32_t w, unsigned width, in
 constexpr std::int32_t edge(std::int32_t w, unsigned width) {
     return static_cast<std::int32_t>(-floor_div(-std::int64_t(w) * width, 256));
 }
-// Screen x of a clipped vertex, 0..width; w is the vertex's 24-bit w.
+// The game's own depth of a vertex, as the polygon keeps it.
+constexpr std::int32_t depth(std::int32_t z, std::int32_t w) {
+    if (!w) return 0x7FFE00;
+    const std::int64_t d = (std::int64_t(z) * 0x4000 / w + 0x3FFF) * 0x200;
+    return static_cast<std::int32_t>(std::clamp<std::int64_t>(d, 0, 0xFFFFFF));
+}
+// Columns that some pieces keep beyond both sides of the view. The big world map is moved after the game has drawn it
+// (dev_ui::overworld_shift). Clipped at the view, whatever came in with it was missing: land, the player, the map
+// itself. The menus and boxes in front of the map keep the view's edges, because their layout goes by them.
+struct Surroundings {
+    unsigned columns = 0;
+    std::int32_t nearest_depth = 0; // of the map's pieces; the names of its regions lie at depth 0
+};
+inline Surroundings surroundings; // set once per picture, before the game sends the next one (dev_geometry.cpp)
+template<class Vertex>
+unsigned clip_width(const Vertex& vertex, unsigned width) {
+    const std::int32_t at = depth(vertex.Position[2], vertex.Position[3]);
+    const bool is_on_the_map = at == 0 || at >= surroundings.nearest_depth;
+    return is_on_the_map ? width + 2 * surroundings.columns : width;
+}
+// Farther out than the first whole x at the view's edge, where clip() puts the vertices that it cuts there.
+constexpr bool is_beyond_view(std::int64_t at, std::int64_t reach) { return at >= reach + 256 || at <= -reach - 256; }
+// Screen x of a clipped vertex; w is the vertex's 24-bit w. 0..width, or outside for a piece that goes on there.
 constexpr std::int32_t pixel(std::int32_t x, std::uint32_t w, unsigned width) {
     if (!w) return 0;
     const std::int64_t reach = std::int64_t(w) * width, at = std::int64_t(x) * 256;
-    if (at >= reach) return static_cast<std::int32_t>(width);
-    if (at <= -reach) return 0;
+    const bool is_beyond = is_beyond_view(at, reach);
+    if (!is_beyond && at >= reach) return static_cast<std::int32_t>(width);
+    if (!is_beyond && at <= -reach) return 0;
     std::int64_t from = std::int64_t(x) + w, den = w;
     if (w > 0xFFFF) { from >>= 1; den >>= 1; } // the DS's 32-bit divider, as in ProjectVertex
     const std::int64_t p = floor_div(from * 256, den * 2) + (width - 256) / 2;
-    return static_cast<std::int32_t>(std::clamp<std::int64_t>(p, 0, width));
+    return static_cast<std::int32_t>(is_beyond ? p : std::clamp<std::int64_t>(p, 0, width));
 }
 // The same in sixteenths of a pixel (melonDS computes these without the divider's limit).
 constexpr std::int32_t sixteenth(std::int32_t x, std::uint32_t w, unsigned width) {
     if (!w) return 0;
     const std::int64_t reach = std::int64_t(w) * width, at = std::int64_t(x) * 256;
-    if (at >= reach) return static_cast<std::int32_t>(width * 16);
-    if (at <= -reach) return 0;
+    const bool is_beyond = is_beyond_view(at, reach);
+    if (!is_beyond && at >= reach) return static_cast<std::int32_t>(width * 16);
+    if (!is_beyond && at <= -reach) return 0;
     const std::int64_t p = floor_div((std::int64_t(x) + w) * 4096, std::int64_t(w) * 2) + (width - 256) * 8;
-    return static_cast<std::int32_t>(std::clamp<std::int64_t>(p, 0, width * 16));
+    return static_cast<std::int32_t>(is_beyond ? p : std::clamp<std::int64_t>(p, 0, width * 16));
 }
 
 template<class Vertex>
@@ -62,7 +86,8 @@ void cut(Vertex& out, const Vertex& in, const Vertex& to, unsigned width, int pl
 }
 // melonDS's clipping of one polygon against the left and right planes, at the wide edges.
 template<class Vertex>
-int clip(Vertex* vertices, int count, int start, unsigned width) {
+int clip(Vertex* vertices, int count, int start, unsigned view_width) {
+    const unsigned width = count > 0 ? clip_width(vertices[std::min(start, count - 1)], view_width) : view_width;
     Vertex temp[10];
     const auto pass = [&](Vertex* from, Vertex* to, int n, int plane) {
         const auto in = [&](const Vertex& v) { return inside(v.Position[0], v.Position[3], width, plane) >= 0; };

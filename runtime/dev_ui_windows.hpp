@@ -4,7 +4,8 @@
  * moves a card to the widened edge when it touches the DS edge; a growing box does not touch it
  * yet, so the Main Menu opened one side width too far in and jumped to the edge when full (story
  * file 1, frames 1827-1832). Read-only; plain memory, no melonDS or window types. */
-#include "dev_ui_shift.hpp"
+#include "dev_area_map_panel.hpp"
+#include "dev_ui_card.hpp"
 #include <cstdint>
 #include <cstring>
 
@@ -58,7 +59,7 @@ inline bool stays(const Card& g,const Window* windows,int n){
     for(int k=0;k<n;++k){
         const Window& w=windows[k];
         const int x0=w.x,x1=w.x+w.w-1,y0=w.y,y1=w.y+w.h-1;
-        if(!w.centre || g.x0<x0-1 || g.x1>x1+panel_cell || g.y0<y0-1 || g.y1>y1+1)continue;
+        if(!w.centre || g.x0<x0-1 || g.x1>x1+panel_cell_size || g.y0<y0-1 || g.y1>y1+1)continue;
         const int cx=(g.x0+g.x1)-(x0+x1),cy=(g.y0+g.y1)-(y0+y1);
         if((cx>=-4 && cx<=4 && cy>=-4 && cy<=4) || (g.x0<=x0+1 && g.y0<=y0+1 && g.y1>=y1-1))return true;
     }
@@ -71,11 +72,11 @@ inline void place_windows(const Card* cards,int n,int extra,Result& r,const Wind
     if(windows_n<=0)return;
     for(int k=0;k<n;++k){
         const size_t u=static_cast<size_t>(k);
-        if(r.bar[u] || cards[k].pointer || r.root[u]!=k)continue;
+        if(r.bar[u] || cards[k].pointer || r.group[u]!=k)continue;
         const Card g=group_box(cards,n,r,k);
         const int side=window_side(g,windows,windows_n);
         const bool stay=!side && stays(g,windows,windows_n);
-        if(stay || (side && !r.dx[u]))for(int j=k;j<n;++j)if(r.root[static_cast<size_t>(j)]==k && !r.bar[static_cast<size_t>(j)])
+        if(stay || (side && !r.dx[u]))for(int j=k;j<n;++j)if(r.group[static_cast<size_t>(j)]==k && !r.bar[static_cast<size_t>(j)])
             r.dx[static_cast<size_t>(j)]=stay?0:side*extra;
     }
 }

@@ -10,14 +10,13 @@
  * In Final Fantasy Tactics A2 the DS LOWER screen is the play view (battle
  * map, towns, world map, dialogue, shops) and the UPPER screen is an
  * information panel (objective/law, turn order, clan and unit details).
- * The single-screen layout therefore makes the lower screen the "main" view
- * and shows the upper screen as "info".
+ * The single-screen layout therefore makes the lower screen the "main" view.
  *
  *   stacked   Standard: the original two-screen window (upper above lower).
  *   single    Widescreen: IVALICE_DEV_LAYOUT=single-hud with IVALICE_DEV_WIDE
  *             (the battle HUD and the 16:9 cards, dev_window_hud.hpp). Main
- *             keeps the DS 4:3 shape and fills the height; info is a pop-up in
- *             the top-right corner (I / R3). Free space becomes black bars.
+ *             keeps the DS 4:3 shape and fills the height. Free space becomes
+ *             black bars. I / R3 shows both DS screens side by side.
  *
  * v0.4.3 (owner, 2026-12-12, decision 3 "Delete"): the developer-only
  * single-screen layouts (the overlay, info, side and panel variants, and
@@ -105,6 +104,15 @@ inline Rect fit_aspect(int x,int y,int w,int h,int aw,int ah){
     if(fh>h){fh=h;fw=static_cast<int>(static_cast<int64_t>(h)*aw/ah);}
     return {x+(w-fw)/2,y+(h-fh)/2,fw,fh};
 }
+
+// In the two-screen view, the touch screen gets the extra pixel when the pair has an odd width.
+inline void classic_rects(int width, int height, Rect& top, Rect& bottom) {
+    const Rect pair = fit_aspect(0, 0, width, height, 2 * screen_w, screen_h);
+    const int left_width = pair.w / 2;
+    top = {pair.x, pair.y, left_width, pair.h};
+    bottom = {pair.x + left_width, pair.y, pair.w - left_width, pair.h};
+}
+
 // Largest 4:3 rectangle (DS screen shape) inside w x h, centred.
 inline Rect fit(int x,int y,int w,int h){
     w=std::max(0,w);h=std::max(0,h);
@@ -115,32 +123,16 @@ inline Rect fit(int x,int y,int w,int h){
 
 struct Plan {
     Rect main;        // DS lower screen (play view, touch)
-    Rect info;        // DS upper screen; w==0 when hidden
-    bool info_on_top=false; // info is drawn over main (the pop-up)
 };
 
-// Main fills the height (4:3, centred); with `info` the upper screen is a pop-up in the top-right corner.
-inline Plan plan(int w,int h,bool info){
-    Plan p;
-    w=std::max(0,w);h=std::max(0,h);
-    p.main=fit(0,0,w,h);
-    if(!info)return p;
-    // About a third of the window height, at least DS size when possible.
-    const int ih=std::min(h,std::max(std::min(screen_h,h),h*9/25));
-    const int iw=ih*screen_w/screen_h;
-    const int margin=std::max(0,h/50);
-    p.info={std::max(0,w-iw-margin),std::min(margin,std::max(0,h-ih)),iw,ih};
-    p.info_on_top=true;
-    return p;
-}
+// Main fills the height (4:3, centred).
+inline Plan plan(int w,int h){return {fit(0,0,w,h)};}
 
 // Pointer position -> coordinates in the 256x384 stacked pair that the
 // shared touch helper expects (lower screen = y 192..383). Returns {-1,-1}
-// outside the main view, and over the info pop-up (the upper screen is not
-// a touch screen, so a click there must not reach the game).
+// outside the main view.
 struct Point {int x=-1,y=-1;};
 inline Point to_stacked(const Plan& p,int px,int py){
-    if(p.info_on_top && p.info.contains(px,py))return {};
     if(!p.main.contains(px,py))return {};
     return {(px-p.main.x)*screen_w/p.main.w,screen_h+(py-p.main.y)*screen_h/p.main.h};
 }

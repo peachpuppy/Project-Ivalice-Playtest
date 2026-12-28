@@ -9,7 +9,7 @@
 // Two things belong to a card, its shift now and the shift it is going to:
 //  - While the DS card moves, opens or changes its size, a new target counts at once. A card that stands still on
 //    the DS keeps its place against anything that only passes: it takes a new target when plan() has wanted one
-//    for patient_frames, and its whole group goes with it.
+//    for patient_pictures, and its whole group goes with it.
 //  - The way there always goes on, a few columns a picture, whether the DS card moves or not.
 // A new card goes with the card it belongs to. Without any it is at its place at once.
 // What hangs together on the DS has one shift in every picture: the window decides, not the piece.
@@ -19,7 +19,7 @@ namespace dev_ui {
 
 class Glide {
 public:
-    Glide(const Card* cards, int count, Result& result, Memory& memory, int step)
+    Glide(const Card* cards, int count, Result& result, LastPicture& memory, int step)
         : cards_(cards), count_(std::min(count, max_cards)), step_(step), result_(result), memory_(memory),
           planned_(result.dx), was_bar_(result.bar), target_(result.dx) {}
 
@@ -45,7 +45,7 @@ private:
     const int count_;
     const int step_;
     Result& result_;
-    Memory& memory_;
+    LastPicture& memory_;
     const PerCard<int> planned_;  // the shift plan() wants
     const PerCard<bool> was_bar_; // plan()'s bars; move() takes some of them out of result_.bar
     PerCard<int> target_;         // the shift the card is going to
@@ -66,15 +66,15 @@ private:
     }
 
     bool can_glide(int k) const {
-        return cards_[k].tex && !cards_[k].pointer;
+        return cards_[k].texture && !cards_[k].pointer;
     }
 
     size_t group_of(int k) const {
-        return slot(result_.root[slot(k)]);
+        return slot(result_.group[slot(k)]);
     }
 
-    const Moved& last(int k) const {
-        return memory_.card[slot(before_[slot(k)])];
+    const RememberedCard& last(int k) const {
+        return memory_.cards[slot(before_[slot(k)])];
     }
 
     static bool lies_on(const Card& upper, const Card& lower) {
@@ -85,16 +85,16 @@ private:
 
     // A window that opens changes the depth of all the others: at the very same place the palette is enough. Not for
     // a letter, where another window's letter can lie. It goes with its group.
-    static bool has_same_picture(const Moved& old, const Card& card) {
-        const bool same_palette = ((old.tex ^ card.tex) & palette_and_format) == 0;
-        return old.tex == card.tex || (same_palette && area(card) > letter_area);
+    static bool has_same_picture(const RememberedCard& old, const Card& card) {
+        const bool same_palette = ((old.texture ^ card.texture) & palette_and_format) == 0;
+        return old.texture == card.texture || (same_palette && area(card) > letter_area);
     }
 
-    static bool has_same_size(const Moved& old, const Card& card) {
+    static bool has_same_size(const RememberedCard& old, const Card& card) {
         return old.x1 - old.x0 == card.x1 - card.x0 && old.y1 - old.y0 == card.y1 - card.y0;
     }
 
-    static bool is_same(const Moved& old, const Card& card) {
+    static bool is_same(const RememberedCard& old, const Card& card) {
         const bool same_place = old.x0 == card.x0 && old.x1 == card.x1 && old.y0 == card.y0 && old.y1 == card.y1;
         return same_place && has_same_picture(old, card);
     }
@@ -110,7 +110,7 @@ private:
 
     // How surely `a` goes with `b`.
     static Bond bond(const Card& a, const Card& b) {
-        const bool neighbours = a.tex == b.tex && near(a, b);
+        const bool neighbours = a.texture == b.texture && are_close(a, b);
         if (neighbours && a.y0 == b.y0 && a.y1 == b.y1) {
             return next_piece;
         }
@@ -157,8 +157,8 @@ private:
             before_[slot(k)] = found;
             known_before_[slot(k)] = true;
             has_start_[slot(k)] = true;
-            from_[slot(k)] = memory_.card[slot(found)].dx;
-            stands_[slot(k)] = exact && !bar_core(cards_[k]);
+            from_[slot(k)] = memory_.cards[slot(found)].dx;
+            stands_[slot(k)] = exact && !is_bar_middle(cards_[k]);
             expected = found + 1;
         }
     }
@@ -177,17 +177,17 @@ private:
 
     int find_in_memory(const Card& card, int expected, bool& exact) const {
         exact = true;
-        if (expected < memory_.n && is_same(memory_.card[slot(expected)], card)) {
+        if (expected < memory_.count && is_same(memory_.cards[slot(expected)], card)) {
             return expected;
         }
         Candidate same_depth;
         Candidate other_depth;
-        for (int m = 0; m < memory_.n; ++m) {
-            const Moved& old = memory_.card[slot(m)];
+        for (int m = 0; m < memory_.count; ++m) {
+            const RememberedCard& old = memory_.cards[slot(m)];
             if (is_same(old, card)) {
                 return m;
             }
-            if (old.tex == card.tex) {
+            if (old.texture == card.texture) {
                 same_depth.offer(m, shared_area(old, card));
             } else if (has_same_picture(old, card) && has_same_size(old, card)) {
                 other_depth.offer(m, shared_area(old, card));
@@ -213,13 +213,13 @@ private:
         for (int k = 0; k < count_; ++k) {
             if (known_before_[slot(k)] && last(k).target != planned_[slot(k)]) {
                 int& longest = longest_wait_[group_of(k)];
-                longest = std::max(longest, last(k).waited);
+                longest = std::max(longest, last(k).waited_pictures);
             }
         }
     }
 
     bool waited_enough(int k) const {
-        return longest_wait_[group_of(k)] >= patient_frames;
+        return longest_wait_[group_of(k)] >= patient_pictures;
     }
 
     // A page's own header goes with the page: where the greater part of a group moves, all of it does.
@@ -291,7 +291,7 @@ private:
             if (had_start[slot(k)] || !can_glide(k)) {
                 continue;
             }
-            if (!bar_core(cards_[k]) && start_with_next_piece(k, had_start)) {
+            if (!is_bar_middle(cards_[k]) && start_with_next_piece(k, had_start)) {
                 continue;
             }
             if (was_bar_[slot(k)] || !group_known[group_of(k)]) {
@@ -398,23 +398,23 @@ private:
         PerCard<int> waited{};
         for (int k = 0; k < count_; ++k) {
             if (known_before_[slot(k)] && target_[slot(k)] != planned_[slot(k)]) {
-                waited[slot(k)] = last(k).waited + 1;
+                waited[slot(k)] = last(k).waited_pictures + 1;
             }
         }
-        memory_.n = 0;
+        memory_.count = 0;
         for (int k = 0; k < count_; ++k) {
             if (!can_glide(k)) {
                 continue;
             }
             const Card& card = cards_[k];
             const int going_to = result_.bar[slot(k)] ? 0 : target_[slot(k)];
-            memory_.card[slot(memory_.n++)] = {card.x0, card.y0, card.x1, card.y1, card.tex,
+            memory_.cards[slot(memory_.count++)] = {card.x0, card.y0, card.x1, card.y1, card.texture,
                                                result_.dx[slot(k)], going_to, waited[slot(k)]};
         }
     }
 };
 
-inline void glide(const Card* cards, int count, Result& result, Memory& memory, int step = ease_step) {
+inline void glide(const Card* cards, int count, Result& result, LastPicture& memory, int step = ease_step) {
     Glide(cards, count, result, memory, step).run();
 }
 

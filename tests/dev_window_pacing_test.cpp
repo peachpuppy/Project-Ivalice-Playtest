@@ -37,10 +37,44 @@ FakeClock::duration run(Pacer& pacer,uint64_t& frame,uint64_t frames,FakeClock::
     return FakeClock::current-start;
 }
 
+// Either control can keep fast-forward active until the last release or focus loss.
+void check_fast_forward_holds() {
+    Pacer pacer;
+    const auto now = FakeClock::current;
+    pacer.set_trigger(true);
+    check(pacer.mode == Pacer::Mode::fast_forward, "R2 alone starts fast-forward");
+    pacer.deadline(1, now);
+    pacer.press();
+    pacer.release();
+    pacer.release();
+    check(pacer.mode == Pacer::Mode::fast_forward, "repeated Tab releases leave R2 held");
+    check(pacer.deadline(2, now) == now + viewer_pacing::fast_period, "overlap keeps the fast deadline");
+    pacer.set_trigger(false);
+    check(pacer.mode == Pacer::Mode::resume, "last trigger release resumes normal pacing");
+
+    pacer.press();
+    pacer.set_trigger(true);
+    pacer.set_trigger(false);
+    pacer.set_trigger(false);
+    check(pacer.mode == Pacer::Mode::fast_forward, "controller disconnect leaves Tab held");
+    pacer.release();
+    check(pacer.mode == Pacer::Mode::resume, "last Tab release resumes normal pacing");
+
+    pacer.press();
+    pacer.set_trigger(true);
+    pacer.clear_holds();
+    check(pacer.mode == Pacer::Mode::resume, "focus loss cancels both holds");
+    pacer.deadline(3, now);
+    pacer.release();
+    pacer.set_trigger(false);
+    check(pacer.mode == Pacer::Mode::normal, "late releases leave the resumed timeline alone");
+}
+
 } // namespace
 
 int main(){
     FakeClock::current=FakeClock::time_point{}+std::chrono::seconds(100);
+    check_fast_forward_holds();
     {   // Fast host: exactly real time, no drift.
         Pacer pacer;pacer.origin=FakeClock::current;uint64_t frame=0;
         const auto used=run(pacer,frame,600,microseconds(2000));

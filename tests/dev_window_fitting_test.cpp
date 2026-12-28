@@ -1,6 +1,7 @@
-// Fitting room panel: unit record, stat rule, steps, entering/leaving, drawing.
+// The unit whose page the game shows: record, stat rule, steps, entering/leaving; and the battle's Unit Info panel.
 // Authored data only (a made-up RAM image and screens); no game data.
 #include "dev_window_fitting.hpp"
+#include "dev_window_battle_panel.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -99,7 +100,76 @@ static void close_item_list() {
     w32(viewer_parts::list_count, 0);
     w32(viewer_unit_pages::item_use, 0);
 }
+// The first picture of an enemy can leave the tracker waiting for Attack and Evasion.
+// Normally one frame of the field keeps the record. Loading that field must start fresh.
+static void check_load_while_waiting_for_unit(const uint32_t* info, const uint32_t* field) {
+    struct PendingWindow {
+        viewer_layout::Options layout{viewer_layout::Mode::single, false};
+        bool shop_panel = true;
+        unsigned wide_w = 342;
+        viewer_hud::Tracker hud;
+        viewer_fitting_room::Tracker fitting;
+        viewer_fitting_room::BattlePageSlide bpage;
+        std::vector<uint32_t> bpage_px;
+        viewer_layout::Rect bpage_rect{};
+        int bpage_w = 0, bpage_h = 0;
+    } window;
+
+    const auto flag = viewer_fitting_room::fitting_room_flag_addr;
+    const uint32_t previous = viewer_shop::Ram{ram.data()}.u32(flag);
+    w32(flag, 0);
+    window.fitting.update(info, field, ram.data());
+    CHECK(window.fitting.tracking && !window.fitting.active && window.fitting.unit.ok);
+    auto uninterrupted = window.fitting;
+    uninterrupted.update(field, field, ram.data());
+    CHECK(uninterrupted.tracking && uninterrupted.unit.ok);
+
+    viewer_battle_panel::reset_after_load(&window);
+    CHECK(window.fitting.tracking); // outside battle, the tracker belongs to the menus
+    window.hud.battle_open = true;
+    viewer_battle_panel::reset_after_load(&window);
+    window.fitting.update(field, field, ram.data());
+    CHECK(!window.fitting.tracking && !window.fitting.unit.ok);
+    w32(flag, previous);
+}
+
+static void test_equipment_help_evasion() {
+    viewer_fitting_room::Tracker live;
+    live.tracking = live.unit_menu = live.unit.ok = live.unit.roster = true;
+    live.unit.record = rec;
+    live.unit.equipment[0] = 10;
+    live.step = Step::choose_slot;
+    const auto slot = live.stable_menu_slot(true);
+    CHECK(slot == 3 && !live.stable_menu_slot());
+    CHECK(!live.save_equipment_hint()[0]);
+    auto loaded = live;
+    live.active = live.evasion_known = true;
+    live.unit.evasion_base = 7;
+    IconMemory original, restored;
+    original.pal[10] = 2;
+    const auto hint = live.save_equipment_hint(&original);
+    loaded.restore_equipment_hint(slot + 1, hint);
+    CHECK(!loaded.active && !loaded.evasion_known);
+    loaded.unit.equipment[0] = 11;
+    loaded.restore_equipment_hint(slot, hint, &restored);
+    CHECK(!loaded.evasion_known && !restored.known(11));
+    loaded.unit.equipment[0] = 10;
+    auto damaged = hint;
+    damaged[0] = 257;
+    loaded.restore_equipment_hint(slot, damaged);
+    CHECK(!loaded.evasion_known);
+    loaded.restore_equipment_hint(slot, hint, &restored);
+    CHECK(restored.get(10) == 2);
+    CHECK(loaded.active && loaded.evasion_known && loaded.unit.evasion_base == 7);
+    loaded.unit.evasion_base = 9;
+    restored.pal[10] = 0;
+    loaded.restore_equipment_hint(slot, hint, &restored);
+    CHECK(restored.get(10) == 0);
+    CHECK(loaded.unit.evasion_base == 9);
+}
+
 int main(){
+    test_equipment_help_evasion();
     build_ram();
     auto info=screen(0x00405a);put(info,60,0,0x0082a2);put(info,60,4,0xcfe7df);/* a long name's letter */put(info,200,4,0x00598a);put(info,128,20,0x002830);
     auto scene=screen(0x6d8a5a),black=screen(0x000000),room=screen(0x8a6d4d),dim=screen(0x101410);
@@ -113,7 +183,9 @@ int main(){
     CHECK(t.tracking && t.step==Step::choose_unit && t.unit.ok && t.unit.level==7 && t.unit.hp==80 && t.unit.max_mp==20);
     CHECK(std::strcmp(t.name,"Pell")==0 && std::strcmp(t.job_name,"Knight")==0);
     CHECK(std::strcmp(t.equipment[0].name,"Blade")==0 && std::strcmp(t.equipment[1].name,"Buckler")==0 && !t.equipment[2].ok);
-    CHECK(t.now(0)==4 && t.now(1)==55 && t.now(2)==25+20 && t.now(3)==20+10 && t.now(4)==10 && t.now(5)==15); // the game's order: Evasion, Speed, Attack, Defense, Magick, Resistance
+    const auto stat = [&](Stat which) { return viewer_fitting_room::stat_value(t.unit, which, t.equipment); };
+    CHECK(stat(evasion) == 4 && stat(speed) == 55 && stat(attack) == 25 + 20);
+    CHECK(stat(defense) == 20 + 10 && stat(magick) == 10 && stat(resistance) == 15);
     // The hero carries the name the player chose, also when it changes with another save; without one the list's name stays.
     {
         const auto chosen=[&](const std::string& s){
@@ -136,46 +208,10 @@ int main(){
     CHECK(t.unit.unit_number==4 && t.unit.exp==42 && t.unit.a_ability_set_1==5 && t.unit.a_ability_set_2==40 && t.unit.r_ability==830 && t.unit.p_ability==0);
     CHECK(std::strcmp(t.ability_line[0].data(),"Swordplay")==0 && std::strcmp(t.ability_line[1].data(),"Tricks")==0 &&
           std::strcmp(t.ability_line[2].data(),"Riposte")==0 && t.ability_line[3][0]==0);
+    // The unit page of the battle's panel (owner: fixed spots, the game's art; 192 wide at 1280x720): every slot in
+    // its place, all five item icons, the eight stats in the game's order.
     {
-        // A narrow panel (128 x 213, small windows): the page fits with the stats in two columns;
-        // each stat word stays whole in its half beside a two-digit value.
-        struct {int pw,ph;} L{128,213};
-        CHECK(!viewer_fitting_room::two_column_page(L.pw,L.ph));
-        const viewer_fitting_room::InfoFit f=viewer_fitting_room::info_fit(L.ph-18-1,false,2,3,1);
-        CHECK(f.two_columns && f.lh==10 && f.empty_rows);
-        const int left=5,right=L.pw-5;
-        const viewer_fitting_room::InfoColumns c=viewer_fitting_room::info_columns(left,right);
-        for(int i=0;i<viewer_fitting_room::shown_stats;++i){
-            const int x0=i%2?c.right_word:left+2,x1=i%2?right:c.left_value;
-            CHECK(x0+text_w(viewer_fitting_room::stat_name[i])<=x1-text_w("99")-1);
-        }
-        CHECK(c.right_word-c.left_value>=3 && c.divider>c.left_value && c.divider<c.right_word); // a gap with its rule (narrow panels only)
-        CHECK(!viewer_fitting_room::info_fit(400,false,2,3,1).two_columns); // a tall panel keeps one column
-        CHECK(viewer_fitting_room::info_height(f,2,3,1)<=L.ph-18-1);
-        // Drawn: the unit number, the EXP. run and HP bar, an A, an R and the empty P tag.
-        std::vector<uint32_t> pnl(static_cast<size_t>(L.pw)*L.ph,0);
-        viewer_fitting_room::render(t,pnl.data(),L.pw,L.ph);
-        int number=0,exp_from=0,hp=0,tag_a=0,tag_r=0,tag_p=0;
-        for(uint32_t v:pnl){number+=v==viewer_fitting_room::c_unit_number;exp_from+=v==viewer_fitting_room::c_exp_from;hp+=v==viewer_fitting_room::c_hp_fill;
-            tag_a+=v==ability_tag[a_ability].fill;tag_r+=v==ability_tag[r_ability].fill;tag_p+=v==ability_tag[p_ability].fill;}
-        CHECK(number>0 && exp_from>0 && hp>0 && tag_a>0 && tag_r>0 && tag_p>0);
-        // No A/B bar in the unit and slot views (the game's (B) tab and the A tab on the play screen).
-        int button=0;for(uint32_t v:pnl)button+=v==c_button;
-        CHECK(button==0);
-        // Every slot used (5 items, 4 abilities) still fits the narrow panel (item names, the weapon's
-        // icon first); 4 items with all 4 abilities keep their icons.
-        const int bottom=L.ph-2;
-        const viewer_fitting_room::InfoFit full=viewer_fitting_room::info_fit(bottom,true,5,4,0);
-        CHECK(!full.icons && full.icon_rows==2 && viewer_fitting_room::info_height(full,5,4,0)<=bottom); // two full-size icon rows
-        const viewer_fitting_room::InfoFit four=viewer_fitting_room::info_fit(bottom,true,4,4,0);
-        CHECK(four.icons && viewer_fitting_room::info_height(four,4,4,0)<=bottom);
-    }
-    // v0.4 Unit Info page (owner: fixed spots, the game's art; 1280x720 panel 192 x 320): every slot in
-    // its place, all five item icons, three-digit stats whole, the eight stats in the game's order.
-    {
-        const Layout L=layout(1280,720);
-        CHECK(viewer_fitting_room::two_column_page(L.pw,L.ph) && viewer_fitting_room::page_min_h<=L.ph);
-        CHECK(viewer_fitting_room::two_column_page(layout(1920,1080).pw,layout(1920,1080).ph));
+        constexpr int page_w = 192, page_h = viewer_fitting_room::page_h;
         std::vector<uint8_t> sheet(static_cast<size_t>(icon_count*icon_bytes),0x11),pal(icon_palettes*32u,0);
         ItemIcons icons;CHECK(icons.set(sheet.data(),sheet.size(),pal.data(),pal.size()));
         IconMemory mem;
@@ -184,19 +220,24 @@ int main(){
         const uint32_t job=viewer_fitting_room::job_table_addr+3*viewer_fitting_room::job_row_size;
         w8(job+viewer_fitting_room::job_move,4);w8(job+viewer_fitting_room::job_jump,3);
         w32(viewer_fitting_room::fitting_room_step_addr,0);t.update(info.data(),scene.data(),ram.data());
-        CHECK(t.unit.move==4 && t.unit.jump==3 && t.now(2)>=200);
+        CHECK(t.unit.move==4 && t.unit.jump==3 && stat(attack)>=200);
         CHECK(viewer_fitting_room::stat_value(t.unit,move,t.equipment)==4+2); // two hats, Move +1 each
-        std::vector<uint32_t> out(static_cast<size_t>(L.pw)*L.ph,0x123456u);viewer_fitting_room::IconDraws d;
-        viewer_fitting_room::draw_panel(t,out.data(),L.pw,L.ph,&icons,&mem,&d);
+        const auto draw_page = [&](viewer_fitting_room::IconDraws& draws, const PageArt* art) {
+            std::vector<uint32_t> page(static_cast<size_t>(page_w) * page_h, 0);
+            viewer_fitting_room::draw_info_page(t, Canvas{page.data(), page_w, page_h}, &icons, &mem, draws, art);
+            return page;
+        };
+        viewer_fitting_room::IconDraws d;
+        const std::vector<uint32_t> out=draw_page(d,nullptr);
         CHECK(d.n==5); // every item with its icon
-        int stray=0;for(uint32_t v:out)stray+=v==0x123456u;
-        CHECK(stray==0 && out[static_cast<size_t>(L.ph-1)*L.pw+L.pw/2]!=0); // the frame runs the full height (no black block)
-        int button=0,tags=0;for(uint32_t v:out){button+=v==c_button;tags+=v==ability_tag[p_ability].fill;}
-        CHECK(button==0 && tags>0); // no A/B bar; the empty P keeps its tag
+        int number=0,exp_from=0,hp=0,tag_a=0,tag_r=0,tag_p=0;
+        for(uint32_t v:out){number+=v==viewer_fitting_room::c_unit_number;exp_from+=v==viewer_fitting_room::c_exp_from;hp+=v==viewer_fitting_room::c_hp_fill;
+            tag_a+=v==ability_tag[a_ability].fill;tag_r+=v==ability_tag[r_ability].fill;tag_p+=v==ability_tag[p_ability].fill;}
+        CHECK(number>0 && exp_from>0 && hp>0 && tag_a>0 && tag_r>0 && tag_p>0); // the empty P keeps its tag
         // Fewer items: the empty slots show the game's empty-slot disc, every row in the same place.
         w16(rec+0x48,0);w16(rec+0x4A,0);w16(rec+0x4C,0);t.update(info.data(),scene.data(),ram.data());
-        std::vector<uint32_t> fewer(out.size(),0);viewer_fitting_room::IconDraws d2;
-        viewer_fitting_room::draw_panel(t,fewer.data(),L.pw,L.ph,&icons,&mem,&d2);
+        viewer_fitting_room::IconDraws d2;
+        const std::vector<uint32_t> fewer=draw_page(d2,nullptr);
         int discs=0;for(uint32_t v:fewer)discs+=v==c_bar;
         CHECK(d2.n==2 && discs>3*150);
         // The game's own pieces (authored art: every tile filled, palette colour 1 = a marker) are queued
@@ -205,11 +246,10 @@ int main(){
             std::vector<uint8_t> tiles(static_cast<size_t>(page_art_tiles*page_art_tile_bytes),0x11),pals(page_art_palettes*32u,0);
             for(int p=0;p<page_art_palettes;++p){pals[static_cast<size_t>(p*32+2)]=0x1f;}  // colour 1 = red in every palette
             PageArt art;CHECK(art.set(tiles.data(),tiles.size(),pals.data(),pals.size()));
-            std::vector<uint32_t> with(out.size(),0);viewer_fitting_room::IconDraws d3;
-            viewer_fitting_room::draw_panel(t,with.data(),L.pw,L.ph,&icons,&mem,&d3,&art);
+            viewer_fitting_room::IconDraws d3;
+            draw_page(d3,&art);
             CHECK(d3.sprite_n>=4+2+2+3+1); // 4 tags, 2+2 header halves, 3 empty discs, the silhouette
-            std::vector<uint32_t> painted(out.size(),0);
-            viewer_fitting_room::render(t,painted.data(),L.pw,L.ph,&icons,&mem,&art);
+            const std::vector<uint32_t> painted=viewer_fitting_room::unit_page(t,page_w,&icons,&mem,&art,true);
             int red=0;for(uint32_t v:painted)red+=v==0xff0000u;
             CHECK(red>500);
             // The medallion's head follows the unit's race (the job's race byte), as on the game's page:
@@ -220,53 +260,26 @@ int main(){
                 w32(viewer_fitting_room::fitting_room_step_addr,2);t.update(info.data(),scene.data(),ram.data());
                 w32(viewer_fitting_room::fitting_room_step_addr,0);t.update(info.data(),scene.data(),ram.data());
                 CHECK(t.unit.race==races[k]);
-                std::vector<uint32_t> px(out.size(),0);viewer_fitting_room::IconDraws dr;
-                viewer_fitting_room::draw_panel(t,px.data(),L.pw,L.ph,&icons,&mem,&dr,&art);
+                viewer_fitting_room::IconDraws dr;
+                draw_page(dr,&art);
                 int found=-1;for(int i=0;i<dr.sprite_n;++i)if(dr.sprites[static_cast<size_t>(i)].s.w==32 && dr.sprites[static_cast<size_t>(i)].s.h==32)found=dr.sprites[static_cast<size_t>(i)].s.tile;
                 CHECK(found==heads[k]);
             }
             w8(job+viewer_fitting_room::job_race,0);t.update(info.data(),scene.data(),ram.data());
         }
-        // The equipment's effect lines, in the game's words from the asset file (authored text).
+        // The effect of the item the game shows, in the game's words from the asset file (authored text).
         {
             const uint32_t cap=item_table_addr+13u*item_size;w8(cap+0x12,5); // the Cap: effect line 5
             std::vector<std::string> fx(equipment_effect_count,std::string());
             std::string line;for(char c:std::string("Equip Reflect"))line.push_back(static_cast<char>(code(c)));
             fx[4]=line;
-            w16(rec+0x48,13);t.effect_texts=&fx;
-            w32(viewer_fitting_room::fitting_room_step_addr,2);t.update(info.data(),scene.data(),ram.data());
-            w32(viewer_fitting_room::fitting_room_step_addr,0);t.update(info.data(),scene.data(),ram.data());
-            CHECK(t.effect_lines==1 && std::strcmp(t.effect_line[0].data(),"Equip Reflect")==0);
-            t.effect_texts=nullptr;w8(cap+0x12,0);w16(rec+0x48,0);
-        }
-        // Trying an item on: the same page, the change column in the game's colours, the bar kept.
-        {
-            w32(viewer_fitting_room::fitting_room_step_addr,2);w32(selected_item_addr,10);t.update(info.data(),scene.data(),ram.data());
-            w32(viewer_fitting_room::fitting_room_step_addr,1);w32(selected_item_addr,12);t.update(info.data(),scene.data(),ram.data());
-            CHECK(t.step==Step::try_item && t.with_tried(attack)>t.now(2));
-            std::vector<uint32_t> tryon(out.size(),0);
-            viewer_fitting_room::render(t,tryon.data(),L.pw,L.ph);
-            int up=0,bar=0;for(uint32_t v:tryon){up+=v==viewer_fitting_room::c_page_up;bar+=v==c_button;}
-            CHECK(up>0 && bar>0);
-            w32(viewer_fitting_room::fitting_room_step_addr,0);t.update(info.data(),scene.data(),ram.data());
+            t.effect_texts=&fx;
+            w32(viewer_fitting_room::fitting_room_step_addr,2);w32(selected_item_addr,13);t.update(info.data(),scene.data(),ram.data());
+            CHECK(std::strcmp(t.shown_effect_line.data(),"Equip Reflect")==0);
+            t.effect_texts=nullptr;w8(cap+0x12,0);
+            w32(viewer_fitting_room::fitting_room_step_addr,0);w32(selected_item_addr,43);t.update(info.data(),scene.data(),ram.data());
         }
         w16(rec+0x3C,100);w16(rec+0x3E,82);t.update(info.data(),scene.data(),ram.data());
-    }
-    // Short of room for every icon, the weapon gets one first, wherever its slot (owner: weapon icons matter).
-    {
-        std::vector<uint8_t> sheet(static_cast<size_t>(icon_count*icon_bytes),0x11),pal(icon_palettes*32u,0);
-        ItemIcons icons;CHECK(icons.set(sheet.data(),sheet.size(),pal.data(),pal.size()));
-        IconMemory mem;
-        w16(rec+0x44,11);w16(rec+0x46,10);t.update(info.data(),scene.data(),ram.data()); // shield first, weapon second
-        CHECK(!is_weapon(t.equipment[0]) && is_weapon(t.equipment[1]));
-        bool seen_one=false;
-        for(int ph=120;ph<300;++ph){
-            std::vector<uint32_t> out(static_cast<size_t>(128)*ph,0);viewer_fitting_room::IconDraws d;
-            viewer_fitting_room::draw_panel(t,out.data(),128,ph,&icons,&mem,&d);
-            if(d.n==1){seen_one=true;CHECK(d.d[0][2]==10);}
-        }
-        CHECK(seen_one);
-        w16(rec+0x44,10);w16(rec+0x46,11);t.update(info.data(),scene.data(),ram.data());
     }
     // The game's "(X) Item List" tab at the play screen's lower right (authored stand-in: its edge,
     // highlight, body, shade and bottom rows at the right end); the selected-unit card looks for it.
@@ -289,83 +302,25 @@ int main(){
     w32(viewer_fitting_room::fitting_room_step_addr,2);w32(selected_item_addr,10);
     t.update(info.data(),scene.data(),ram.data());
     CHECK(t.step==Step::choose_slot && t.was_id==10 && t.shown.id==10);
-    // Trying an item from the shop list: now vs with it.
+    // Trying an item from the shop list.
     w32(viewer_fitting_room::fitting_room_step_addr,1);w32(selected_item_addr,12);
     t.update(info.data(),scene.data(),ram.data());
     CHECK(t.step==Step::try_item && t.was_id==10 && std::strcmp(t.shown.name,"Saber")==0);
-    CHECK(t.with_tried(attack)==51 && t.with_tried(evasion)==5 && t.with_tried(defense)==30);
     CHECK(t.shown.ability_count==2 && std::strcmp(t.shown.job_name[1].data(),"Fencer")==0);
-    // An empty slot: the tried item adds to what is worn.
+    // An empty slot.
     w32(viewer_fitting_room::fitting_room_step_addr,2);w32(selected_item_addr,0);
     t.update(info.data(),scene.data(),ram.data());
     CHECK(t.was_id==0);
     w32(viewer_fitting_room::fitting_room_step_addr,1);w32(selected_item_addr,13);
     t.update(info.data(),scene.data(),ram.data());
-    CHECK(t.with_tried(defense)==33 && t.with_tried(attack)==45 && t.with_tried(move)==4+1);
 
-    // The DS words fit whole beside three-digit "now" values at the smallest 16:9 window (1280x720):
-    // the label ends before now_r (pw-46) minus the value and its gap.
-    for(const char* s:viewer_fitting_room::stat_name)CHECK(7+text_w(s)<=layout(1280,720).pw-46-text_w("999")-2);
-    CHECK(std::strcmp(viewer_fitting_room::stat_name[0],"Evasion")==0 && std::strcmp(viewer_fitting_room::stat_name[5],"Resistance")==0);
-    // Drawing: frame, rows and the foot, deterministic; no writes outside the panel.
+    // The Unit Info menu (fitting flag 0): the same tracker; flag 1 again is the shop's fitting room.
     {
-        const int pw=118,ph=220;
-        std::vector<uint32_t> a(static_cast<size_t>(pw)*(ph+2),0xabcdefu),b(a);
-        viewer_fitting_room::render(t,a.data()+pw,pw,ph);
-        viewer_fitting_room::render(t,b.data()+pw,pw,ph);
-        CHECK(a==b);
-        for(int x=0;x<pw;++x)CHECK(a[static_cast<size_t>(x)]==0xabcdefu && a[static_cast<size_t>((ph+1)*pw+x)]==0xabcdefu);
-        int green=0,red=0;
-        for(uint32_t v:a){green+=v==0x86e7aeu;red+=v==0xd73c1cu;}
-        CHECK(green>0 && red==0); // Defense up (hat), nothing down
-        // Small panel: still drawn, nothing outside.
-        std::vector<uint32_t> s(static_cast<size_t>(96)*150,0);
-        viewer_fitting_room::render(t,s.data(),96,150);
-        CHECK(s[0]==0 && s[96*75+48]!=0);
-    }
-
-    // The Unit Info menu (fitting flag 0): the same tracker and panel, in the
-    // game's Unit Info colours, with "Equip" for A; flag 1 again is the shop's
-    // fitting room, drawn exactly as before.
-    {
-        const int pw=118,ph=220;
-        std::vector<uint32_t> shop_panel(static_cast<size_t>(pw)*ph,0),menu_panel(shop_panel),again(shop_panel);
         CHECK(!t.unit_menu && t.step==Step::try_item);
-        viewer_fitting_room::render(t,shop_panel.data(),pw,ph);
         w32(viewer_fitting_room::fitting_room_flag_addr,0);
         const uint64_t before=t.version;
         t.update(info.data(),scene.data(),ram.data());
-        CHECK(t.tracking && t.unit_menu && t.version!=before && t.step==Step::try_item && t.with_tried(defense)==33);
-        viewer_fitting_room::render(t,menu_panel.data(),pw,ph);
-        int shop_colours=0,menu_fill=0,menu_bar=0,green=0;
-        for(uint32_t v:menu_panel){shop_colours+=v==c_fill||v==c_rim||v==c_bar||v==c_outer||v==c_line;
-            menu_fill+=v==0x004979u;menu_bar+=v==0x1859bau;green+=v==0x86e7aeu;}
-        CHECK(shop_colours==0 && menu_fill>0 && menu_bar>0 && green>0);
-        int fill=0;for(uint32_t v:shop_panel)fill+=v==c_fill;
-        CHECK(fill>0);
-        // v0.4: the game's item icons (authored sheet: every item a 6x6 square of colour 1),
-        // beside the tried item in the learned palette, kept as they are by the Unit Info colours.
-        {
-            std::vector<uint8_t> sheet(static_cast<size_t>(icon_count*icon_bytes),0),pal(icon_palettes*32u,0);
-            for(int id=1;id<icon_count;++id)for(int y=5;y<11;++y)for(int x=5;x<11;x+=2)
-                sheet[static_cast<size_t>(id*icon_bytes+y*8+x/2)]=0x11;
-            pal[2]=0xe0;pal[3]=0x03;          // palette 0, colour 1: green
-            pal[32+2]=0x1f;pal[32+3]=0x00;    // palette 1, colour 1: red
-            ItemIcons icons;CHECK(icons.set(sheet.data(),sheet.size(),pal.data(),pal.size()));
-            IconMemory mem;mem.pal[13]=1;
-            const int tall=300;
-            std::vector<uint32_t> with(static_cast<size_t>(pw)*tall,0),without(with);
-            viewer_fitting_room::render(t,with.data(),pw,tall,&icons,&mem);
-            viewer_fitting_room::render(t,without.data(),pw,tall);
-            int red=0,grn=0,plain=0;
-            for(uint32_t v:with){red+=v==0xff0000u;grn+=v==0x00ff00u;}
-            for(uint32_t v:without)plain+=v==0xff0000u || v==0x00ff00u;
-            CHECK(t.unit_menu && red==36 && grn==0 && plain==0);
-            // Too small a panel: no icons (the text rows keep their tight spacing).
-            std::vector<uint32_t> small(static_cast<size_t>(96)*110,0);
-            viewer_fitting_room::render(t,small.data(),96,110,&icons,&mem);
-            for(uint32_t v:small)CHECK(v!=0xff0000u);
-        }
+        CHECK(t.tracking && t.unit_menu && t.version!=before && t.step==Step::try_item);
         // Set Abilities (966-74 capture, campaign replay frame 20520): the game's
         // ability page replaces the drawn panel; back on the unit page it returns.
         auto abil=info;put(abil,223,55,0x101008);put(abil,247,56,0x101008);put(abil,24,75,0x182038);
@@ -375,24 +330,16 @@ int main(){
         // ability page is shown in the panel's place; with no drawn page, the viewer's info layout shows it.
         const bool was_active=t.active;
         t.update(abil.data(),scene.data(),ram.data());
-        CHECK(was_active?(t.tracking && t.active && t.set_abilities && viewer_fitting_room::shows_game_page(t)):!t.tracking);
+        CHECK(was_active?(t.tracking && t.active && t.set_abilities):!t.tracking);
         t.update(info.data(),scene.data(),ram.data());
         CHECK(t.tracking && t.unit_menu);
-        // The foot's A label and the comparison bar differ ("Equip"/"Buy", "CHANGE TO"/"TRYING ON").
-        bool foot_differs=false;
-        for(int y=ph-18;y<ph-4;++y)for(int x=19;x<pw/2;++x){
-            const size_t i=static_cast<size_t>(y)*pw+x;
-            foot_differs|=(shop_panel[i]==c_outer)!=(menu_panel[i]==0x182038u);
-        }
-        CHECK(foot_differs);
-        // Any other flag value keeps the fitting room's panel.
+        // Any other flag value is the fitting room.
         w32(viewer_fitting_room::fitting_room_flag_addr,5);
         t.update(info.data(),scene.data(),ram.data());
         CHECK(!t.unit_menu);
         w32(viewer_fitting_room::fitting_room_flag_addr,1);
         t.update(info.data(),scene.data(),ram.data());
-        viewer_fitting_room::render(t,again.data(),pw,ph);
-        CHECK(!t.unit_menu && again==shop_panel);
+        CHECK(!t.unit_menu);
     }
 
     // The info page at half brightness (the game's fade) is still the fitting
@@ -431,11 +378,6 @@ int main(){
     // Leaving: the fade to black keeps the layout with the panel black, the shop room drops it.
     for(int i=0;i<12;++i)t.update(black.data(),black.data(),ram.data());
     CHECK(t.tracking && t.fade==0);
-    {
-        std::vector<uint32_t> p(static_cast<size_t>(118)*220,0x123456u);
-        viewer_fitting_room::render(t,p.data(),118,220);
-        for(uint32_t v:p)CHECK(v==0);
-    }
     t.update(room.data(),room.data(),ram.data());
     CHECK(!t.tracking);
     // A screen that is not the fitting room's never holds it.
@@ -483,7 +425,6 @@ int main(){
         for(int k=0;k<10;++k)w16(blk+2u*k,vals[k]);
         for(unsigned i=0;i<viewer_fitting_room::Tracker::evasion_retry_frames;++i)e.update(info.data(),scene.data(),ram.data());
         CHECK(e.evasion_known && e.unit.evasion_base==5 && viewer_fitting_room::stat_value(e.unit,evasion,e.equipment)==items+5);
-        CHECK(e.with_tried(evasion)-viewer_fitting_room::stat_value(e.unit,evasion,e.equipment)==e.with_tried(evasion)-(items+5)); // the base carries into try-on
         for(int k=0;k<10;++k)w16(blk+2u*k,0);
         {   // In Spanish the values come one picture after the unit, and the next picture has them no more.
             viewer_fitting_room::Tracker late;
@@ -525,7 +466,8 @@ int main(){
         w32(unit_ptr_addr,foe);b.update(info.data(),scene.data(),ram.data());CHECK(!b.tracking && !b.active);   // not listed: refused
         w32(battle_unit_list_addr+8,foe);b.update(info.data(),scene.data(),ram.data());
         CHECK(b.tracking && !b.active && !b.unit.roster && b.unit.level==7 && b.unit.unit_number==0); // nothing read yet: the game's page
-        CHECK(!b.stat_known(attack) && !b.stat_known(evasion) && b.stat_known(defense) && b.stat_known(speed));
+        CHECK(b.value(attack)<0 && b.value(evasion)<0 && b.value(defense)>=0 && b.value(speed)>=0);
+        check_load_while_waiting_for_unit(info.data(), scene.data());
         auto sv=[&](Stat s){return viewer_fitting_room::stat_value(b.unit,s,b.equipment);};
         auto page=[&](int attack_v,int evasion_v){
             auto s=info;
@@ -548,7 +490,7 @@ int main(){
         // A roster unit: Attack from its record; Evasion from the game's working value or its page.
         w32(unit_ptr_addr,rec);viewer_fitting_room::Tracker p;auto ppage=page(sv(attack),sv(magick));
         for(int i=0;i<8;++i)p.update(ppage.data(),scene.data(),ram.data());
-        CHECK(p.tracking && p.unit.roster && p.stat_known(attack) && p.active && p.value(evasion)==sv(magick));
+        CHECK(p.tracking && p.unit.roster && p.value(attack)>=0 && p.active && p.value(evasion)==sv(magick));
         w32(unit_ptr_addr,foe+4);w32(battle_unit_list_addr+12,foe+4);b.update(info.data(),scene.data(),ram.data());CHECK(!b.tracking); // misaligned
         w32(battle_unit_list_addr+8,0);w32(battle_unit_list_addr+12,0);w32(unit_ptr_addr,rec);
     }
@@ -608,10 +550,11 @@ int main(){
     {   // v0.4 battle Unit Info as one wide panel: the page's own blocks, placed in the owner's layout.
         using namespace viewer_fitting_room;
         viewer_fitting_room::Tracker w;w.active=true;w.unit_menu=true;
-        const int pw=191,ph=320,ww=wide_page_w(pw),wh=wide_page_h;
-        std::vector<uint32_t> page(static_cast<size_t>(pw)*ph,0),wide(static_cast<size_t>(ww)*wh,0);
-        viewer_fitting_room::render(w,page.data(),pw,ph,nullptr,nullptr,nullptr,false);viewer_fitting_room::render_wide(w,wide.data(),pw,ph);
-        const uint32_t pbg=page[static_cast<size_t>(ph-3)*pw+pw/2];
+        const int pw=191,ww=wide_page_w(pw),wh=wide_page_h;
+        const std::vector<uint32_t> page=unit_page(w,pw,nullptr,nullptr,nullptr,true);
+        std::vector<uint32_t> wide(static_cast<size_t>(ww)*wh,0);
+        render_wide(w,wide.data(),pw);
+        const uint32_t pbg=unit_info_colour(c_fill);
         auto P=[&](int x,int y){return page[static_cast<size_t>(y)*pw+x];};
         // A block pixel matches: the page's fill became the teal fill or its soft edge, an empty slot the teal disc, the rest exact.
         auto same=[&](uint32_t wide_pixel,uint32_t page_pixel){
@@ -628,7 +571,7 @@ int main(){
         for(int y=4;y<page_columns_y;++y)for(int x=4;x<pw-b;++x)header&=same(W(x,y),P(x,y));
         for(int y=0;y<page_columns_h && page_columns_y+y<wh-4;++y)for(int x=4;x<half-1;++x)stats&=same(W(x,page_columns_y+y),P(x,page_columns_y+y));
         for(int y=3;y<page_columns_h+2;++y)for(int x=0;x<pw-b-half-2;++x)equip&=same(W(right+x,1+y),P(half+2+x,page_columns_y-2+y));
-        for(int y=0;y<page_min_h-page_abilities_y && page_columns_h+5+y<wh-4;++y)for(int x=0;x<pw-2*b && right+x<ww-4;++x)
+        for(int y=0;y<page_h-page_abilities_y && page_columns_h+5+y<wh-4;++y)for(int x=0;x<pw-2*b && right+x<ww-4;++x)
             abil&=same(W(right+x,page_columns_h+5+y),P(b+x,page_abilities_y+y));
         CHECK(header && stats && equip && abil && ww==2*pw+wide_gap && wh==page_columns_y+page_columns_h+4);
         // The UNIT MENU card's frame: rounded corners not drawn, outline, bevel; no page fill left.
@@ -645,7 +588,7 @@ int main(){
         {
             const auto shot=[&](const char* name){
                 w.equipment[0]={};w.equipment[0].ok=true;w.equipment[0].id=1;std::snprintf(w.equipment[0].name,sizeof w.equipment[0].name,"%s",name);
-                std::vector<uint32_t> p(static_cast<size_t>(ww)*wh,0);viewer_fitting_room::render_wide(w,p.data(),pw,ph);return p;
+                std::vector<uint32_t> p(static_cast<size_t>(ww)*wh,0);render_wide(w,p.data(),pw);return p;
             };
             const auto small=shot("Rod"),large=shot("Hyakushiki of the Woods");
             const int x0=right+20,y0=wide_equipment_y+page_header_h+5,end=x0+text_w("Hyakushiki of the Woods");
@@ -663,7 +606,7 @@ int main(){
         {
             const auto shot=[&](int value){
                 for(int& v:w.unit.internal)v=value*4;
-                std::vector<uint32_t> p(static_cast<size_t>(ww)*wh,0);viewer_fitting_room::render_wide(w,p.data(),pw,ph);return p;
+                std::vector<uint32_t> p(static_cast<size_t>(ww)*wh,0);render_wide(w,p.data(),pw);return p;
             };
             const auto two=shot(88),three=shot(888);
             const int y=page_columns_y+7*page_row,word=7+text_w("Resistance");
@@ -675,10 +618,21 @@ int main(){
         }
         // Placement: flush with the 16:9 field's bottom-left, at the roster page's scale (808 px for 320 page px).
         const viewer_layout::Rect field{0,1,1616,907};
-        const viewer_layout::Rect r=battle_page_rect(field,pw,808,ph);
-        CHECK(r.x==0 && r.y+r.h==field.y+field.h && r.w==ww*808/ph && r.h==wh*808/ph);
+        const viewer_layout::Rect r=battle_page_rect(field,{pw,808});
+        CHECK(r.x==0 && r.y+r.h==field.y+field.h && r.w==ww*808/scale_rows && r.h==wh*808/scale_rows);
         CHECK(r.x+r.w<field.x+field.w*209/342 && r.y>field.y+field.h*58/192);   // left of the UNIT MENU, below the description box
-        CHECK(battle_page_rect(viewer_layout::Rect{},pw,808,ph).w==0);
+        CHECK(battle_page_rect(viewer_layout::Rect{}, {pw, 808}).w == 0);
+        // Its size in the window: two window pixels for one of the page at 1280x720, and in every window, also a very
+        // small one, a page wide enough for its two columns.
+        const PanelScale usual = panel_scale(1280, 720);
+        CHECK(usual.ok() && usual.page_w == 192 && usual.height == 2 * scale_rows);
+        for (const auto& window : {std::pair{320, 180}, {480, 270}, {640, 360}, {1616, 909}, {1920, 1080}, {3440, 1440}}) {
+            const PanelScale scale = panel_scale(window.first, window.second);
+            CHECK(scale.ok() && scale.page_w >= narrowest_page && scale.page_w <= widest_page);
+            const viewer_layout::Rect place = battle_page_rect({0, 0, window.first, window.second}, scale);
+            CHECK(place.y > 0 && place.x + place.w < window.first);
+        }
+        CHECK(!panel_scale(0, 0).ok());
     }
     {   // The wide panel's slide follows the game's page: in once the page is at full brightness, out as
         // soon as it fades (never redrawn from a dimmed page, so it leaves with its last full picture).
@@ -687,7 +641,7 @@ int main(){
         for(int k=1;k<=12;++k){s.step(true,256,10);CHECK(s.redraw && s.slide==static_cast<unsigned>(std::min(k,10)));}
         s.step(true,230,10);CHECK(!s.redraw && s.slide==9);                            // the game starts to fade out: out at once
         for(int f:{180,120,60,0})s.step(true,f,10);CHECK(s.slide==5 && !s.redraw);
-        for(int k=0;k<5;++k)s.step(false,0,10);CHECK(s.slide==0 && !s.good);          // gone; the next opening starts afresh
+        for(int k=0;k<5;++k)s.step(false,0,10);CHECK(s.slide==0);          // gone
         s.step(true,256,10);CHECK(s.slide==1 && s.redraw);
     }
     std::puts("dev_window_fitting: record, stat rule, steps, Unit Info menu, enter/leave, drawing, wide battle panel PASS");

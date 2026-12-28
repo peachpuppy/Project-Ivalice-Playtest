@@ -25,8 +25,8 @@
 #
 # Your saves and controls live in ~/.local/share/project-ivalice, never in this folder.
 # Compiled files are kept in ~/.cache/project-ivalice/setup (about 3.5 GB), so the next version's setup
-# only recompiles what changed (a few minutes instead of the full build). Delete that folder at any time;
-# the next setup then simply builds everything again. IVALICE_SETUP_CACHE=off turns the cache off.
+# only recompiles what changed. Only clear the cache when no installation is running.
+# Allow about 10 GB free during setup. IVALICE_SETUP_CACHE=off turns the cache off.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GAME="$ROOT/game"; BUILD="$ROOT/build"; LOG="$ROOT/setup-log.txt"; TOOLS="$ROOT/tools"
@@ -39,20 +39,34 @@ for arg in "$@"; do
         --yes|-y) YES=1 ;;
         --check) CHECK=1 ;;
         --offline) OFFLINE=1 ;;
-        -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,/^set -/ { /^#/p; }' "$0"; exit 0 ;;
         -*) echo "Unknown option: $arg. Run ./setup.sh --help."; exit 1 ;;
         *) [ -z "$ROM" ] || { echo "Choose only one game file."; exit 1; }; ROM="$arg" ;;
     esac
 done
 say() { printf '%s\n' "$*"; }
 finish() { say ""; say "$1"; exit "$2"; }
+warn_if_low_space() {
+    # The cache may be on another drive. This is advice, not a minimum.
+    local free_kib recommended_kib=$((10000000000 / 1024))
+    free_kib="$(LC_ALL=C df -Pk -- "$1" 2>/dev/null | awk 'NR == 2 {print $4}')" || return 0
+    if [[ "$free_kib" =~ ^[0-9]+$ ]] && (( 10#$free_kib < recommended_kib )); then
+        say "Space warning: this drive has less than 10 GB free. A first install may need about 10 GB."
+        say "Setup can continue. Updates that reuse compiled files may need less space."
+    fi
+}
 # Why the build stopped, and what the player can do. why_stopped LOG BUILD CACHE CODE
 why_stopped() {
     local log="$1" compile reason folder="$3" code="${4:-1}"
     compile="$(cat "$2"/DevBoot/startup-*/native-build-*/configure.log "$2"/DevBoot/startup-*/native-build-*/build.log 2>/dev/null || true)"
     if grep -qs 'No space left on device' "$log" || grep -q 'No space left on device' <<<"$compile"; then
         say "Reason: the disk is full."
-        say "What to do: free about 6 GB, extract a fresh copy and run setup.sh again."
+        say "What to do: allow about 10 GB free, extract a fresh copy and run setup.sh again."
+        return
+    fi
+    if grep -qs '^another setup is using ' "$log"; then
+        say "Another installation is using the setup cache. Leave the cache in place."
+        say "Wait for that installation to finish, then run setup.sh in a freshly extracted folder."
         return
     fi
     # Ended by a signal: the build itself (128 + HUP, INT, KILL or TERM), or one compiler, which then reports it.
@@ -93,6 +107,7 @@ for file in game/tools/build_from_rom.py game/tools/play.py tools/Containerfile 
 done
 [ -x "$TOOLS/ndsrecomp/recompiler/build-ivalice/nds_recompile" ] || finish "Translator missing or not executable. Extract on an executable Linux filesystem." 7
 [ -w "$ROOT" ] || finish "Extract into a writable folder in your home directory." 7
+warn_if_low_space "$ROOT"
 if [ -e "$BUILD" ] || [ -L "$BUILD" ]; then
     finish "This folder already has a build. Keep it and extract the archive into a fresh folder before installing." 6
 fi
@@ -186,8 +201,7 @@ else
         "$IMAGE" python3 "${ARGS[@]}" >"$LOG" 2>&1 &
 fi
 BUILDER=$!
-# Progress: one line whenever the step or the percentage changes, and a "still working" line
-# when nothing has changed for 5 minutes, so a long step never looks frozen (Ctrl+C stops setup).
+# CMake can print 100% while compilers are still running. Report the step and elapsed time instead.
 trap 'kill "$BUILDER" 2>/dev/null; finish "Setup was stopped. Extract a fresh copy before trying again." 8' INT TERM
 SHOWN=""; CACHE_SAID=0; LAST=$(date +%s)
 cache_line() { # what happened to the compiled files of earlier setups: one plain sentence, once
@@ -197,18 +211,38 @@ cache_line() { # what happened to the compiled files of earlier setups: one plai
         *reusing*) say "  Reusing compiled files from an earlier setup ($CACHE)."; CACHE_SAID=1 ;;
     esac
 }
+# Keep the 20-second reporting interval, but finish promptly on success or failure.
+wait_for_progress() {
+    local tick
+    for ((tick=0; tick<20; tick++)); do
+        kill -0 "$BUILDER" 2>/dev/null || return 0
+        sleep 1
+    done
+}
 while kill -0 "$BUILDER" 2>/dev/null; do
     cache_line
-    STEP="$(grep -E 'translated [0-9]+/[0-9]+ banks|package ready|compiling' "$LOG" 2>/dev/null | grep -v 'still ' | tail -n 1 | cut -d' ' -f2-)"
-    PCT="$(cat "$BUILD"/DevBoot/startup-*/native-build-*/build.log 2>/dev/null | grep -oE '^\[ *[0-9]+%\]' | tail -n 1 | tr -dc '0-9')"
-    NOW="$STEP${PCT:+ - compiled $PCT%}"
+    # Match the start of build_from_rom.py's timestamped messages, not words in a folder name.
+    STEP="$(grep -E '^[0-9]{2}:[0-9]{2}:[0-9]{2} (translated [0-9]+/[0-9]+ banks|package ready|compiling |built )' \
+        "$LOG" 2>/dev/null | tail -n 1 | cut -d' ' -f2-)"
+    NOW="$STEP"
+    if [[ "$STEP" == "built "* ]]; then
+        # The executable is ready, but the builder still prepares optional files.
+        NOW="Finishing setup."
+    elif [[ "$STEP" == compiling* ]]; then
+        NOW="Compiling the game. Some files take several minutes."
+        if grep -qE 'Linking (C|CXX) executable (.*/)?ivalice_dev_boot$' \
+            "$BUILD"/DevBoot/startup-*/native-build-*/build.log 2>/dev/null; then
+            NOW="Linking the game."
+        fi
+    fi
     MIN=$(( ($(date +%s) - STARTED) / 60 ))
     if [ -n "$NOW" ] && [ "$NOW" != "$SHOWN" ]; then
         say "  $MIN min: $NOW"; SHOWN="$NOW"; LAST=$(date +%s)
-    elif [ $(( $(date +%s) - LAST )) -ge 300 ]; then
-        say "  $MIN min: still working${PCT:+ (compiled $PCT%)}; this is normal, please keep this window open"; LAST=$(date +%s)
+    elif [ $(( $(date +%s) - LAST )) -ge 60 ]; then
+        say "  $MIN min: Still working. Please keep this window open."
+        LAST=$(date +%s)
     fi
-    sleep 20
+    wait_for_progress
 done
 wait "$BUILDER"; CODE=$?
 trap - INT TERM

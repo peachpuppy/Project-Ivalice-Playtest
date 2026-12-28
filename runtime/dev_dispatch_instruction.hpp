@@ -144,4 +144,44 @@ inline bool draw_instruction(Canvas& canvas, Layout& hits, const uint32_t* lower
     return true;
 }
 
+// The words of the game's instruction window, as they stood there last.
+//
+// After a press of A the game clears the words at once, but its window stands empty for about ten more pictures: until
+// the next words come, or until the window closes. Our bar would be a bare red box for that long. So the bar shows the
+// last words until there are new ones, and when it goes, they go with it.
+class InstructionWords {
+public:
+    // The lower screen to draw the bar from: the game's own, with the last words where its window stands empty.
+    const uint32_t* follow(const uint32_t* lower, Rect window) {
+        const Rect text{window.x + instruction_frame, window.y + instruction_frame, window.w - 2 * instruction_frame,
+                        window.h - 2 * instruction_frame};
+        if (!find_instruction_words(lower, window).empty()) {
+            last_window = window;
+            last_words.clear();
+            for (int y = text.y; y < text.y + text.h; ++y) {
+                for (int x = text.x; x < text.x + text.w; ++x) last_words.push_back(lower[y * screen_width + x]);
+            }
+            return lower;
+        }
+        if (last_words.empty() || !(last_window == window)) return lower;
+
+        screen.assign(lower, lower + screen_width * screen_height);
+        auto word_pixel = last_words.begin();
+        for (int y = text.y; y < text.y + text.h; ++y) {
+            for (int x = text.x; x < text.x + text.w; ++x) screen[y * screen_width + x] = *word_pixel++;
+        }
+        return screen.data();
+    }
+
+    // The window is gone. The next one starts without words.
+    void forget() { last_words.clear(); }
+
+private:
+    static constexpr int screen_width = 256, screen_height = 192;
+
+    Rect last_window;
+    Canvas last_words;
+    Canvas screen;
+};
+
 }  // namespace viewer_dispatch

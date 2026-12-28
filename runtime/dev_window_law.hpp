@@ -250,7 +250,7 @@ inline bool is_icon(char c){return c>=0x11 && c<=0x18;}
 
 // ---- the battle's state ------------------------------------------------------------
 struct State {
-    bool ok=false,translated=false; // translated: the lines are not the English ones
+    bool ok=false;
     int forbidden=0,privilege=0;
     char objective[text_cap]{},law[text_cap]{},grant[text_cap]{};
     char law_label[label_cap]="FORBIDDEN",grant_label[label_cap]="PRIVILEGE";
@@ -277,7 +277,6 @@ inline State read(const Ram& r,uint32_t charset,const Assets& a,const std::strin
     else std::snprintf(s.objective,sizeof s.objective,"%s",seen.c_str());
     const Translation* t=a.translation(dev_game_language::read(r.p));
     if(t && !t->laws_ok())t=nullptr; // an older file: everything English
-    s.translated=t!=nullptr;
     if(t){
         std::snprintf(s.law_label,sizeof s.law_label,"%s",t->labels[0].c_str());
         std::snprintf(s.grant_label,sizeof s.grant_label,"%s",t->labels[1].c_str());
@@ -542,31 +541,69 @@ inline void render_card(const State& s,const Assets& a,uint32_t* out,int w,int h
 // objective and Forbidden law restacked as a narrow tab: the card's rows, colours, font, marks,
 // corners and soft edge, the text wrapped at spaces (a long objective such as "Defeat the Lord of
 // the Flowsand!" takes two lines). No Judge medallion and no privilege row (it is being chosen).
-// French and Spanish laws are longer (most Spanish ones need three lines, some four), so there the paper grows with them.
-constexpr int tab_w=100,tab_lines=2,tab_lines_translated=4,tab_goal_x=28,tab_goal_lines=4;
-// Greedy wrap at spaces into at most `lines` lines of at most `width` px; the last line keeps the rest
-// (card_text cuts it at the edge). Always at least one line.
-inline std::vector<std::string> wrap_text(const Font& f,const char* s,int width,int lines){
-    std::vector<std::string> out(1);
-    for(const char* c=s;c && *c;){
-        const char* e=c;while(*e && *e!=' ')++e;
-        const std::string word(c,e);
-        std::string& line=out.back();
-        const std::string joined=line.empty()?word:line+" "+word;
-        if(line.empty() || card_text_width(f,joined.c_str())<=width || static_cast<int>(out.size())>=lines)line=joined;
-        else out.push_back(word);
-        c=*e?e+1:e;
+// The paper grows with the law: up to three lines in English ("Targeting Adjacent Units"), four in Spanish.
+constexpr int tab_w=100,tab_lines=4,tab_goal_x=28,tab_goal_lines=4;
+constexpr int tab_text_margin=3;      // free columns between a line of text and the tab's right edge
+constexpr int tab_mark_to_text=18;    // from the left edge of the cross to the law's first letter
+// Greedy wrap into at most `lines` lines of at most `width` px, at spaces and after a hyphen ("non-elemental"); the last
+// line keeps the rest (card_text cuts it at the edge). Always at least one line.
+inline std::vector<std::string> wrap_text(const Font& font, const char* text, int width, int lines) {
+    std::vector<std::string> wrapped(1);
+    bool needs_space = false;
+    for (const char* at = text; at && *at;) {
+        const char* end = at;
+        while (*end && *end != ' ' && *end != '-') {
+            ++end;
+        }
+        if (*end == '-') {
+            ++end;
+        }
+        const std::string word(at, end);
+        std::string& line = wrapped.back();
+        const std::string joined = needs_space ? line + " " + word : line + word;
+        const bool is_last_line = static_cast<int>(wrapped.size()) >= lines;
+        if (line.empty() || is_last_line || card_text_width(font, joined.c_str()) <= width) {
+            line = joined;
+        } else {
+            wrapped.push_back(word);
+        }
+        needs_space = *end == ' ';
+        at = needs_space ? end + 1 : end;
     }
-    return out;
+    return wrapped;
 }
-struct TabRows {std::vector<std::string> goal,law;int bar=0,strip=0,paper=0,rule=0,h=0;};
-inline TabRows tab_rows(const State& s,const Assets& a,int w=tab_w){
-    TabRows t;
-    t.goal=wrap_text(a.font,s.objective,w-3-tab_goal_x,tab_goal_lines);
-    t.law=wrap_text(a.font,s.law,w-3-card_text_x,s.translated?tab_lines_translated:tab_lines);
-    t.bar=16*static_cast<int>(t.goal.size());t.strip=t.bar+2;t.paper=t.strip+6;
-    t.rule=t.paper+16*static_cast<int>(t.law.size());t.h=t.rule+2;
-    return t;
+struct TabRows {
+    std::vector<std::string> goal;
+    std::vector<std::string> law;
+    int law_x = card_text_x;
+    int bar = 0;
+    int strip = 0;
+    int paper = 0;
+    int rule = 0;
+    int h = 0;
+};
+// A single word can be wider than the column under FORBIDDEN ("Rapprochements", "convencionales"). The law and its cross
+// then begin further left, where the paper is empty.
+inline int tab_law_x(const Font& font, const std::vector<std::string>& law, int tab_width) {
+    int widest = 0;
+    for (const std::string& line : law) {
+        widest = std::max(widest, card_text_width(font, line.c_str()));
+    }
+    const int farthest_left = tab_mark_to_text + tab_text_margin;
+    return std::clamp(tab_width - tab_text_margin - widest, farthest_left, card_text_x);
+}
+inline TabRows tab_rows(const State& s, const Assets& a, int w = tab_w) {
+    constexpr int line_rows = 16;
+    TabRows rows;
+    rows.goal = wrap_text(a.font, s.objective, w - tab_text_margin - tab_goal_x, tab_goal_lines);
+    rows.law = wrap_text(a.font, s.law, w - tab_text_margin - card_text_x, tab_lines);
+    rows.law_x = tab_law_x(a.font, rows.law, w);
+    rows.bar = line_rows * static_cast<int>(rows.goal.size());
+    rows.strip = rows.bar + 2;
+    rows.paper = rows.strip + 6;
+    rows.rule = rows.paper + line_rows * static_cast<int>(rows.law.size());
+    rows.h = rows.rule + 2;
+    return rows;
 }
 inline int tab_height(const State& s,const Assets& a){return a.font.ok()?tab_rows(s,a).h:0;}
 inline void render_tab(const State& s,const Assets& a,uint32_t* out,int w,int h){
@@ -593,8 +630,8 @@ inline void render_tab(const State& s,const Assets& a,uint32_t* out,int w,int h)
         if(card_inside(x,y,w,h) && (!card_inside(x-1,y,w,h) || !card_inside(x+1,y,w,h) || !card_inside(x,y-1,w,h) || !card_inside(x,y+1,w,h)))p.put(x,y,k_outline);
     for(size_t i=0;i<t.goal.size();++i)card_text(p,a.font,tab_goal_x,16*static_cast<int>(i),t.goal[i].c_str(),ink_objective,w-3);
     draw_label(p,26,t.strip+1,s.law_label,k_label_forbid); // the law's label, as on the card
-    p.mark(x_mark,11,22,t.strip+9,c_paper_light,c_mark_shade);
-    for(size_t i=0;i<t.law.size();++i)card_text(p,a.font,card_text_x,t.paper+16*static_cast<int>(i),t.law[i].c_str(),ink_law,w-3);
+    p.mark(x_mark,11,t.law_x-tab_mark_to_text,t.strip+9,c_paper_light,c_mark_shade);
+    for(size_t i=0;i<t.law.size();++i)card_text(p,a.font,t.law_x,t.paper+16*static_cast<int>(i),t.law[i].c_str(),ink_law,w-3);
 }
 
 } // namespace viewer_law

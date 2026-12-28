@@ -151,8 +151,12 @@ static void test_scene(){
     }
     // Floor is found by its pattern place and row colour: a long flat run (plinths, a nameplate) is never floor.
     const auto model=viewer_jobs::floor_of(f.data(),frame_w);
+    const auto is_floor = [](const viewer_jobs::Floor& floor, const std::vector<uint32_t>& frame, int x, int y) {
+        const auto& row_colour = floor.at(x, y) ? floor.row_light : floor.row_dark;
+        return (frame[static_cast<size_t>(y) * frame_w + x] & 0xffffffu) == row_colour[static_cast<size_t>(y)];
+    };
     for(int y=0;y<192;++y)for(int x=0;x<frame_w;++x)
-        CHECK(model.is(f.data(),frame_w,x,y)==(f[static_cast<size_t>(y)*frame_w+x]==floor_at(x,y)));
+        CHECK(is_floor(model,f,x,y)==(f[static_cast<size_t>(y)*frame_w+x]==floor_at(x,y)));
     // The whole scene (floor included) is the roster layer the hand-off dissolve never fades.
     std::vector<uint32_t> marked,c2;
     accept::scene(c2,f.data(),frame_w,&marked);
@@ -170,7 +174,7 @@ static void test_scene(){
     for(int y=0;y<192;++y){
         CHECK(slipped.row_light[static_cast<size_t>(y)]==0xc7be86u && slipped.row_dark[static_cast<size_t>(y)]==0xa6a271u);
         for(int x=0;x<frame_w;++x)
-            CHECK(slipped.is(g.data(),frame_w,x,y)==(g[static_cast<size_t>(y)*frame_w+x]==real(x,y)));
+            CHECK(is_floor(slipped,g,x,y)==(g[static_cast<size_t>(y)*frame_w+x]==real(x,y)));
     }
 }
 
@@ -1411,11 +1415,11 @@ static void test_battle_panel(){
     build_ram();
     viewer_law::Assets assets;font(assets);
     auto t=tracker();t.step=room::Step::choose_unit;
-    const int pw=192,ph=320,w=room::wide_page_w(pw),h=room::wide_page_h;
+    const int pw=192,w=room::wide_page_w(pw),h=room::wide_page_h;
     const auto draw=[&](const viewer_law::Assets* a){
-        std::vector<uint32_t> c(static_cast<size_t>(w)*h,0);room::render_wide(t,c.data(),pw,ph,nullptr,nullptr,nullptr,a);return c;
+        std::vector<uint32_t> c(static_cast<size_t>(w)*h,0);room::render_wide(t,c.data(),pw,nullptr,nullptr,nullptr,a);return c;
     };
-    std::vector<uint32_t> plain(static_cast<size_t>(w)*h,0);room::render_wide(t,plain.data(),pw,ph);
+    std::vector<uint32_t> plain(static_cast<size_t>(w)*h,0);room::render_wide(t,plain.data(),pw);
     CHECK(draw(nullptr)==plain);
     assets.words.language=Language::english;CHECK(draw(&assets)==plain);
     const auto adv=[&](const char* s){return room::wide_words::Pen{nullptr,0,0,assets}.width(s);};

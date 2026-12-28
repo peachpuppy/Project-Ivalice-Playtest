@@ -1,4 +1,5 @@
 // The self-check for jumps of the big world map, its dial and the region's name (dev_world_map_jump.hpp).
+#include "dev_world_map_scene.hpp"
 #include "dev_world_map_jump.hpp"
 #include "dev_world_map_zoom.hpp"
 #include <cstdio>
@@ -36,10 +37,10 @@ struct Pictures {
     }
 };
 
-void a_map_that_stops_at_its_west_end_is_no_jump() {
+void a_map_that_stops_at_its_ends_is_no_jump() {
     Pictures pictures;
-    for (int left = -80; left <= 0; left += 16) { // the player walks west; 16 columns a picture is fast
-        CHECK(pictures.map_step(landmark(left, dev_ui::overworld_shift(left, extra))) == 0);
+    for (int left = -152; left <= 0; left += 16) { // the player walks west; 16 columns a picture is fast
+        CHECK(pictures.map_step(landmark(left, dev_ui::overworld_shift(left, left + dev_ui::world_map_columns, extra))) == 0);
     }
 }
 
@@ -102,7 +103,7 @@ void other_pieces_and_missing_pictures_are_not_compared() {
 } // namespace
 
 int main() {
-    a_map_that_stops_at_its_west_end_is_no_jump();
+    a_map_that_stops_at_its_ends_is_no_jump();
     a_map_that_changes_its_place_at_once_is_named();
     the_step_from_an_area_map_is_named();
     a_way_that_follows_the_size_is_no_jump();

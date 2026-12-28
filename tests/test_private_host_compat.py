@@ -12,6 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 import build_private_dev_boot as builder
 import prepare_dev_audio_source as audio
+import prepare_dev_video_source as video
 import prepare_private_run_limits as limits
 from private_dev_host_compat import LEGACY_REPORTER, WIDE_REPORTER, REPORTER_MIGRATION, migrate_success_reporter
 from dev_boot_build_inputs import prepared_build_inputs
@@ -42,6 +43,13 @@ class HostCompatibilityTests(unittest.TestCase):
                             COMPILED_SHA256=audio.sha256(b'int new_mixer;\n'),
                             MIXER_EDITS=((b'old_mixer',b'new_mixer'),))
         pins.start();self.addCleanup(pins.stop)
+        # The configure step stages both backends. Keep the real identity checks for these invented sources.
+        (self.upstream / video.SOURCE).write_bytes(b'int old_renderer;\r\n')
+        video_pins = patch.multiple(video, SOURCE_LF_SHA256=video.sha256(b'int old_renderer;\n'),
+                                    COMPILED_SHA256=video.sha256(b'int new_renderer;\n'),
+                                    VIDEO_EDITS=((b'old_renderer', b'new_renderer'),))
+        video_pins.start()
+        self.addCleanup(video_pins.stop)
 
     def compile(self,command,**kwargs):
         self.invocations.append(command)
@@ -54,7 +62,9 @@ class HostCompatibilityTests(unittest.TestCase):
             executable.parent.mkdir(parents=True,exist_ok=True)
             executable.write_bytes(b'AUTHORED MOCK COMPILER OUTPUT - NEVER EXECUTED')
         else:
-            audio.prepare(self.upstream,Path(command[command.index('-B')+1]))
+            build = Path(command[command.index('-B') + 1])
+            audio.prepare(self.upstream, build)
+            video.prepare(self.upstream, build)
         return SimpleNamespace(returncode=0)
 
     def build(self,label='native-build-01',compiler=None):
@@ -95,6 +105,8 @@ class HostCompatibilityTests(unittest.TestCase):
         self.assertEqual(record['status'],'COMPILED_NOT_RUN')
         self.assertEqual(record['audio_backend']['source_sha256'], audio.sha256(b'int old_mixer;\r\n'))
         self.assertEqual(record['audio_backend']['compiled_sha256'], audio.sha256(b'int new_mixer;\n'))
+        self.assertEqual(record['video_backend']['source_sha256'], video.sha256(b'int old_renderer;\r\n'))
+        self.assertEqual(record['video_backend']['compiled_sha256'], video.sha256(b'int new_renderer;\n'))
         self.assertEqual(record['source_migrations'],{'private_main.c':REPORTER_MIGRATION})
         for name,data in self.inputs.items():
             if name=='preparation.json':continue
@@ -127,6 +139,17 @@ class HostCompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'compiled mixer source differs'):
             self.build(compiler=change)
         self.assertFalse((self.package/'native-build-01/build.json').exists())
+
+    def test_changed_renderer_refuses_success_record(self):
+        def change(command, **kwargs):
+            result = self.compile(command, **kwargs)
+            if '--build' in command:
+                build = Path(command[command.index('--build') + 1])
+                (build / video.STAGED).write_bytes(b'changed')
+            return result
+        with self.assertRaisesRegex(ValueError, 'compiled 2D renderer source differs'):
+            self.build(compiler=change)
+        self.assertFalse((self.package / 'native-build-01/build.json').exists())
 
     def test_already_wide_profile_has_no_migration(self):
         self.inputs['private_main.c']=migrate_success_reporter(SOURCE)

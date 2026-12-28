@@ -126,13 +126,24 @@ static void check_reset_shuts_pages(){
         window.clan_transition.visible=window.dispatch.visible=true;window.unit_view.use=true;
         window.shop.active=window.fitting.active=window.fitting.tracking=true;
         window.held_card.assign(16,1u);window.held_family=viewer_card_owner::Family::shop;
+        window.last_single_box = {0, 0, 1280, 720};
+        CHECK(window.has_last_picture());
+    };
+    // Would a page keep the last picture, if there were one? (The reset itself throws the picture away.)
+    const auto keeps_a_picture = [&] {
+        const auto box = window.last_single_box;
+        window.last_single_box.w = 1;
+        const bool keeps = still_picture(&window);
+        window.last_single_box = box;
+        return keeps;
     };
     const auto shut=[&](){
         return !window.item_cards.visible && !window.selected_unit.visible && !window.party_equipment.visible && !window.ability_cards.visible &&
                !window.jobs_cards.visible && !window.fitting_cards.visible && !window.shop_cards.visible && !window.bazaar_cards.visible &&
                !window.new_item.page && !window.new_item.visible && !window.pub_cards.visible && !window.house_card.visible && !window.trials_visible &&
                !window.clan_transition.visible && !window.dispatch.visible && !window.unit_view.use &&
-               !window.shop.active && !window.fitting.active && !window.fitting.tracking && window.held_card.empty() && !still_picture(&window);
+               !window.shop.active && !window.fitting.active && !window.fitting.tracking && window.held_card.empty() &&
+               !window.has_last_picture() && !keeps_a_picture();
     };
     std::vector<uint32_t> upper(256u*192u,0xffffffu),lower=upper;
     uint64_t frame=100;
@@ -148,6 +159,38 @@ static void check_reset_shuts_pages(){
     open();show();CHECK(window.restart.on && shut()); // black after the white
     lower[5000]=0x00f8f8f8u;show();CHECK(!window.restart.on && shut()); // the first logo
 }
+
+// Loading a bare field must retire the old unit's panel before another click or repaint.
+static void check_load_over_battle_panel() {
+    const auto storage = std::make_unique<DevWindow>();
+    auto* window = storage.get();
+    widescreen(*window);
+    window->wide_w = 342;
+    window->shop_panel = true;
+    window->hud.battle_open = true;
+    window->fitting.tracking = true;
+    window->fitting.active = true;
+    window->bpage = {viewer_hud::law_slide_frames, true};
+    const RECT client{0, 0, 1280, 720};
+    const auto before = hud_plan(window, client);
+    CHECK(before.cover.w > 0);
+    viewer_battle_panel::update(window, merchant_show(window), before, client.right, client.bottom);
+    CHECK(viewer_battle_panel::is_visible(window, before));
+
+    dev_window_snapshot_loaded(window);
+    const auto restored = hud_plan(window, client);
+    CHECK(restored.wide.w > 0 && restored.cover.w == 0);
+    CHECK(!viewer_battle_panel::is_visible(window, restored));
+    CHECK(window->bpage_px.empty() && window->bpage_rect == viewer_layout::Rect{});
+    CHECK(!window->bpage.redraw && window->bpage.slide == 0);
+
+    // The tracker also serves the shop. A load outside battle must leave that owner alone.
+    window->hud.battle_open = false;
+    window->fitting.active = true;
+    dev_window_snapshot_loaded(window);
+    CHECK(window->fitting.active);
+}
+
 static void check_single(){
     HDC target=CreateCompatibleDC(nullptr);CHECK(target);
     BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
@@ -293,6 +336,31 @@ static void check_single(){
     const auto stacked_=std::make_unique<DevWindow>();DevWindow& stacked=*stacked_;CHECK(!single_screen(&stacked));
     stacked.pad_buttons=viewer_pad::VIEWER_HOST_INFO;update_buttons(&stacked);CHECK(!stacked.layout.info);
 }
+// A late Tab release must leave R2 active, even if Alt changed the release message.
+static void check_fast_forward_keys(DevWindow& window) {
+    window.pad_buttons = viewer_pad::PadMap{}.apply(viewer_pad::PAD_R2);
+    update_buttons(&window);
+    CHECK(window.pacing.mode == ViewerPacing::Mode::fast_forward);
+    SendMessageW(window.handle, WM_KEYUP, VK_TAB, 0);
+    CHECK(window.pacing.mode == ViewerPacing::Mode::fast_forward);
+    SendMessageW(window.handle, WM_SYSKEYUP, VK_TAB, 0);
+    CHECK(window.pacing.mode == ViewerPacing::Mode::fast_forward);
+
+    // A hidden window cannot take keyboard focus. Start the Tab hold directly.
+    window.pacing.press();
+    window.pad_buttons = 0;
+    update_buttons(&window);
+    CHECK(window.pacing.mode == ViewerPacing::Mode::fast_forward);
+    SendMessageW(window.handle, WM_KEYUP, VK_TAB, 0);
+    CHECK(window.pacing.mode == ViewerPacing::Mode::resume);
+
+    window.pad_buttons = viewer_pad::PadMap{}.apply(viewer_pad::PAD_R2);
+    update_buttons(&window);
+    window.pacing.press();
+    SendMessageW(window.handle, WM_KILLFOCUS, 0, 0);
+    CHECK(window.pacing.mode == ViewerPacing::Mode::resume);
+    CHECK(window.held == 0 && window.pad_buttons == 0);
+}
 // Menu bar and Settings > Controls on hidden windows (never shown, no game).
 static void check_menu_and_controls(){
     HINSTANCE instance=GetModuleHandleW(nullptr);
@@ -304,6 +372,7 @@ static void check_menu_and_controls(){
     HWND handle=CreateWindowExW(0,type.lpszClassName,L"",WS_OVERLAPPEDWINDOW,0,0,frame.right-frame.left,frame.bottom-frame.top,
                                 nullptr,window.menu,instance,&window);
     CHECK(handle);window.handle=handle;
+    check_fast_forward_keys(window);
     fit_client(handle,960,540);
     RECT client{};GetClientRect(handle,&client);
     CHECK(client.right==960 && client.bottom==540 && GetMenu(handle)==window.menu); // 16:9 picture kept exactly
@@ -504,6 +573,7 @@ int main(){
     check_menu_and_controls();
     check_notice_on_title();
     check_reset_shuts_pages();
+    check_load_over_battle_panel();
     check_single();
     check_stylus();
     check_pixel_coverage();

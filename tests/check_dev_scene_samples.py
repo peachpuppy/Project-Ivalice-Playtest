@@ -24,7 +24,7 @@ def check(value):
     checks+=1
     if not value:raise AssertionError('scene capture check %d failed'%checks)
 
-def run(label,frames=None,count=5,existing=False):
+def run(label, frames=None, count=5, existing=False, checkpoint=None):
     directory=root/label
     env=os.environ.copy()
     for variable in ('IVALICE_DEV_CAPTURE_FRAMES','IVALICE_DEV_CAPTURE_FRAME_DIR','IVALICE_DEV_FRAME_DIR',
@@ -35,7 +35,14 @@ def run(label,frames=None,count=5,existing=False):
         env['IVALICE_DEV_CAPTURE_FRAME_DIR']=str(directory)
     if existing:
         directory.mkdir();(directory/'preserved.txt').write_text('authored sentinel')
-    result=subprocess.run([str(exe),str(count)],env=env,capture_output=True,text=True,timeout=10)
+    argument = str(count)
+    if checkpoint is not None:
+        argument = 'checkpoint'
+        env['IVALICE_DEV_CHECKPOINT_FRAME_DIR'] = str(checkpoint)
+        env['IVALICE_DEV_WIDE'] = '0'
+        env['IVALICE_DEV_RENDER_SCALE'] = '1'
+        env['IVALICE_DEV_SPRITE_DUMP'] = '0'
+    result = subprocess.run([str(exe), argument], env=env, capture_output=True, text=True, timeout=10)
     return directory,result
 
 directory,result=run('ordered','5,1,3')
@@ -60,6 +67,17 @@ for index,value in enumerate(('0','1,1','-1','1,','1,,2','1 2','1844674407370955
     check(result.returncode==86 and not directory.exists())
 directory,result=run('existing','1',existing=True)
 check(result.returncode==86 and (directory/'preserved.txt').read_text()=='authored sentinel')
+
+# A checkpoint uses the first finished picture. Later requests leave it intact while sampling continues.
+checkpoint = root / 'checkpoint'
+samples, result = run('checkpoint-samples', '2,1', checkpoint=checkpoint)
+check(result.returncode == 0)
+check(re.findall(r'DEV_CHECKPOINT_FRAME_CAPTURED frame=([0-9]+)', result.stderr) == ['1'])
+check({path.name for path in checkpoint.iterdir()} == {'top.bmp', 'bottom.bmp'})
+for name in ('top.bmp', 'bottom.bmp'):
+    saved = (checkpoint / name).read_bytes()
+    check(saved == (samples / 'frame-1' / name).read_bytes())
+    check(saved != (samples / 'frame-2' / name).read_bytes())
 
 check(runner.capture_frame_list('10124,9710,9900')==[9710,9900,10124])
 for value in ('', '0', '1,1', '-1', '1,', '1,,2', ' 1', '1.0', '18446744073709551616', '9'*5000, ','.join(str(n) for n in range(1,10))):

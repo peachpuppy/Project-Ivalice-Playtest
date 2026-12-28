@@ -175,10 +175,10 @@ constexpr int description_x = 130;
 
 // How many columns of the item's kind stand on one line under the list: "Broadsword (2-H) / * Earth" takes two. The
 // sign of an element belongs to the word behind it. is_letter tells the letters of the DS line from its ground.
+// kind_columns: the room on our page.
 template <class IsLetter>
-int columns_of_kind(Screen screen, Rect line, IsLetter is_letter) {
+int columns_of_kind(Screen screen, Rect line, IsLetter is_letter, int kind_columns = kind_end_x - kind_x) {
     constexpr int word_space = 3;
-    constexpr int kind_columns = kind_end_x - kind_x;
     const auto has_letter = [&](int column) {
         for (int row = 0; row < line.h; ++row) {
             if (is_letter(viewer_shop::px(screen, line.x + column, line.y + row))) {

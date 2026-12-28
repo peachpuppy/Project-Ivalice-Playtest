@@ -24,12 +24,11 @@ using viewer_clan::height;
 constexpr uint32_t clear=0xffffffffu;  // not drawn: the live picture shows
 constexpr uint32_t outside=0xff000000u; // a point beyond the picture
 constexpr int shift=width-256;         // 128 new columns between the titles and the numbers
-constexpr int bar_y=6,panel_y=30,panel_h=153,heading_y=34,rows_y=50,pitch=18;
+constexpr int bar_y=6,panel_y=30,panel_h=153,heading_y=34,pitch=18;
 // DS rows are 16 apart; the card grid is 12% finer than the picture, so 18 keeps their height.
 constexpr int list_rows=7,row_top=44,row_step=16;
-constexpr uint32_t bar=0x752c24,bar_lit=0x863c28,panel_ink=0xa24d38,rim_outer=0xbe7d41,rim_inner=0xb66141,
+constexpr uint32_t bar=0x752c24,panel_ink=0xa24d38,rim_outer=0xbe7d41,rim_inner=0xb66141,
                    heading_band=0x4d1c1c,heading_ink=0xc78665,pill_rim=0xcf653c,pill=0xff7d4d;
-constexpr int scroll_x=367,scroll_top=49,scroll_bottom=179;
 
 // The picture the card reads, in DS lower-screen coordinates. The pages slide in and out over the lower screen's
 // top and bottom edge, so it shows every step of the way (`side`: extra columns at both edges, for the tests).
@@ -38,8 +37,6 @@ struct Src {
     int stride=256,side=0;
     bool ok(int x,int y) const{return p && y>=0 && y<192 && x+side>=0 && x+side<stride;}
     uint32_t at(int x,int y) const{return ok(x,y)?p[static_cast<size_t>(y)*stride+x+side]&0xffffffu:outside;}
-    int left() const{return -side;}
-    int right() const{return stride-side;}
 };
 // Where a piece is compared with its settled place (DS pixels), and that move on the card grid.
 struct Off {
@@ -199,7 +196,6 @@ inline int list_row(const Src& s,Off o={true,0,0}){
     }
     return -1;
 }
-inline int list_row(const uint32_t* lower){return list_row(Src{lower,256,0});}
 inline void panel(Canvas& c,int x,int y,int w,int h){
     rounded(c,x,y,w,h,3,0x040408);
     rounded(c,x+1,y+1,w-2,h-2,2,rim_outer);
@@ -228,7 +224,6 @@ inline bool notice_page(const Src& s){
     }
     return heading_count(s,140,252,7,13)>30;
 }
-inline bool notice_page(const uint32_t* lower){return notice_page(Src{lower,256,0});}
 // The kinds of this page's parts in game memory (dev_page_parts.hpp). The Clan Menu opens the same page for a quest of its
 // lists and for an article (dev_clan_quest_text.hpp).
 constexpr uint32_t notice_page_part = 0x0213cc28u, notice_header_part = 0x0213921cu, notice_text_part = 0x0213b45cu;

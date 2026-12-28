@@ -8,7 +8,9 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -19,6 +21,133 @@ import build_from_rom as B  # noqa: E402
 import build_private_dev_boot as builder  # noqa: E402
 import split_cpu0_body as S  # noqa: E402
 from dev_boot_build_inputs import prepared_build_inputs  # noqa: E402
+
+
+class RecipeArchive(unittest.TestCase):
+    def test_one_read_and_no_rewind(self):
+        files = {'a.txt': b'first', 'b.txt': b'second', 'empty.txt': b''}
+        archive = B.R.deterministic_tar(files)
+        manifest = {'archive': 'sample.tar.xz', 'archive_sha256': B.R.sha256(archive),
+                    'files': {name: {'kind': 'text'} for name in files},
+                    'banks': []}
+        # A forward-only reader catches a second pass even when the entire test archive fits in memory.
+        stream = tarfile.open(fileobj=io.BytesIO(archive), mode='r|xz')
+        with patch.object(Path, 'read_bytes', return_value=archive) as read, \
+             patch.object(tarfile, 'open', return_value=stream):
+            self.assertEqual(B.read_recipe_archive(Path('recipe'), manifest), files)
+        read.assert_called_once()
+
+    def test_bad_digest_stops_before_decompression(self):
+        manifest = {'archive': 'sample.tar.xz', 'archive_sha256': B.R.sha256(b'expected')}
+        with patch.object(Path, 'read_bytes', return_value=b'changed'), patch.object(B.R, 'read_tar') as unpack:
+            with self.assertRaisesRegex(SystemExit, 'recipe archive differs from its manifest'):
+                B.read_recipe_archive(Path('recipe'), manifest)
+        unpack.assert_not_called()
+
+    def test_later_member_still_requires_a_plain_file_name(self):
+        archive = B.R.deterministic_tar({'a.txt': b'first', 'folder/b.txt': b'second'})
+        with self.assertRaisesRegex(ValueError, 'unexpected recipe archive member'):
+            B.R.read_tar(archive)
+
+    def test_duplicate_name_cannot_replace_an_earlier_file(self):
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode='w:xz') as tar:
+            for content in (b'first', b'second'):
+                info = tarfile.TarInfo('same.txt')
+                info.size = len(content)
+                tar.addfile(info, io.BytesIO(content))
+        with self.assertRaisesRegex(ValueError, 'duplicate recipe archive member'):
+            B.R.read_tar(buffer.getvalue())
+
+    def test_invalid_flat_member_names(self):
+        for name in ('C:sample.txt', 'sample.txt:note', 'file.', 'file ', 'line\nbreak'):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'unexpected recipe archive member'):
+                B.R.read_tar(B.R.deterministic_tar({name: b''}))
+
+    def test_archive_contains_exactly_text_and_referenced_patches(self):
+        manifest = {'archive': 'sample.tar.xz',
+                    'files': {'a.txt': {'kind': 'text'}, 'a.c': {'kind': 'translate'}},
+                    'banks': [{'files': {'a.c': {'patch': 'a.patch.json'}}}]}
+
+        def read(files):
+            data = B.R.deterministic_tar(files)
+            with patch.object(Path, 'read_bytes', return_value=data):
+                return B.read_recipe_archive(Path('recipe'), dict(manifest, archive_sha256=B.R.sha256(data)))
+
+        exact = {'a.txt': b'first', 'a.patch.json': b'[]'}
+        self.assertEqual(read(exact), exact)
+        for name in exact:
+            with self.subTest(name=name), self.assertRaisesRegex(SystemExit, 'recipe archive missing member'):
+                read({k: v for k, v in exact.items() if k != name})
+        with self.assertRaisesRegex(SystemExit, 'unexpected recipe archive member'):
+            read({**exact, 'unused.txt': b''})
+
+
+class CachedTranslation(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.source = self.root / 'mirror'
+        self.source.mkdir()
+        self.rom = self.root / 'sample.bin'
+        self.rom.write_bytes(b'input')
+        self.outputs = {'unit.c': b'int run(void) { return 1; }', 'unit.h': b'int run(void);'}
+        self.bank = {'bank': 'unit', 'files': dict.fromkeys(self.outputs, {}), 'config': 'options', 'bin': 'input'}
+        files = {'input': {'kind': 'rom', 'offset': 0, 'length': 5, 'sha256': B.R.sha256(b'input')},
+                 'options': {'kind': 'text', 'sha256': B.R.sha256(b'options')}}
+        for name, data in self.outputs.items():
+            (self.source / name).write_bytes(data)
+            files[name] = {'kind': 'translate', 'bank': 'unit', 'sha256': B.R.sha256(data)}
+        self.manifest = {'pre_package': 'before', 'package': 'after', 'files': files, 'banks': [self.bank],
+                         'stitch': {'counts': [], 'options': []}, 'stitched': {}}
+
+    def prepare(self):
+        def stitch(command, **options):
+            source = Path(command[command.index('--package') + 1])
+            target = Path(command[command.index('--out') + 1])
+            shutil.copytree(source, target)
+            return SimpleNamespace(returncode=0)
+
+        with patch.object(B.R, 'load_manifest', return_value=self.manifest), \
+             patch.object(B, 'read_recipe_archive', return_value={'options': b'options'}), \
+             patch.object(B.R, 'verify_rom', return_value=b'') as verify, patch.object(B, 'say'), \
+             patch.object(B, 'translate', return_value=self.outputs) as translate, \
+             patch.object(B.subprocess, 'run', side_effect=stitch):
+            _, final = B.regenerate(self.root, self.rom, self.root, Path('translator'), self.root / 'out',
+                                    1, cached_source=self.source)
+        self.assertEqual(verify.call_count, 2)
+        for name, data in self.outputs.items():
+            self.assertEqual((final / name).read_bytes(), data)
+        return translate.call_count
+
+    def test_exact_translation_needs_no_translator_and_uses_independent_files(self):
+        self.assertEqual(self.prepare(), 0)
+        (self.source / 'unit.c').write_bytes(b'changed')
+        before = self.root / 'out/DevBoot/before/unit.c'
+        self.assertEqual(before.read_bytes(), self.outputs['unit.c'])
+
+    def test_same_size_stale_header_retranslates_the_bank(self):
+        (self.source / 'unit.h').write_bytes(b'int old(void);')
+        self.assertEqual(self.prepare(), 1)
+
+    def test_missing_header_retranslates_the_bank(self):
+        (self.source / 'unit.h').unlink()
+        self.assertEqual(self.prepare(), 1)
+
+    def test_link_to_identical_bytes_retranslates_the_bank(self):
+        header = self.source / 'unit.h'
+        header.rename(self.root / 'other')
+        try:
+            header.symlink_to(self.root / 'other')
+        except OSError:
+            self.skipTest('links unavailable')
+        self.assertEqual(self.prepare(), 1)
+
+    def test_changed_input_still_stops_before_reusing_a_translation(self):
+        self.rom.write_bytes(b'other')
+        with self.assertRaisesRegex(SystemExit, 'MISMATCH input'):
+            self.prepare()
 
 
 class CompileCommand(unittest.TestCase):
@@ -163,6 +292,67 @@ class VersionChange(unittest.TestCase):
 @unittest.skipIf(os.name == 'nt' or not shutil.which('bash'), 'setup.sh runs on Linux')
 class StoppedSetup(unittest.TestCase):
     """What the player reads when Setup stops (why_stopped in tools/launcher/linux/setup.sh)."""
+    def test_full_compiler_counter_does_not_announce_linking(self):
+        script = (ROOT / 'tools/launcher/linux/setup.sh').read_text()
+        start = script.index('while kill -0 "$BUILDER"')
+        loop = script[start:script.index('\ndone\n', start) + 6]
+        harness = """
+BUILDER=1
+BUILD=build
+LOG=setup.log
+build_log=build/DevBoot/startup-1/native-build-01/build.log
+STARTED=0
+LAST=0
+SHOWN=''
+elapsed=0
+date() { echo "$elapsed"; }
+say() { echo "$*"; }
+cache_line() { :; }
+kill() { (( elapsed <= 140 )); }
+wait_for_progress() {
+    elapsed=$((elapsed + 20))
+    if (( elapsed == 60 )); then
+        echo '[100%] Building CXX object another.o' >> "$build_log"
+    elif (( elapsed == 120 )); then
+        echo '[100%] Linking CXX executable ivalice_dev_boot' >> "$build_log"
+    elif (( elapsed == 140 )); then
+        echo '12:02:20 built /tmp/still compiling/ivalice_dev_boot' >> "$LOG"
+    fi
+}
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            folder = root / 'build' / 'DevBoot' / 'startup-1' / 'native-build-01'
+            folder.mkdir(parents=True)
+            (folder / 'build.log').write_text('[ 95%] Building C object large.o\n')
+            (root / 'setup.log').write_text('12:00:00 compiling (this takes a while)\n')
+            result = subprocess.run(['bash', '-c', harness + loop], cwd=root,
+                                    capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout.splitlines(), [
+                '  0 min: Compiling the game. Some files take several minutes.',
+                '  1 min: Still working. Please keep this window open.',
+                '  2 min: Linking the game.',
+                '  2 min: Finishing setup.',
+            ])
+
+    def test_progress_wait_checks_for_completion_between_updates(self):
+        script = (ROOT / 'tools/launcher/linux/setup.sh').read_text()
+        start = script.index('wait_for_progress() {')
+        function = script[start:script.index('\n}\n', start) + 3]
+        harness = """
+BUILDER=123
+elapsed=0
+kill() { [[ $1 == -0 && $2 == "$BUILDER" && $elapsed -lt $limit ]]; }
+sleep() { elapsed=$((elapsed + $1)); }
+limit=$1
+wait_for_progress
+echo "$elapsed"
+"""
+        for runtime in (0, 1, 7, 20, 35):
+            result = subprocess.run(['bash', '-eu', '-c', function + harness, 'test', str(runtime)],
+                                    check=True, capture_output=True, text=True)
+            self.assertEqual(int(result.stdout), min(runtime, 20))
+
     def reason(self, log, compile='', ours=True, cache=True, code=1, work=()):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -198,6 +388,33 @@ class StoppedSetup(unittest.TestCase):
         for text in (self.reason('OSError: [Errno 28] No space left on device\n'),
                      self.reason('compile failed\n', 'as: x.o: No space left on device\n')):
             self.assertIn('Reason: the disk is full.', text)
+            self.assertIn('10 GB', text)
+
+    def test_busy_cache_is_not_offered_for_deletion(self):
+        text = self.reason('another setup is using /cache. Wait until it is done and run Setup again\n')
+        self.assertIn('Leave the cache in place', text)
+        self.assertNotIn('delete', text.lower())
+
+    def test_space_warning_is_advisory(self):
+        script = (ROOT / 'tools/launcher/linux/setup.sh').read_text()
+        start = script.index('warn_if_low_space() {')
+        function = script[start:script.index('\n}\n', start) + 3]
+        harness = """
+say() { echo "$*"; }
+free=$1
+df() {
+    [[ "$free" != unavailable ]] || return 1
+    echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'
+    echo "test 20000000 10 $free 1% /folder with spaces"
+}
+warn_if_low_space '/folder with spaces'
+echo continued
+"""
+        for available in ('0', '9765624', '9765625', '20000000', 'unavailable', 'unknown'):
+            result = subprocess.run(['bash', '-euo', 'pipefail', '-c', function + harness, 'test', available],
+                                    check=True, text=True, capture_output=True)
+            self.assertEqual('Space warning:' in result.stdout, available in ('0', '9765624'))
+            self.assertTrue(result.stdout.endswith('continued\n'))
 
     def test_a_build_stopped_from_outside(self):
         outside = 'Reason: the build was stopped from outside.'
@@ -228,6 +445,48 @@ class StoppedSetup(unittest.TestCase):
 
 
 class SetupCache(unittest.TestCase):
+    def test_upgrade_only_adopts_recognized_default_settings(self):
+        old = 'compiler version\n'
+        current = old + B.DEFAULT_SETTINGS
+        with tempfile.TemporaryDirectory() as tmp, patch.object(B.shutil, 'which', side_effect=lambda name: '/usr/bin/' + name):
+            work = Path(tmp)
+            cache = work / 'build/CMakeCache.txt'
+            cache.parent.mkdir()
+            self.assertFalse(B.compiler_matches(old, current, work))
+            defaults = ('CMAKE_C_COMPILER:FILEPATH=/usr/bin/cc\n'
+                        'CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/c++\n'
+                        'CMAKE_C_FLAGS:STRING=\nCMAKE_CXX_FLAGS:STRING=\n'
+                        'CMAKE_EXE_LINKER_FLAGS:STRING=\nCMAKE_GENERATOR:INTERNAL=Unix Makefiles\n')
+            cache.write_text(defaults)
+            self.assertTrue(B.compiler_matches(old, current, work))
+            self.assertFalse(B.compiler_matches(old, 'different\n' + B.DEFAULT_SETTINGS, work))
+            for change in ('CMAKE_C_FLAGS:STRING=-DVALUE=1', 'CMAKE_CXX_COMPILER:FILEPATH=/custom/c++',
+                           'CMAKE_TOOLCHAIN_FILE:FILEPATH=/custom/toolchain.cmake'):
+                cache.write_text(defaults + change + '\n')
+                self.assertFalse(B.compiler_matches(old, current, work))
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_only_build_settings_invalidate_the_default_cache(self):
+        self.assertIsNone(B.build_settings_identity())
+        os.environ['IVALICE_JOBS'] = '4'
+        self.assertIsNone(B.build_settings_identity())
+        for key in ('CC', 'CXX', 'CFLAGS', 'CXXFLAGS', 'LDFLAGS', 'CMAKE_TOOLCHAIN_FILE',
+                    'CMAKE_GENERATOR', 'CMAKE_GENERATOR_PLATFORM', 'CMAKE_GENERATOR_TOOLSET'):
+            with self.subTest(key=key), patch.dict(os.environ, {key: 'private-setting-one'}):
+                stamp = B.build_settings_identity()
+                self.assertRegex(stamp, r'^[0-9a-f]{64}$')
+                os.environ[key] = 'private-setting-two'
+                self.assertNotEqual(B.build_settings_identity(), stamp)
+
+    def test_explicit_compiler_changed_in_place(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            driver = Path(tmp) / 'custom cc'
+            driver.write_bytes(b'first')
+            with patch.dict(os.environ, {'CC': '"' + str(driver) + '" -m64'}, clear=True):
+                stamp = B.build_settings_identity()
+                driver.write_bytes(b'second')
+                self.assertNotEqual(B.build_settings_identity(), stamp)
+
     def test_sync_keeps_unchanged_files_untouched(self):
         with tempfile.TemporaryDirectory() as temporary:
             src, dst = Path(temporary) / 'src', Path(temporary) / 'dst'
@@ -321,6 +580,188 @@ class SetupCache(unittest.TestCase):
         command = seen[0]
         self.assertEqual(Path(command[2]), Path('cache/repo/tools/build_private_dev_boot.py'))
         self.assertEqual(command[command.index('--workspace') + 1], str(Path('cache/work')))
+
+
+@unittest.skipUnless(sys.platform.startswith('linux'), 'Linux setup cache lock')
+class InterruptedSetup(unittest.TestCase):
+    # Use a real wrapper process and a stand-in build that never invokes a compiler.
+    wrapper = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import build_from_rom as setup
+setup.compiler_identity = lambda: 'test'
+cache = Path('cache')
+with setup.open_cache(cache) as lock:
+    setup.compile_package(Path('.'), Path('.'), Path('.'), repo=Path('.'),
+                          workspace=cache / 'work', cache_lock=lock)
+"""
+    builder = """
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+def stop(signum, frame):
+    Path('stopped').touch()
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, stop)
+work = Path('cache/work')
+work.mkdir()
+(work / 'BUILD_IN_PROGRESS').touch()
+if Path('compiler.py').exists():
+    subprocess.Popen([sys.executable, 'compiler.py'], close_fds=True)
+    while not Path('compiler-ready').exists():
+        time.sleep(0.01)
+    if Path('kill-builder').exists():
+        import os
+        os.kill(os.getpid(), signal.SIGKILL)
+    if Path('crash').exists():
+        import os
+        os._exit(23)
+(work / 'active').touch()
+for _ in range(500):
+    if Path('release').exists():
+        break
+    time.sleep(0.02)
+Path('done').touch()
+"""
+    compiler = """
+from pathlib import Path
+import signal
+import time
+def stop(signum, frame):
+    time.sleep(0.3)
+    Path('compiler-finished').touch()
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, stop)
+Path('compiler-ready').touch()
+time.sleep(8)
+"""
+
+    stubborn_compiler = """
+import fcntl
+from pathlib import Path
+import signal
+import time
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with Path('compiler.lock').open('w') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    Path('compiler-ready').touch()
+    deadline = time.monotonic() + 12
+    while Path('kill-builder').exists() and time.monotonic() < deadline:
+        if Path('release').exists():
+            break
+        time.sleep(0.02)
+    else:
+        if Path('kill-builder').exists():
+            Path('compiler-exited-normally').touch()
+"""
+
+    def wait_for(self, path):
+        deadline = time.monotonic() + 5
+        while not path.exists():
+            if time.monotonic() > deadline:
+                self.fail('timed out waiting for ' + path.name)
+            time.sleep(0.02)
+
+    @patch.object(B, 'compiler_identity', return_value='test')
+    def test_lost_wrapper_does_not_expose_a_live_workspace(self, identity):
+        self.interrupt_build(force=True)
+
+    @patch.object(B, 'compiler_identity', return_value='test')
+    def test_launcher_stop_reaches_the_builder(self, identity):
+        self.interrupt_build(force=False)
+
+    def test_failed_builder_does_not_leave_a_compiler_writing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'tools').mkdir()
+            (root / 'compiler.py').write_text(self.compiler)
+            (root / 'tools/build_private_dev_boot.py').write_text(self.builder)
+            (root / 'crash').touch()
+            result = subprocess.run([sys.executable, '-B', '-c', self.wrapper, str(ROOT / 'tools')],
+                                    cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                    text=True, timeout=15)
+            self.assertIn('compile failed', result.stderr)
+            self.assertTrue((root / 'compiler-finished').exists())
+
+    def test_killed_builder_stops_compiler_that_ignores_termination(self):
+        import fcntl
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'tools').mkdir()
+            (root / 'tools/build_private_dev_boot.py').write_text(self.builder)
+            (root / 'compiler.py').write_text(self.stubborn_compiler)
+            (root / 'kill-builder').touch()
+            command = [sys.executable, '-B', '-c', self.wrapper, str(ROOT / 'tools')]
+            try:
+                # A pipe inherited by the compiler could hide its survival by delaying run() until it exits.
+                with (root / 'errors').open('w') as errors:
+                    result = subprocess.run(command, cwd=root, stdout=subprocess.DEVNULL, stderr=errors, timeout=8)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('compile failed', (root / 'errors').read_text())
+                self.assertTrue((root / 'compiler-ready').exists())
+                # SIGKILL delivery is asynchronous. The kernel drops the lock even if the child is a zombie.
+                with (root / 'compiler.lock').open() as lock:
+                    deadline = time.monotonic() + 1
+                    while True:
+                        try:
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            if time.monotonic() >= deadline:
+                                self.fail('compiler still running after its builder was killed')
+                            time.sleep(0.02)
+                self.assertFalse((root / 'compiler-exited-normally').exists())
+            finally:
+                (root / 'release').touch()
+
+    def interrupt_build(self, force):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cache = root / 'cache'
+            (root / 'tools').mkdir()
+            if not force:
+                (root / 'compiler.py').write_text(self.compiler)
+            (root / 'tools/build_private_dev_boot.py').write_text(self.builder)
+            command = [sys.executable, '-B', '-c', self.wrapper, str(ROOT / 'tools')]
+            with subprocess.Popen(command, cwd=root, stdout=subprocess.DEVNULL) as wrapper:
+                started = False
+                try:
+                    self.wait_for(cache / 'work/active')
+                    started = True
+                    if force:
+                        wrapper.kill()
+                    else:
+                        wrapper.terminate()
+                    wrapper.wait(timeout=5)
+                    if force:
+                        with self.assertRaisesRegex(SystemExit, 'another setup'):
+                            B.open_cache(cache).close()
+                    else:
+                        self.assertTrue((root / 'stopped').exists())
+                        self.assertTrue((root / 'compiler-finished').exists())
+                    self.assertTrue((cache / 'work/active').exists())
+                finally:
+                    (root / 'release').touch()
+                    if wrapper.poll() is None:
+                        wrapper.kill()
+                    if started and not (root / 'stopped').exists():
+                        self.wait_for(root / 'done')
+            # The process may still be exiting after it wrote its final marker.
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    B.open_cache(cache).close()
+                    break
+                except SystemExit as error:
+                    if 'another setup' not in str(error) or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.02)
+            self.assertFalse((cache / 'work').exists())
 
 
 class Heartbeat(unittest.TestCase):

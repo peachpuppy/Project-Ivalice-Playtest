@@ -4,7 +4,15 @@
 // Every box here is where the DS draws it: dumps made before Dec 21, 2026 have each
 // edge right of the screen centre one pixel too far left, and were corrected.
 #include "dev_ui_glide.hpp"
+#include "dev_area_map_frame.hpp"
+#include "dev_area_map_panel.hpp"
+#include "dev_map_dial.hpp"
+#include "dev_ui_bar_ends.hpp"
+#include "dev_ui_haze.hpp"
+#include "dev_ui_layer_beyond.hpp"
+#include "dev_ui_roster_pieces.hpp"
 #include "dev_ui_shift.hpp"
+#include "dev_world_map_scene.hpp"
 #include "dev_ui_windows.hpp"
 #include "dev_story_edge.hpp"
 #include <array>
@@ -34,7 +42,7 @@ static void run(const std::vector<std::vector<Card>>& parts,std::vector<Card>& a
 static void a_piece_without_height_has_no_tile_below_it(){
     std::vector<Card> pieces=header_bar;
     Card shrunk_away{100,20,116,19};
-    shrunk_away.tex=0x1cc;
+    shrunk_away.texture=0x1cc;
     pieces.push_back(shrunk_away);
     Card twin=shrunk_away; // two of them must not find each other either
     pieces.push_back(twin);
@@ -49,11 +57,11 @@ static void a_piece_without_height_has_no_tile_below_it(){
 static void a_picture_drawn_twice_is_searched_once(){
     constexpr int rows=60;
     Card behind{0,100,255,170}; // a bar that the picture ends inside of
-    behind.tex=0x2e7;
+    behind.texture=0x2e7;
     std::vector<Card> pieces{behind};
     for(int row=0;row<rows;++row){
         Card tile{100,100+row,131,100+row};
-        tile.tex=0x1cc;
+        tile.texture=0x1cc;
         pieces.push_back(tile);
         pieces.push_back(tile);
     }
@@ -72,13 +80,13 @@ static void a_full_list_of_small_tiles_takes_no_time() {
     std::vector<Card> pieces;
     for (int bar = 0; bar < bar_count; ++bar) {
         Card behind{-20, 5 * bar, 275, 50 + 15 * bar};
-        behind.tex = 0x2e7;
+        behind.texture = 0x2e7;
         pieces.push_back(behind);
     }
     while (static_cast<int>(pieces.size()) < dev_ui::max_cards) {
         const int row = static_cast<int>(pieces.size()) % rows;
         Card tile{100, row, 131, row};
-        tile.tex = 0x1cc;
+        tile.texture = 0x1cc;
         pieces.push_back(tile);
     }
     static dev_ui::Result result;
@@ -98,13 +106,13 @@ static void description_letters_stay_in_their_words(){
     constexpr int panel_depth=321024;
     const auto letter=[](int x,int y,int depth){
         Card card{x,y,x+15,y+15};
-        card.tex=letters;
-        card.z=depth;
+        card.texture=letters;
+        card.depth=depth;
         return card;
     };
     Card middle{5,117,250,179};
-    middle.tex=panel;
-    middle.z=panel_depth;
+    middle.texture=panel;
+    middle.depth=panel_depth;
     std::vector<Card> page={middle};
     for(int x:{30,34,39,43,47})page.push_back(letter(x,159,description_depth));
     const size_t first_footer_letter=page.size();
@@ -123,7 +131,7 @@ static void a_line_of_text_as_wide_as_the_screen_stays() {
         std::vector<Card> line;
         for (int x = first_letter; x <= last_letter; x += 5) {
             Card card{x, 171, x + 15, 186};
-            card.tex = 0x430b;
+            card.texture = 0x430b;
             line.push_back(card);
         }
         return line;
@@ -141,7 +149,7 @@ static void a_line_of_text_as_wide_as_the_screen_stays() {
     CHECK(result.dx[0] == 43);
 
     std::vector<Card> stripe = {{0, 95, 197, 95}}; // one row high: a small area, but no letters
-    stripe[0].tex = 0x1c8;
+    stripe[0].texture = 0x1c8;
     dev_ui::plan(stripe.data(), 1, 43, result);
     CHECK(result.dx[0] == -43);
     std::puts("dev_ui_shift: a line of text as wide as the screen stays PASS");
@@ -155,8 +163,8 @@ static void a_box_that_opens_stays_in_one_piece() {
     constexpr int banner_shift = 27;
     const auto card = [](int left, int top, int right, int bottom, uint32_t picture, int depth) {
         Card made{left, top, right, bottom};
-        made.tex = picture;
-        made.z = depth;
+        made.texture = picture;
+        made.depth = depth;
         return made;
     };
     // The game draws a box in nine pieces: its corners, its edges and the middle.
@@ -172,12 +180,12 @@ static void a_box_that_opens_stays_in_one_piece() {
         return page;
     };
 
-    dev_ui::Memory memory;
-    memory.card[0] = {28, 64, 165, 127, banner_picture, banner_shift, 0, 0};
-    memory.n = 1;
+    dev_ui::LastPicture memory;
+    memory.cards[0] = {28, 64, 165, 127, banner_picture, banner_shift, 0, 0};
+    memory.count = 1;
     for (const Card& piece : page_with_box(107, 132, 146, 141, 1)) {
-        if (piece.tex == box_picture) {
-            memory.card[static_cast<size_t>(memory.n++)] = {piece.x0, piece.y0, piece.x1, piece.y1, piece.tex, 0, 0, 0};
+        if (piece.texture == box_picture) {
+            memory.cards[static_cast<size_t>(memory.count++)] = {piece.x0, piece.y0, piece.x1, piece.y1, piece.texture, 0, 0, 0};
         }
     }
 
@@ -199,23 +207,23 @@ static void a_waiting_window_leaves_as_a_whole(){
     constexpr int old_place=43;
     const auto piece=[](int x0,int y0,int x1,int y1,uint32_t picture){
         Card card{x0,y0,x1,y1};
-        card.tex=picture;
+        card.texture=picture;
         return card;
     };
-    const auto show=[](const std::vector<Card>& page,int planned,dev_ui::Memory& memory,dev_ui::Result& result){
+    const auto show=[](const std::vector<Card>& page,int planned,dev_ui::LastPicture& memory,dev_ui::Result& result){
         for(size_t i=0;i<page.size();++i){
-            result.root[i]=0;
+            result.group[i]=0;
             result.bar[i]=false;
             result.dx[i]=planned;
         }
         dev_ui::glide(page.data(),static_cast<int>(page.size()),result,memory);
     };
-    dev_ui::Memory memory;
+    dev_ui::LastPicture memory;
     dev_ui::Result result{};
     std::vector<Card> page={piece(60,40,200,130,panel)};
     show(page,old_place,memory,result);
     // The text is written while the window already waits, so every letter has waited for another time.
-    for(int frame=0;frame<dev_ui::patient_frames+6;++frame){
+    for(int frame=0;frame<dev_ui::patient_pictures+6;++frame){
         if(frame<6)page.push_back(piece(70+6*frame,50,85+6*frame,65,letters));
         show(page,0,memory,result);
         for(size_t i=1;i<page.size();++i)CHECK(result.dx[i]==result.dx[0]);
@@ -299,8 +307,8 @@ static void back_stands_at_the_edge_before_the_panel_is_up() {
     constexpr int side_width = 43;
     const auto card = [](int left, int top, int right, int bottom, uint32_t picture, int depth) {
         Card made{left, top, right, bottom};
-        made.tex = picture;
-        made.z = depth;
+        made.texture = picture;
+        made.depth = depth;
         return made;
     };
     struct Moment {
@@ -314,7 +322,7 @@ static void back_stands_at_the_edge_before_the_panel_is_up() {
             card(5, moment.panel_top, 250, 191, panel_picture, 306688),
             card(251, moment.panel_top, 252, 191, panel_picture, 308736),
         };
-        page[0].clear = page[1].clear = true;
+        page[0].see_through = page[1].see_through = true;
         const size_t first_of_button = page.size();
         page.push_back(card(left, 173, left + 19, 191, button_picture, 280064));
         page.push_back(card(left + 20, 173, left + 51, 191, button_picture, 275968));
@@ -335,7 +343,7 @@ static void page_panel_and_footers(){
     const auto page=[](int top,int sort,int back,int rows=132){
         const uint32_t frame=0xc1e1,strip=0xd1ed,pill=0xd1bb;std::vector<Card> v;
         const auto add=[&](int x0,int y0,int x1,int y1,uint32_t tex,int z){
-            if(y0>191)return;Card c{x0,y0,x1,std::min(y1,191)};c.tex=tex|uint32_t(z>>8)<<16;c.z=z;v.push_back(c);};
+            if(y0>191)return;Card c{x0,y0,x1,std::min(y1,191)};c.texture=tex|uint32_t(z>>8)<<16;c.depth=z;v.push_back(c);};
         const int in=top+10,low=top+rows-10,end=top+rows-1; // the panel: nine pieces
         add(1,top,10,in-1,frame,507392);add(244,top,253,in-1,frame,503296);add(11,top,243,in-1,frame,495104);
         add(1,low,10,end,frame,501248);add(244,low,253,end,frame,497152);add(11,low,243,end,frame,491008);
@@ -358,7 +366,7 @@ static void page_panel_and_footers(){
     // Rumors (dump 9300): header and text panel cut from one picture, the header nearer than Back. Back goes to the edge alone.
     {
         const uint32_t frame=0xc1e1,pill=0xd1bb;std::vector<Card> v;
-        const auto add=[&](int x0,int y0,int x1,int y1,uint32_t tex,int z){Card c{x0,y0,x1,y1};c.tex=tex|uint32_t(z>>8)<<16;c.z=z;v.push_back(c);};
+        const auto add=[&](int x0,int y0,int x1,int y1,uint32_t tex,int z){Card c{x0,y0,x1,y1};c.texture=tex|uint32_t(z>>8)<<16;c.depth=z;v.push_back(c);};
         add(7,7,248,12,0x01e1,443904);add(10,3,89,18,0xd1fd,437760); // the header's band and tab
         int z=531968;for(const auto& y:{std::pair(31,40),{165,174},{41,164}}){add(4,y.first,13,y.second,frame,z);add(242,y.first,251,y.second,frame,z-2048);add(14,y.first,241,y.second,frame,z-6144);z-=12288-(z==531968?6144:0);}
         z=472576;for(int row=2;row<32;row+=10){add(4,row,13,row+9,frame,z);add(14,row,241,row+9,frame,z-4096);add(242,row,251,row+9,frame,z-6144);z-=10240;}
@@ -430,7 +438,7 @@ int main(){
     for(size_t i=0;i<header_bar.size()+header_text.size();++i,++next_card)CHECK(planned.dx[next_card]==0);
     for(size_t i=0;i<back_button.size();++i,++next_card)CHECK(planned.dx[next_card]==43 && !planned.bar[next_card]);
     const int card_count=static_cast<int>(shown_cards.size());
-    const Card g=dev_ui::group_box(shown_cards.data(),card_count,planned,planned.root[next_card-1]);
+    const Card g=dev_ui::group_box(shown_cards.data(),card_count,planned,planned.group[next_card-1]);
     CHECK(g.x0==224 && g.y0==0 && g.x1==275 && g.y1==19);
     // A full-screen fade still keeps everything in place.
     run({{{0,0,255,191}},height_card,back_button},shown_cards,planned);
@@ -472,16 +480,16 @@ int main(){
             if(y>10 && x>=256-(y-10))v=0;                                  // the slant: see-through
             px[static_cast<size_t>(y*256+x)]=v;}};
         draw();
-        const int split=dev_ui::band_split(px.data(),256,256,32,5);
+        const int split=dev_ui::find_flat_column(px.data(),256,256,32,5);
         CHECK(split>200 && split<225);
         const auto p=dev_ui::band_pieces(split,256,43);
-        CHECK(p[0].x0==0 && p[0].x1==split && p[0].u1==split*16);           // the letters stay
+        CHECK(p[0].x0==0 && p[0].x1==split && p[0].texture_right==split*16);           // the letters stay
         CHECK(p[1].x0==-43 && p[1].x1==0 && p[2].x0==split && p[2].x1==split+43 && p[3].x0==split+43 && p[3].x1==299); // no gap
-        CHECK(p[3].u1-p[3].u0==(p[3].x1-p[3].x0)*16 && p[2].u0==p[2].u1 && p[1].u0==p[1].u1); // the slant at its own size
-        for(int y=0;y<32;++y)px[static_cast<size_t>(y*256+3)]=0;CHECK(!dev_ui::band_split(px.data(),256,256,32,5)); // begins inside the screen
+        CHECK(p[3].texture_right-p[3].texture_left==(p[3].x1-p[3].x0)*16 && p[2].texture_left==p[2].texture_right && p[1].texture_left==p[1].texture_right); // the slant at its own size
+        for(int y=0;y<32;++y)px[static_cast<size_t>(y*256+3)]=0;CHECK(!dev_ui::find_flat_column(px.data(),256,256,32,5)); // begins inside the screen
         draw();for(int y=0;y<32;++y)for(int x=128;x<256;++x)px[static_cast<size_t>(y*256+x)]=static_cast<uint8_t>(0xe0+(x&7));
-        CHECK(!dev_ui::band_split(px.data(),256,256,32,5));                  // no flat part to draw out
-        px.fill(0);CHECK(!dev_ui::band_split(px.data(),256,256,32,5));       // nothing drawn
+        CHECK(!dev_ui::find_flat_column(px.data(),256,256,32,5));                  // no flat part to draw out
+        px.fill(0);CHECK(!dev_ui::find_flat_column(px.data(),256,256,32,5));       // nothing drawn
     }
     {   // The GAME OVER band, a few px past both edges: from edge to edge in 16:9.
         const auto same=[](const dev_ui::Card& c,int l,int r){return dev_ui::bar_left(c,43)==l && dev_ui::bar_right(c,43)==r;};
@@ -513,7 +521,7 @@ int main(){
         run({dialogue},shown_cards,planned);
         // It ends at 255: flush with the widened edge.
         for(size_t i=0;i<shown_cards.size();++i)CHECK(planned.dx[i]==43 && !planned.bar[i]);
-        CHECK(!dev_ui::bar_core({36,18,255,81}) && dev_ui::bar_core({6,12,249,17}) && dev_ui::bar_core({44,64,283,127}) && dev_ui::bar_core({-43,88,298,95}));
+        CHECK(!dev_ui::is_bar_middle({36,18,255,81}) && dev_ui::is_bar_middle({6,12,249,17}) && dev_ui::is_bar_middle({44,64,283,127}) && dev_ui::is_bar_middle({-43,88,298,95}));
     }
     // Story speech bubble at the right edge (route 35 dump, frames 25020 and 25021): the box
     // 134..255 rests in place, then its text appears. The last letter's 16 px cell runs to
@@ -551,7 +559,7 @@ int main(){
     // box stay one composition (before: medallion, box sides, bottom and text went 43 px
     // left while the box's top and middle stayed).
     {
-        auto t=[](Card c,uint32_t tex){c.tex=tex;return c;};
+        auto t=[](Card c,uint32_t tex){c.texture=tex;return c;};
         const std::vector<Card> law={t({44,64,283,127},7),t({28,64,43,127},7),t({-4,64,27,127},7),t({-6,33,46,137},9),
                                      t({38,62,165,77},11),t({20,110,25,115},5),t({26,110,229,115},5),t({230,110,235,115},5),
                                      t({20,116,25,159},5),t({26,116,229,159},5),t({230,116,235,159},5),t({26,160,229,165},5),
@@ -568,29 +576,29 @@ int main(){
             CHECK(planned.bar[3]);
         }
         // Without texture identity (older callers) the slices are not joined: as before.
-        std::vector<Card> plain=law;for(auto& c:plain)c.tex=0;
+        std::vector<Card> plain=law;for(auto& c:plain)c.texture=0;
         run({plain},shown_cards,planned);
         CHECK(planned.dx[3]==-43);
     }
     // Area map frame (961-82 dump, frame 6299; middle coordinates).
     {
-        using dev_ui::FramePiece;using dev_ui::frame_piece;
-        CHECK(frame_piece({44,0,249,5})==FramePiece::bar);      // top bar 87..293 wide
-        CHECK(frame_piece({6,186,249,191})==FramePiece::bar);   // bottom bar
-        CHECK(frame_piece({0,0,43,46})==FramePiece::left);      // top-left corner block
-        CHECK(frame_piece({0,47,5,185})==FramePiece::left);     // left border
-        CHECK(frame_piece({250,6,255,185})==FramePiece::right); // right border
-        CHECK(frame_piece({250,0,255,5})==FramePiece::right);   // top-right corner
-        CHECK(frame_piece({52,18,202,117})==FramePiece::none);  // map parchment
+        using dev_ui::FramePiece;using dev_ui::find_frame_piece;
+        CHECK(find_frame_piece({44,0,249,5})==FramePiece::bar);      // top bar 87..293 wide
+        CHECK(find_frame_piece({6,186,249,191})==FramePiece::bar);   // bottom bar
+        CHECK(find_frame_piece({0,0,43,46})==FramePiece::left);      // top-left corner block
+        CHECK(find_frame_piece({0,47,5,185})==FramePiece::left);     // left border
+        CHECK(find_frame_piece({250,6,255,185})==FramePiece::right); // right border
+        CHECK(find_frame_piece({250,0,255,5})==FramePiece::right);   // top-right corner
+        CHECK(find_frame_piece({52,18,202,117})==FramePiece::none);  // map parchment
         // Parchment fill (Nazan Mines 966-71 frame 4400, extra 43): poly 0..308 x 0..192, 2 texels wide.
-        CHECK(dev_ui::menu_fill({-43,0,265,191},2,43));
-        CHECK(dev_ui::menu_fill({-20,0,298,191},2,43));          // mirrored: short on the left
-        CHECK(!dev_ui::menu_fill({-43,0,298,191},2,43));         // already reaches both edges
-        CHECK(!dev_ui::menu_fill({-43,0,225,191},134,43));       // the map drawing (134 texels over 268 px)
-        CHECK(!dev_ui::menu_fill({-43,0,265,111},2,43));         // not full height
-        CHECK(!dev_ui::menu_fill({10,0,265,191},2,43));          // does not cover the old left edge
-        CHECK(dev_ui::frame_border({0,47,5,185},false) && dev_ui::frame_border({250,6,255,185},true));
-        CHECK(!dev_ui::frame_border({0,0,43,46},false));
+        CHECK(dev_ui::is_parchment_fill({-43,0,265,191},2,43));
+        CHECK(dev_ui::is_parchment_fill({-20,0,298,191},2,43));          // mirrored: short on the left
+        CHECK(!dev_ui::is_parchment_fill({-43,0,298,191},2,43));         // already reaches both edges
+        CHECK(!dev_ui::is_parchment_fill({-43,0,225,191},134,43));       // the map drawing (134 texels over 268 px)
+        CHECK(!dev_ui::is_parchment_fill({-43,0,265,111},2,43));         // not full height
+        CHECK(!dev_ui::is_parchment_fill({10,0,265,191},2,43));          // does not cover the old left edge
+        CHECK(dev_ui::is_frame_border({0,47,5,185},false) && dev_ui::is_frame_border({250,6,255,185},true));
+        CHECK(!dev_ui::is_frame_border({0,0,43,46},false));
         // Shared corner vertex x=87 (wide): the corner block's right edge and the bar's left end agree.
         CHECK(dev_ui::frame_vertex_x(FramePiece::left,87,0,0,43)==44 && dev_ui::frame_vertex_x(FramePiece::bar,87,87,292,43)==44);
         CHECK(dev_ui::frame_vertex_x(FramePiece::bar,293,87,293,43)==336 && dev_ui::frame_vertex_x(FramePiece::right,293,0,0,43)==336);
@@ -610,67 +618,67 @@ int main(){
     // v0.4 area map badge: badge pieces (depth 4.0-4.1M, top left) move with the frame corner;
     // map drawings (4.12M+) and markers (3.2-3.8M) do not.
     {
-        CHECK(dev_ui::region_badge({-27,0,36,39},4048384) && dev_ui::region_badge({55,0,70,14},4009472) && dev_ui::region_badge({-2,0,39,43},4068864));
-        CHECK(!dev_ui::region_badge({60,6,298,191},4120064) && !dev_ui::region_badge({92,45,107,75},3585536) && !dev_ui::region_badge({0,0,43,46},8297984));
-        CHECK(!dev_ui::region_badge({8,50,20,70},4040000)); // below the badge
+        CHECK(dev_ui::is_region_badge({-27,0,36,39},4048384) && dev_ui::is_region_badge({55,0,70,14},4009472) && dev_ui::is_region_badge({-2,0,39,43},4068864));
+        CHECK(!dev_ui::is_region_badge({60,6,298,191},4120064) && !dev_ui::is_region_badge({92,45,107,75},3585536) && !dev_ui::is_region_badge({0,0,43,46},8297984));
+        CHECK(!dev_ui::is_region_badge({8,50,20,70},4040000)); // below the badge
         // Dec 22: Targ Wood's rain (dump of the map, frames 1833, 1904 and 1906). The lowest streak ends at row 48 while
         // it fades: it belongs to the dial like the others, on the area map and in the picture that leaves it.
         for(const dev_ui::Card& rain:{dev_ui::Card{8,16,30,39},dev_ui::Card{0,28,26,47},dev_ui::Card{4,29,30,48},dev_ui::Card{4,30,30,48}})
-            CHECK(dev_ui::region_badge(rain,4058624) && dev_ui::world_dial(rain,4058624));
-        CHECK(dev_ui::region_badge({5,39,18,50},4013568)); // snow, the Rupie Mountains
+            CHECK(dev_ui::is_region_badge(rain,4058624) && dev_ui::is_world_dial(rain,4058624));
+        CHECK(dev_ui::is_region_badge({5,39,18,50},4013568)); // snow, the Rupie Mountains
         // The ring and the discs alone place the name; no flake does, at any limit of the rule.
         dev_ui::BadgePlace still;
         for(const dev_ui::Card& c:{dev_ui::Card{-20,0,23,27},dev_ui::Card{-27,0,36,39},dev_ui::Card{-2,0,39,43}})still.add(c);
         CHECK(still.name_left(43)==3 && still.box.x0==-27 && still.box.x1==39 && still.box.y1==43);
         for(const dev_ui::Card& flake:{dev_ui::Card{-9,20,4,31},dev_ui::Card{-3,43,10,55},dev_ui::Card{34,36,47,47},
                                        dev_ui::Card{36,43,47,79},dev_ui::Card{60,20,80,40},dev_ui::Card{8,1,20,12}}){
-            CHECK(dev_ui::region_badge(flake,4013568));
+            CHECK(dev_ui::is_region_badge(flake,4013568));
             dev_ui::BadgePlace with=still;with.add(flake);
             CHECK(with.name_left(43)==still.name_left(43));
             CHECK(with.box.x0==-27 && with.box.y0==0 && with.box.x1==39 && with.box.y1==43);
         }
         CHECK(dev_ui::BadgePlace{}.name_left(43)==-43+dev_ui::badge_name_gap); // no dial at all
-        CHECK(!dev_ui::region_badge({4,30,30,48},3585536) && !dev_ui::region_badge({4,30,30,48},4120064)); // other depths
-        CHECK(!dev_ui::region_badge({72,34,298,191},4058624) && !dev_ui::region_badge({0,0,43,191},4058624)); // the map, a side border
+        CHECK(!dev_ui::is_region_badge({4,30,30,48},3585536) && !dev_ui::is_region_badge({4,30,30,48},4120064)); // other depths
+        CHECK(!dev_ui::is_region_badge({72,34,298,191},4058624) && !dev_ui::is_region_badge({0,0,43,191},4058624)); // the map, a side border
         // Dec 12: Targ Wood's back ring layer and dark face disc sit just past the depth window; inside the badge's
         // box they belong to it. The map drawing (x 60+) and the markers never fit inside.
         const dev_ui::Card box{-27,0,39,43};
-        CHECK(!dev_ui::region_badge({-2,0,39,43},4105728) && dev_ui::inside_badge({-2,0,39,43},4105728,box));
-        CHECK(!dev_ui::region_badge({7,15,32,40},4109824) && dev_ui::inside_badge({7,15,32,40},4109824,box));
-        CHECK(!dev_ui::inside_badge({60,6,298,191},4120064,box) && !dev_ui::inside_badge({8,16,20,30},3585536,box));
+        CHECK(!dev_ui::is_region_badge({-2,0,39,43},4105728) && dev_ui::is_inside_badge({-2,0,39,43},4105728,box));
+        CHECK(!dev_ui::is_region_badge({7,15,32,40},4109824) && dev_ui::is_inside_badge({7,15,32,40},4109824,box));
+        CHECK(!dev_ui::is_inside_badge({60,6,298,191},4120064,box) && !dev_ui::is_inside_badge({8,16,20,30},3585536,box));
         const dev_ui::Card wide_box{-27,0,80,47}; // a wider badge box still never takes the map drawing or the far frame art
-        CHECK(!dev_ui::inside_badge({62,10,78,40},4120064,wide_box) && !dev_ui::inside_badge({0,0,43,46},8297984,wide_box));
-        CHECK(dev_ui::region_name_letter({90,0,105,15},4009472) && dev_ui::region_name_letter({6,0,21,14},4011520)); // a long name's tail too
-        CHECK(!dev_ui::region_name_letter({92,45,107,75},3585536) && !dev_ui::region_name_letter({8,16,19,39},4042240));
+        CHECK(!dev_ui::is_inside_badge({62,10,78,40},4120064,wide_box) && !dev_ui::is_inside_badge({0,0,43,46},8297984,wide_box));
+        CHECK(dev_ui::is_region_name_letter({90,0,105,15},4009472) && dev_ui::is_region_name_letter({6,0,21,14},4011520)); // a long name's tail too
+        CHECK(!dev_ui::is_region_name_letter({92,45,107,75},3585536) && !dev_ui::is_region_name_letter({8,16,19,39},4042240));
     }
     // v0.4.3 world map dial (owner Dec 12, "the top left thing is cut off"; main PC build 50 dump, world map frame
     // 4700): the ring and the dark face sit just past the area map's badge window; both are the dial and move with
     // the 16:9 edge by the whole extra width (the window edge cuts the ring where the DS screen edge does).
     {
-        CHECK(dev_ui::world_dial({-2,0,39,43},4111872) && dev_ui::world_dial({7,15,32,40},4115968));       // ring, face
-        CHECK(!dev_ui::region_badge({-2,0,39,43},4111872) && !dev_ui::region_badge({7,15,32,40},4115968)); // the old gap
-        CHECK(dev_ui::world_dial({-27,0,36,39},4052480) && dev_ui::world_dial({-2,0,39,43},4077056));      // area-map layers too
+        CHECK(dev_ui::is_world_dial({-2,0,39,43},4111872) && dev_ui::is_world_dial({7,15,32,40},4115968));       // ring, face
+        CHECK(!dev_ui::is_region_badge({-2,0,39,43},4111872) && !dev_ui::is_region_badge({7,15,32,40},4115968)); // the old gap
+        CHECK(dev_ui::is_world_dial({-27,0,36,39},4052480) && dev_ui::is_world_dial({-2,0,39,43},4077056));      // area-map layers too
         // The game draws the dial farther back the more there is on the map (Clan Trials 4175; an early save).
         for (const int32_t ring_depth : {4122112, 4142592}) {
-            CHECK(dev_ui::world_dial({-2, 0, 39, 43}, ring_depth) && dev_ui::world_dial({7, 15, 32, 40}, ring_depth + 4096));
-            CHECK(dev_ui::region_name_letter({6, 0, 21, 14}, ring_depth - 36864)); // the name keeps its distance to it
+            CHECK(dev_ui::is_world_dial({-2, 0, 39, 43}, ring_depth) && dev_ui::is_world_dial({7, 15, 32, 40}, ring_depth + 4096));
+            CHECK(dev_ui::is_region_name_letter({6, 0, 21, 14}, ring_depth - 36864)); // the name keeps its distance to it
         }
         // Not the dial: the world map itself (8.38M), the map's region highlights (8.34M), the player (7.7M), the
         // region-name label and markers (edge cards, < 3M), and an area map drawing (4.128M).
-        CHECK(!dev_ui::world_dial({-40,0,298,191},8384000) && !dev_ui::world_dial({20,23,78,77},8336896));
-        CHECK(!dev_ui::world_dial({39,32,61,63},7714304) && !dev_ui::world_dial({8,145,23,160},2000) && !dev_ui::world_dial({98,57,112,84},2848256));
-        CHECK(!dev_ui::world_dial({66,8,298,191},4128256) && !dev_ui::world_dial({8,50,20,70},4111872)); // below the dial
-        CHECK(dev_ui::dial_dx(43)==-43 && dev_ui::dial_dx(0)==0);
+        CHECK(!dev_ui::is_world_dial({-40,0,298,191},8384000) && !dev_ui::is_world_dial({20,23,78,77},8336896));
+        CHECK(!dev_ui::is_world_dial({39,32,61,63},7714304) && !dev_ui::is_world_dial({8,145,23,160},2000) && !dev_ui::is_world_dial({98,57,112,84},2848256));
+        CHECK(!dev_ui::is_world_dial({66,8,298,191},4128256) && !dev_ui::is_world_dial({8,50,20,70},4111872)); // below the dial
+        CHECK(dev_ui::dial_shift(43)==-43 && dev_ui::dial_shift(0)==0);
         // Build 80 first try, frame 4433 (area map frame gone, its name still drawn): the whole name moves, its letters
         // past the dial's corner too ("The Rupie Mountains": cells x 6..105 at 4,019,712 and 4,021,760); a letter is
         // never dial art, and dial art is never taken as a letter.
-        CHECK(dev_ui::world_dial_piece({6,0,21,14},4019712,true) && dev_ui::world_dial_piece({90,0,105,14},4019712,true));
-        CHECK(dev_ui::world_dial_piece({91,0,106,15},4021760,true) && !dev_ui::world_dial_piece({8,145,23,160},4019712,true));
-        CHECK(!dev_ui::world_dial_piece({7,15,22,30},4111872,true) && dev_ui::world_dial_piece({-2,0,39,43},4111872,false));
-        CHECK(!dev_ui::world_dial_piece({90,0,105,14},4019712,false)); // as art it is outside the corner
+        CHECK(dev_ui::is_world_dial_piece({6,0,21,14},4019712,true) && dev_ui::is_world_dial_piece({90,0,105,14},4019712,true));
+        CHECK(dev_ui::is_world_dial_piece({91,0,106,15},4021760,true) && !dev_ui::is_world_dial_piece({8,145,23,160},4019712,true));
+        CHECK(!dev_ui::is_world_dial_piece({7,15,22,30},4111872,true) && dev_ui::is_world_dial_piece({-2,0,39,43},4111872,false));
+        CHECK(!dev_ui::is_world_dial_piece({90,0,105,14},4019712,false)); // as art it is outside the corner
         // The ring's cut column (DS x -2) lands 2 px past the 16:9 edge, exactly as far past as on the DS. The area map's
         // dial goes by the same rule, so its branches end in no visible cut.
-        CHECK(-2+dev_ui::dial_dx(43)==-43-2);
+        CHECK(-2+dev_ui::dial_shift(43)==-43-2);
     }
     // v0.4 location panel: real cell origins (966-93 dumps; spaces from the DS text).
     {
@@ -682,7 +690,7 @@ int main(){
         std::array<std::array<int,2>,128> no{},do_{};
         // Tramdine Trail: name + 2 rewrapped lines = the DS's 3 rows; no growth.
         const dev_ui::PanelFlow a=dev_ui::flow_panel(nazan_name.data(),14,nazan.data(),static_cast<int>(nazan.size()),-5,283,137,no,do_);
-        CHECK(a.rows==3 && a.grow==0);
+        CHECK(a.rows==3 && a.extra_rows==0);
         CHECK(no[0][0]==-5 && no[0][1]==138 && no[13][0]==-5+58 && no[13][1]==138);   // name at the text origin, first row
         CHECK(do_[0][0]==-5 && do_[0][1]==151);                                     // "This" starts row 1
         for(size_t i=0;i<nazan.size();++i)CHECK(do_[i][1]==151 || do_[i][1]==164);    // two rows
@@ -691,38 +699,38 @@ int main(){
         CHECK(do_[40][0]-do_[39][0]==43-38 && do_[39][1]==151);
         // A line-ending "." measured from its ink (advance 2): one normal space after it, not a wide gap.
         {
-            std::vector<G> m=nazan;m[38].adv=2;
+            std::vector<G> m=nazan;m[38].advance=2;
             dev_ui::flow_panel(nazan_name.data(),14,m.data(),static_cast<int>(m.size()),-5,283,137,no,do_);
             CHECK(do_[39][0]-do_[38][0]==2+4 && do_[39][1]==do_[38][1]);
         }
         // Larva Den: the quest title "Pearls in the Deep" (the game's own first line) joins the
         // location on row 0 after a separator; the rest rewraps to two rows: the DS height.
         const dev_ui::PanelFlow b=dev_ui::flow_panel(larva_name.data(),9,larva.data(),static_cast<int>(larva.size()),-5,283,137,no,do_);
-        CHECK(b.rows==3 && b.grow==0 && b.sep);
+        CHECK(b.rows==3 && b.extra_rows==0 && b.has_separator);
         CHECK(no[0][0]==-5 && no[0][1]==138);
         const int name_end=-5+(144-106)+5;                 // last name cell + its advance
-        CHECK(b.sep_x==name_end+4 && b.sep_y==138);
-        CHECK(do_[0][0]==name_end+4+dev_ui::panel_sep_w+4 && do_[0][1]==138 && do_[17][1]==138);
+        CHECK(b.separator_x==name_end+4 && b.separator_y==138);
+        CHECK(do_[0][0]==name_end+4+dev_ui::panel_separator_size+4 && do_[0][1]==138 && do_[17][1]==138);
         CHECK(do_[18][0]==-5 && do_[18][1]==151);          // "Go" starts row 1 (the game's own break)
         CHECK(do_[larva.size()-1][1]==164);                // "monsters!" ends row 2
         // A first line ending in a sentence mark ("...ground.") is not a quest title: no separator.
         {
             std::vector<G> m=larva;m[17].mark=true;
             const dev_ui::PanelFlow q=dev_ui::flow_panel(larva_name.data(),9,m.data(),static_cast<int>(m.size()),-5,283,137,no,do_);
-            CHECK(!q.sep && q.grow==1 && do_[0][0]==-5 && do_[0][1]==q.sep_y+13); // title on its own row; the panel grows one row
+            CHECK(!q.has_separator && q.extra_rows==1 && do_[0][0]==-5 && do_[0][1]==q.separator_y+13); // title on its own row; the panel grows one row
         }
         // Tramdine Trail has no title (its first line runs on): no separator.
-        CHECK(!a.sep);
+        CHECK(!a.has_separator);
         // A title too long for the name row goes on its own row (no separator).
         const dev_ui::PanelFlow t=dev_ui::flow_panel(larva_name.data(),9,larva.data(),static_cast<int>(larva.size()),-5,120,137,no,do_);
-        CHECK(!t.sep && do_[0][1]==t.sep_y+13);
+        CHECK(!t.has_separator && do_[0][1]==t.separator_y+13);
         // Same text in a narrower area (4:3-like width) wraps more and grows more; the name always row 0.
         const dev_ui::PanelFlow c=dev_ui::flow_panel(larva_name.data(),9,larva.data(),static_cast<int>(larva.size()),38,240,137,no,do_);
         CHECK(c.rows>=3 && no[0][0]==38);
         // Spanish, Pueblo del bosque (dump of frame 2660): the DS's fourth text row, 177..191, is cut by the screen's end.
         // Its words follow the row before on the wider panel, with one space between.
-        CHECK(dev_ui::panel_text_cell({38,164,53,179}) && dev_ui::panel_text_cell({38,177,53,191}));
-        CHECK(!dev_ui::panel_text_cell({38,170,53,184}) && !dev_ui::panel_text_cell({38,177,52,191}) && !dev_ui::panel_text_cell({38,186,53,191}));
+        CHECK(dev_ui::is_panel_text_cell({38,164,53,179}) && dev_ui::is_panel_text_cell({38,177,53,191}));
+        CHECK(!dev_ui::is_panel_text_cell({38,170,53,184}) && !dev_ui::is_panel_text_cell({38,177,52,191}) && !dev_ui::is_panel_text_cell({38,186,53,191}));
         {
             std::vector<dev_ui::PanelGlyph> es;
             for(int x=38;x<=200;x+=5)es.push_back({x,164,x==198});
@@ -734,34 +742,34 @@ int main(){
         }
         // No text: nothing grows.
         const dev_ui::PanelFlow e=dev_ui::flow_panel<128>(nullptr,0,nullptr,0,-5,283,137,no,do_);
-        CHECK(e.rows==0 && e.grow==0);
+        CHECK(e.rows==0 && e.extra_rows==0);
         // v0.4 next: a very narrow area (long text for its width) grows past 2 rows, up to the cap,
         // and every row stays inside the grown panel (none below the screen's bottom).
         const dev_ui::PanelFlow tall=dev_ui::flow_panel(larva_name.data(),9,larva.data(),static_cast<int>(larva.size()),38,110,137,no,do_);
-        CHECK(tall.grow>2 && tall.grow<=dev_ui::panel_grow_max);
-        for(size_t i=0;i<larva.size();++i)if(!larva[i].space)CHECK(do_[i][1]+16<=192 || tall.rows>dev_ui::panel_rows_ds+dev_ui::panel_grow_max);
+        CHECK(tall.extra_rows>2 && tall.extra_rows<=dev_ui::panel_max_extra_rows);
+        for(size_t i=0;i<larva.size();++i)if(!larva[i].space)CHECK(do_[i][1]+16<=192 || tall.rows>dev_ui::panel_ds_rows+dev_ui::panel_max_extra_rows);
     }
-    // v0.4 next: the grown panel's copies (dev_ui::panel_copies). The DS panel is 55 rows (137..191).
+    // v0.4 next: the grown panel's copies (dev_ui::fill_grown_panel). The DS panel is 55 rows (137..191).
     {
         constexpr int height=55;
-        for(int rows=1;rows<=dev_ui::panel_grow_max;++rows){
+        for(int rows=1;rows<=dev_ui::panel_max_extra_rows;++rows){
             const int grow=rows*dev_ui::panel_line_pitch;
-            std::array<dev_ui::PanelCopy,dev_ui::panel_copies_max> c{};
-            const int n=dev_ui::panel_copies(height,grow,c.data());
+            std::array<dev_ui::PanelCopy,dev_ui::max_panel_copies> c{};
+            const int n=dev_ui::fill_grown_panel(height,grow,c.data());
             CHECK(n>=1);
             // They tile the rows below the original's split exactly, down to the grown bottom.
-            int y=dev_ui::panel_split;
-            for(int j=0;j<n;++j){CHECK(c[static_cast<size_t>(j)].y==y && c[static_cast<size_t>(j)].h>0);y+=c[static_cast<size_t>(j)].h;}
+            int y=dev_ui::panel_split_row;
+            for(int j=0;j<n;++j){CHECK(c[static_cast<size_t>(j)].y==y && c[static_cast<size_t>(j)].rows>0);y+=c[static_cast<size_t>(j)].rows;}
             CHECK(y==height+grow);
             // Only plain middle rows are repeated; the last copy ends with the panel's own bottom rows.
-            for(int j=0;j+1<n;++j)CHECK(c[static_cast<size_t>(j)].tex==dev_ui::panel_plain_from &&
-                                        c[static_cast<size_t>(j)].tex+c[static_cast<size_t>(j)].h<=dev_ui::panel_split);
-            CHECK(c[static_cast<size_t>(n-1)].tex>=dev_ui::panel_plain_from && c[static_cast<size_t>(n-1)].tex+c[static_cast<size_t>(n-1)].h==height);
+            for(int j=0;j+1<n;++j)CHECK(c[static_cast<size_t>(j)].texture_row==dev_ui::panel_plain_row &&
+                                        c[static_cast<size_t>(j)].texture_row+c[static_cast<size_t>(j)].rows<=dev_ui::panel_split_row);
+            CHECK(c[static_cast<size_t>(n-1)].texture_row>=dev_ui::panel_plain_row && c[static_cast<size_t>(n-1)].texture_row+c[static_cast<size_t>(n-1)].rows==height);
             // Up to 2 rows: the single copy of v0.4.0 (texture from split-grow, at the split).
-            if(rows<=2)CHECK(n==1 && c[0].tex==dev_ui::panel_split-grow && c[0].y==dev_ui::panel_split);
+            if(rows<=2)CHECK(n==1 && c[0].texture_row==dev_ui::panel_split_row-grow && c[0].y==dev_ui::panel_split_row);
         }
-        std::array<dev_ui::PanelCopy,dev_ui::panel_copies_max> c{};
-        CHECK(dev_ui::panel_copies(height,0,c.data())==0);
+        std::array<dev_ui::PanelCopy,dev_ui::max_panel_copies> c{};
+        CHECK(dev_ui::fill_grown_panel(height,0,c.data())==0);
     }
     // The rules' limits moved with the picture. Every box x0..x1 that decided something on the old picture (each edge
     // right of the centre one pixel left, the 16:9 edge itself exact) decides the same at its true place.
@@ -771,24 +779,24 @@ int main(){
             const Card now{x0,0,end-1,191},was{drawn(x0),0,drawn(end)-1,191};
             const int now_w=end-x0,was_w=was.x1-was.x0+1;
             const bool bar=was_w>=192 && ((was.x0<=8 && was.x1>=247) || was.x0<0 || was.x1>255);
-            if(!(end==299 && now_w==192))CHECK(dev_ui::bar_core(now)==bar); // cut by the 16:9 edge, exactly 192 left of it: now a card
-            for(int texels:{2,12})CHECK(dev_ui::menu_fill(now,texels,43)==(was.x0<=0 && was.x1>=255 && (was.x0>-43 || was.x1<298) && texels*16<=now_w));
+            if(!(end==299 && now_w==192))CHECK(dev_ui::is_bar_middle(now)==bar); // cut by the 16:9 edge, exactly 192 left of it: now a card
+            for(int texels:{2,12})CHECK(dev_ui::is_parchment_fill(now,texels,43)==(was.x0<=0 && was.x1>=255 && (was.x0>-43 || was.x1<298) && texels*16<=now_w));
             const Card piece{now.x0,0,now.x1,5},old_piece{was.x0,0,was.x1,5};
             const int h_w=old_piece.x1-old_piece.x0+1;
             const auto want=h_w>8 && was.x0<=48 && was.x1>=247?dev_ui::FramePiece::bar:was.x0==0 && h_w<=48?dev_ui::FramePiece::left:
                             was.x1==254 && h_w<=8?dev_ui::FramePiece::right:dev_ui::FramePiece::none;
-            CHECK(dev_ui::frame_piece(piece)==want);
-            CHECK(dev_ui::frame_border(now,true)==(was_w==6 && was.x1==254) && dev_ui::frame_border(now,false)==(was_w==6 && was.x0==0));
+            CHECK(dev_ui::find_frame_piece(piece)==want);
+            CHECK(dev_ui::is_frame_border(now,true)==(was_w==6 && was.x1==254) && dev_ui::is_frame_border(now,false)==(was_w==6 && was.x0==0));
             const Card hud{now.x0,150,now.x1,170};
-            CHECK(dev_ui::presented_hud(hud,0x26308480u,dev_ui::HudPlate{-140,132})==(was.x0>=-140 && was.x1<=131));
-            CHECK(dev_ui::presented_hud(hud,0x32a08000u,{})==(was.x0<131));
+            CHECK(dev_ui::is_presented_hud(hud,0x26308480u,dev_ui::HudPlate{-140,132})==(was.x0>=-140 && was.x1<=131));
+            CHECK(dev_ui::is_presented_hud(hud,0x32a08000u,{})==(was.x0<131));
             dev_ui_system::Box page{now.x0,128,now.x1,167},top{now.x0,5,now.x1,24};
             CHECK(dev_ui_system::help_box(page)==(was.x0>=0 && was.x0<=4 && was.x1>=250 && was.x1<=254));
             CHECK(dev_ui_system::header_bar(top)==(was.x0>=2 && was.x0<=6 && was.x1>=249 && was.x1<=253));
             // One card alone: the edge it moves to.
             const Card one{now.x0,150,now.x1,170};dev_ui::Result a;dev_ui::plan(&one,1,43,a);
             const bool l=was.x0<=3,rr=was.x1>=252;
-            if(!dev_ui::bar_core(now))CHECK(a.dx[0]==(l==rr?0:l?-43:43));
+            if(!dev_ui::is_bar_middle(now))CHECK(a.dx[0]==(l==rr?0:l?-43:43));
         }
     }
     // Map load and ferry: only a full pair from the same scene qualifies.
@@ -826,25 +834,45 @@ int main(){
         CHECK(!other.observe(dev_ui::world_map_layer(art,8367616,texture,0,4784,43),8367616,0x33e,0,4784,43));
         CHECK(!other.observe(dev_ui::world_map_layer(drawn,8384000,0x2e400000,8064,8157,43),8384000,0x33e,8064,8157,43));
     }
+    // The camera in the far east: the art ends with the DS picture, the backing 20 columns behind it. The skyferry's map
+    // lies nearer than the walking map. Judged as no map, it was shown in 4:3 until the camera had moved west (7014-7270).
+    {
+        constexpr uint32_t texture=0x2ee00000;
+        constexpr dev_ui::Card art{-43,0,255,191},backing{-43,0,275,191};
+        for(const auto& [art_depth,backing_depth]:{std::pair{8367616,8384000},std::pair{8357376,8373760}}){
+            dev_ui::WorldMapLayers map;
+            CHECK(!map.observe(dev_ui::world_map_layer(backing,backing_depth,texture,8092,8192,43),backing_depth,0x33e,8092,8192,43));
+            CHECK(map.observe(dev_ui::world_map_layer(art,art_depth,texture,1744,6528,43),art_depth,0x33e,1744,6528,43));
+        }
+        dev_ui::WorldMapLayers short_art; // a picture that ends inside the DS picture is another page
+        CHECK(!short_art.observe({-43,0,275,191},8384000,0x33e,8064,8157,43));
+        CHECK(!short_art.observe({-43,0,254,191},8367616,0x33e,1744,6528,43));
+    }
     // First unframed map picture and first 1:1 picture: widen only the flat backing.
     {
         constexpr uint32_t texture=0x2ee00000;
-        CHECK(dev_ui::world_map_fill({-31,0,298,191},8384000,texture,8064,8152,43));
-        CHECK(dev_ui::world_map_fill({-29,0,298,191},8384000,texture,8064,8154,43));
-        CHECK(!dev_ui::world_map_fill({11,0,298,161},8367616,texture,0,4469,43)); // map art
-        CHECK(!dev_ui::world_map_fill({-31,0,298,191},8384000,texture,0,8152,43));
-        CHECK(!dev_ui::world_map_fill({-31,0,298,191},8384000,0x2e400000,8064,8152,43));
-        CHECK(!dev_ui::world_map_fill({-31,0,298,191},8310272,texture,8064,8152,43));
-        CHECK(!dev_ui::world_map_fill({-43,0,298,191},8384000,texture,8064,8152,43)); // already full
+        CHECK(dev_ui::is_world_map_fill({-31,0,298,191},8384000,texture,8064,8152,43));
+        CHECK(dev_ui::is_world_map_fill({-29,0,298,191},8384000,texture,8064,8154,43));
+        CHECK(dev_ui::is_world_map_fill({-43,0,275,191},8384000,texture,8104,8192,43)); // the camera in the east
+        CHECK(dev_ui::is_world_map_fill({-43,0,261,191},8384000,texture,8150,8192,43)); // behind the easternmost area map
+        CHECK(!dev_ui::is_world_map_fill({11,0,298,161},8367616,texture,0,4469,43)); // map art
+        CHECK(!dev_ui::is_world_map_fill({-31,0,298,191},8384000,texture,0,8152,43));
+        CHECK(!dev_ui::is_world_map_fill({-31,0,298,191},8384000,0x2e400000,8064,8152,43));
+        CHECK(!dev_ui::is_world_map_fill({-31,0,298,191},8310272,texture,8064,8152,43));
+        CHECK(!dev_ui::is_world_map_fill({-43,0,298,191},8384000,texture,8064,8152,43)); // already full
     }
     // v0.4 region overworld camera limit (966-61 dumps): art edge at middle -3 (frame 5700), 0 (6560),
     // -61 (6600, the camera scrolled east): the scene moves 40, 43, 0 px left; continuous in between.
     {
-        CHECK(dev_ui::overworld_shift(-3,43)==-40 && dev_ui::overworld_shift(0,43)==-43 && dev_ui::overworld_shift(-61,43)==0);
-        CHECK(dev_ui::overworld_shift(-43,43)==0 && dev_ui::overworld_shift(-42,43)==-1 && dev_ui::overworld_shift(20,43)==-43);
-        for(int a=-80;a<40;++a)CHECK(std::abs(dev_ui::overworld_shift(a+1,43)-dev_ui::overworld_shift(a,43))<=1); // nothing jumps
-        CHECK(dev_ui::ribbon_next_block(0)==44 && dev_ui::ribbon_next_block(44)==104 && dev_ui::ribbon_next_block(104)==148);
-        CHECK(dev_ui::ribbon_next_block(148)==-1 && dev_ui::ribbon_next_block(7)==-1);
+        constexpr int view=43,art=dev_ui::world_map_columns;
+        const auto shift=[&](int art_left){return dev_ui::overworld_shift(art_left,art_left+art,view);};
+        CHECK(art==408);
+        CHECK(shift(-3)==-40 && shift(0)==-43 && shift(-61)==0);
+        CHECK(shift(-43)==0 && shift(-42)==-1 && shift(20)==-43);
+        // The camera in the east (2026-12-23): Aisenfield -111, the far end -152, where the art ends with the DS picture.
+        CHECK(shift(-108)==0 && shift(-109)==0 && shift(-110)==1 && shift(-111)==2 && shift(-152)==43 && shift(-170)==43);
+        for(int a=-180;a<40;++a)CHECK(std::abs(shift(a+1)-shift(a))<=1); // nothing jumps
+        for(int a=-152;a<=0;++a)CHECK(a+shift(a)<=-view && a+shift(a)+art>=256+view); // the art covers the view
     }
     // The Main Menu over that map (recorded picture 4502, and 4486, 4490, 4564 while it grows and shrinks): no piece goes
     // with the map, and the open menu reaches the 16:9 edge as one group. Names, markers and the pointer go with the map.
@@ -861,18 +889,18 @@ int main(){
         std::vector<Card> menu;
         for(const Piece& q:open){
             const Card c{q.x0,q.y0,q.x1,q.y1,false,0x51,false,false,q.z};
-            CHECK(!dev_ui::overworld_card(c,q.z,192));menu.push_back(c);}
+            CHECK(!dev_ui::is_overworld_card(c,q.z,192));menu.push_back(c);}
         dev_ui::Result r;dev_ui::plan(menu.data(),static_cast<int>(menu.size()),43,r);
         for(size_t k=0;k<menu.size();++k)CHECK(r.dx[k]==43);
         for(const Piece& q:{Piece{204,30,204,30,11776},Piece{205,31,216,39,11776},Piece{179,11,241,59,11776},Piece{179,60,241,64,11776},Piece{194,22,195,23,11776},Piece{196,47,224,48,11776}})
-            CHECK(!dev_ui::overworld_card({q.x0,q.y0,q.x1,q.y1},q.z,192));
-        CHECK(dev_ui::overworld_card({33,100,48,115},0,142) && dev_ui::overworld_card({104,100,119,115},0,142)); // "The Galerria Deep"
-        CHECK(dev_ui::overworld_card({117,86,147,124},2848256,192) && dev_ui::overworld_card({63,72,77,99},2848256,142)); // "!" and the pointer
+            CHECK(!dev_ui::is_overworld_card({q.x0,q.y0,q.x1,q.y1},q.z,192));
+        CHECK(dev_ui::is_overworld_card({33,100,48,115},0,142) && dev_ui::is_overworld_card({104,100,119,115},0,142)); // "The Galerria Deep"
+        CHECK(dev_ui::is_overworld_card({117,86,147,124},2848256,192) && dev_ui::is_overworld_card({63,72,77,99},2848256,142)); // "!" and the pointer
         // The "!" of the south behind the description box (6139-6149), and a marker under the button strip: with the map.
-        CHECK(dev_ui::overworld_card({117,134,147,172},2848256,142) && dev_ui::overworld_card({150,2,164,29},2848256,142));
-        CHECK(!dev_ui::overworld_card({38,145,53,160},0,142) && !dev_ui::overworld_card({0,30,255,191},1310208,192)); // words in the box, haze
-        CHECK(!dev_ui::overworld_card({199,0,214,13},540160,142) && !dev_ui::overworld_card({38,145,53,160},562688,142)); // button, description
-        CHECK(!dev_ui::overworld_card({7,15,32,40},4115968,192)); // the dial's weather goes with the dial
+        CHECK(dev_ui::is_overworld_card({117,134,147,172},2848256,142) && dev_ui::is_overworld_card({150,2,164,29},2848256,142));
+        CHECK(!dev_ui::is_overworld_card({38,145,53,160},0,142) && !dev_ui::is_overworld_card({0,30,255,191},1310208,192)); // words in the box, haze
+        CHECK(!dev_ui::is_overworld_card({199,0,214,13},540160,142) && !dev_ui::is_overworld_card({38,145,53,160},562688,142)); // button, description
+        CHECK(!dev_ui::is_overworld_card({7,15,32,40},4115968,192)); // the dial's weather goes with the dial
     }
     // v0.4.3 dialogue slide (owner: boxes overshoot, then settle). Bazaar tutorial, Wood Village
     // shop, v043-fixes-02 polygon dump (frames 6416, 6420, 6424): the shopkeeper's box slides in
@@ -880,15 +908,15 @@ int main(){
     // builds them (palette | format | depth): box 0x4e61ab, portrait 0x4681c5.
     {
         constexpr uint32_t box=0x4e61ab,face=0x4681c5;
-        auto card=[](int x0,int y0,int x1,int y1,uint32_t tex){Card c{x0,y0,x1,y1};c.tex=tex;return c;};
+        auto card=[](int x0,int y0,int x1,int y1,uint32_t tex){Card c{x0,y0,x1,y1};c.texture=tex;return c;};
         const std::vector<Card> f6416={card(188,18,298,81,box),card(160,18,187,81,box)};
         const std::vector<Card> f6420={card(242,0,289,75,face),card(226,52,241,75,face),card(218,68,225,75,face),
                                        card(92,18,289,81,box),card(64,18,91,81,box)};
         const std::vector<Card> f6424={card(208,0,255,75,face),card(192,52,207,75,face),card(184,68,191,75,face),
                                        card(58,18,255,81,box),card(30,18,57,81,box)};
-        dev_ui::Memory memory;int& moved_n=memory.n;
+        dev_ui::LastPicture memory;int& moved_n=memory.count;
         auto frame=[&](const std::vector<Card>& f,dev_ui::Result& res,bool remember){
-            dev_ui::plan(f.data(),static_cast<int>(f.size()),43,res,remember?memory.card.data():nullptr,remember?moved_n:0);
+            dev_ui::plan(f.data(),static_cast<int>(f.size()),43,res,remember?memory.cards.data():nullptr,remember?moved_n:0);
             if(remember)dev_ui::glide(f.data(),static_cast<int>(f.size()),res,memory);
         };
         // Before (no memory, the v0.4.2 rule): 6420 is taken for a banner and stays at its DS place.
@@ -913,12 +941,12 @@ int main(){
         const std::vector<Card> objective={banner};
         moved_n=0;frame(f6424,c,true);frame(objective,a,true);CHECK(a.bar[0] && a.dx[0]==0);
         // Same texture but elsewhere on the screen (no overlap): still a bar.
-        dev_ui::Moved far{0,150,40,170,0x1234u};
+        dev_ui::RememberedCard far{0,150,40,170,0x1234u};
         dev_ui::plan(objective.data(),1,43,a,&far,1);CHECK(a.bar[0]);
         // The Attack header (frame 10790) after a frame that moved the height card: the header stays a bar.
         std::vector<Card> hc=height_card,hb=header_bar;
-        for(Card& x:hc)x.tex=0x77u;
-        for(Card& x:hb)x.tex=0x99u;
+        for(Card& x:hc)x.texture=0x77u;
+        for(Card& x:hb)x.texture=0x99u;
         std::vector<Card> both=hc;both.insert(both.end(),hb.begin(),hb.end());
         moved_n=0;frame(hc,a,true);CHECK(moved_n==static_cast<int>(hc.size()));
         frame(both,b,true);
@@ -932,16 +960,16 @@ int main(){
     // then the bar rule takes over (and the kept core reached the widened edge all along).
     {
         constexpr uint32_t bar=0xfe2247,medal=0xee2247,text=0xde2247;
-        auto card=[](int x0,int y0,int x1,int y1,uint32_t tex){Card c{x0,y0,x1,y1};c.tex=tex;return c;};
+        auto card=[](int x0,int y0,int x1,int y1,uint32_t tex){Card c{x0,y0,x1,y1};c.texture=tex;return c;};
         const std::vector<Card> f24030={card(99,64,114,127,bar),card(115,64,298,127,bar),card(67,64,98,127,bar),
                                         card(76,54,107,117,medal),card(71,44,111,126,medal),card(109,62,236,77,text)};
         const std::vector<Card> f24031={card(90,64,105,127,bar),card(106,64,298,127,bar),card(58,64,89,127,bar),
                                         card(67,54,98,117,medal),card(62,44,102,126,medal),card(100,62,227,77,text)};
         const std::vector<Card> rest={card(44,64,283,127,bar),card(28,64,43,127,bar),card(-4,64,27,127,bar),
                                       card(3,51,37,119,medal),card(38,62,165,77,text)};
-        dev_ui::Memory memory;
+        dev_ui::LastPicture memory;
         auto frame=[&](const std::vector<Card>& f,dev_ui::Result& res){
-            dev_ui::plan(f.data(),static_cast<int>(f.size()),43,res,memory.card.data(),memory.n);
+            dev_ui::plan(f.data(),static_cast<int>(f.size()),43,res,memory.cards.data(),memory.count);
             dev_ui::glide(f.data(),static_cast<int>(f.size()),res,memory);
         };
         dev_ui::Result a,b;
@@ -964,10 +992,10 @@ int main(){
     // Every card is remembered, also one at its DS place (dev_ui::glide). The places come from the caller here, as plan() and
     // the pages' rules would give them, so that each rule is seen on its own.
     {
-        auto card=[](int x0,int y0,int x1,int y1,uint32_t tex){Card c{x0,y0,x1,y1};c.tex=tex;return c;};
-        dev_ui::Memory memory;dev_ui::Result res;
+        auto card=[](int x0,int y0,int x1,int y1,uint32_t tex){Card c{x0,y0,x1,y1};c.texture=tex;return c;};
+        dev_ui::LastPicture memory;dev_ui::Result res;
         auto frame=[&](const std::vector<Card>& f,std::vector<int> want,std::vector<int> root){
-            res=dev_ui::Result{};for(size_t k=0;k<f.size();++k){res.dx[k]=want[k];res.root[k]=root[k];}
+            res=dev_ui::Result{};for(size_t k=0;k<f.size();++k){res.dx[k]=want[k];res.group[k]=root[k];}
             dev_ui::glide(f.data(),static_cast<int>(f.size()),res,memory);};
         constexpr uint32_t window=0x10203u,letter=0x20405u;
         // A page sliding in the middle gets a place at the edge: 43 columns in one frame before, now six frames of at most 8.
@@ -985,7 +1013,7 @@ int main(){
         // A place that plan() goes on wanting is taken in the end, as a glide, though nothing moves on the DS.
         last=0;int waited=0;
         for(int k=0;k<20;++k){frame({card(60,62,150,102,window)},{43},{0});CHECK(res.dx[0]-last<=dev_ui::ease_step);waited+=res.dx[0]==0;last=res.dx[0];}
-        CHECK(last==43 && waited==dev_ui::patient_frames);
+        CHECK(last==43 && waited==dev_ui::patient_pictures);
         for(int k=0;k<20;++k)frame({card(60,62,150,102,window)},{0},{0});
         CHECK(res.dx[0]==0);
         // A new window beside a still one of the same group: the still one stays, the new one is at its own place at once.
@@ -993,21 +1021,21 @@ int main(){
         // Another piece of the still window itself (the same picture, beside it) is not torn from it.
         frame({card(60,62,150,102,window),card(151,62,166,102,window)},{43,43},{0,0});CHECK(res.dx[0]==0 && res.dx[1]==0);
         // A window opens elsewhere and every depth changes: the card is still known.
-        memory.n=0;frame({card(60,62,150,102,window)},{0},{0});frame({card(60,62,150,102,window^0x50000u)},{43},{0});CHECK(res.dx[0]==0);
+        memory.count=0;frame({card(60,62,150,102,window)},{0},{0});frame({card(60,62,150,102,window^0x50000u)},{43},{0});CHECK(res.dx[0]==0);
         // A page slides in under its header, which stands still already: they are one page and keep one place.
-        memory.n=0;frame({card(4,2,251,31,letter),card(12,80,235,191,window)},{0,0},{0,0});
+        memory.count=0;frame({card(4,2,251,31,letter),card(12,80,235,191,window)},{0,0},{0,0});
         for(int k=1;k<8;++k)frame({card(4,2,251,31,letter),card(12,80-k,235,191,window)},{43,43},{0,0});
         CHECK(res.dx[0]==43 && res.dx[1]==43);
         // New letters on a still window go with it, whatever place their group would get.
-        memory.n=0;frame({card(0,100,90,140,window)},{-43},{0});
+        memory.count=0;frame({card(0,100,90,140,window)},{-43},{0});
         frame({card(0,100,90,140,window),card(10,110,17,121,letter)},{0,0},{0,0});CHECK(res.dx[0]==-43 && res.dx[1]==-43);
         // A law's text slides in on its window; one letter comes to lie exactly where the same letter was. It is no still card.
-        memory.n=0;frame({card(20,60,250,120,window),card(78,80,85,91,letter),card(94,80,101,91,letter)},{43,43,43},{0,0,0});
+        memory.count=0;frame({card(20,60,250,120,window),card(78,80,85,91,letter),card(94,80,101,91,letter)},{43,43,43},{0,0,0});
         for(int k=1;k<8;++k){frame({card(20-16*(k<2?k:2),60,250-16*(k<2?k:2),120,window),card(78,80,85,91,letter),card(62,80,69,91,letter)},{0,0,0},{0,0,0});
             CHECK(res.dx[0]==res.dx[1] && res.dx[1]==res.dx[2]);}
         CHECK(res.dx[0]==0);
         // As many cards as a page has: all of them are remembered (it was 64).
-        memory.n=0;std::vector<Card> page;std::vector<int> middle,edge,own;
+        memory.count=0;std::vector<Card> page;std::vector<int> middle,edge,own;
         for(int k=0;k<340;++k){page.push_back(card(20+k%20*8,40+k/20*8,27+k%20*8,47+k/20*8,letter));middle.push_back(0);edge.push_back(-43);own.push_back(0);}
         frame(page,middle,own);for(Card& c:page){++c.y0;++c.y1;}
         frame(page,edge,own);for(size_t k=0;k<page.size();++k)CHECK(res.dx[k]==-8);
@@ -1017,62 +1045,62 @@ int main(){
     std::puts("dev_ui_shift: area map badge and location panel PASS");
     std::puts("dev_ui_shift: area map frame pieces PASS");
     {
-        // v0.4.3 roster-only frames (dev_ui::hide_piece): real pieces of the Change Jobs screen, main PC build 67
+        // v0.4.3 roster-only frames (dev_ui::is_hidden_piece): real pieces of the Change Jobs screen, main PC build 67
         // polygon dump at frame 21306 (boxes in middle-256 px; TexParam as dumped).
         const Card portrait_tile{0,156,31,187},nameplate_back{-2,144,100,189},hp_glyph{42,166,59,174};
         const Card menu_entry{284,86,298,101},menu_bullet{262,90,269,97};
         const uint32_t portrait_tex=0x32a08000u,nameplate_tex=0x26308480u,glyph_tex=0x2eb08828u,entry_tex=0x2b9093f8u,bullet_tex=0x2c80b64cu;
-        CHECK(dev_ui::portrait_art(portrait_tex) && !dev_ui::portrait_art(nameplate_tex) && !dev_ui::portrait_art(glyph_tex) &&
-              !dev_ui::portrait_art(entry_tex) && !dev_ui::portrait_art(bullet_tex));
+        CHECK(dev_ui::is_portrait_art(portrait_tex) && !dev_ui::is_portrait_art(nameplate_tex) && !dev_ui::is_portrait_art(glyph_tex) &&
+              !dev_ui::is_portrait_art(entry_tex) && !dev_ui::is_portrait_art(bullet_tex));
         // QA: every UI piece but the portrait.
         const dev_ui::HideRect all[]={dev_ui::every_ui_piece};
-        CHECK(!dev_ui::hide_piece(portrait_tile,portrait_tex,all,1));
-        CHECK(dev_ui::hide_piece(nameplate_back,nameplate_tex,all,1) && dev_ui::hide_piece(hp_glyph,glyph_tex,all,1));
-        CHECK(dev_ui::hide_piece(menu_entry,entry_tex,all,1) && dev_ui::hide_piece(menu_bullet,bullet_tex,all,1));
+        CHECK(!dev_ui::is_hidden_piece(portrait_tile,portrait_tex,all,1));
+        CHECK(dev_ui::is_hidden_piece(nameplate_back,nameplate_tex,all,1) && dev_ui::is_hidden_piece(hp_glyph,glyph_tex,all,1));
+        CHECK(dev_ui::is_hidden_piece(menu_entry,entry_tex,all,1) && dev_ui::is_hidden_piece(menu_bullet,bullet_tex,all,1));
         // A card's own rectangles: only pieces wholly inside are left out (the UNIT MENU list here), never a piece that
         // merely overlaps (the nameplate reaching x 100), and never the portrait even inside a rectangle.
         const dev_ui::HideRect menu[]={{255,80,300,170}},bottom_left[]={{-8,140,130,191}};
-        CHECK(dev_ui::hide_piece(menu_entry,entry_tex,menu,1) && dev_ui::hide_piece(menu_bullet,bullet_tex,menu,1));
-        CHECK(!dev_ui::hide_piece(nameplate_back,nameplate_tex,menu,1) && !dev_ui::hide_piece(portrait_tile,portrait_tex,menu,1));
-        CHECK(dev_ui::hide_piece(nameplate_back,nameplate_tex,bottom_left,1) && !dev_ui::hide_piece(portrait_tile,portrait_tex,bottom_left,1));
+        CHECK(dev_ui::is_hidden_piece(menu_entry,entry_tex,menu,1) && dev_ui::is_hidden_piece(menu_bullet,bullet_tex,menu,1));
+        CHECK(!dev_ui::is_hidden_piece(nameplate_back,nameplate_tex,menu,1) && !dev_ui::is_hidden_piece(portrait_tile,portrait_tex,menu,1));
+        CHECK(dev_ui::is_hidden_piece(nameplate_back,nameplate_tex,bottom_left,1) && !dev_ui::is_hidden_piece(portrait_tile,portrait_tex,bottom_left,1));
         const dev_ui::HideRect narrow[]={{0,144,90,191}};
-        CHECK(!dev_ui::hide_piece(nameplate_back,nameplate_tex,narrow,1)); // runs past the rectangle: stays
-        CHECK(!dev_ui::hide_piece(menu_entry,entry_tex,nullptr,0));         // off: nothing hidden
+        CHECK(!dev_ui::is_hidden_piece(nameplate_back,nameplate_tex,narrow,1)); // runs past the rectangle: stays
+        CHECK(!dev_ui::is_hidden_piece(menu_entry,entry_tex,nullptr,0));         // off: nothing hidden
         // The presentation while a Unit Info card is up keeps the game's HP card and the portrait, drops the windows.
         dev_ui::HudPlate plate;plate.add(nameplate_back);plate.add(Card{101,144,125,189});plate.add(hp_glyph);
         CHECK(plate.x0==-2 && plate.x1==125);
-        CHECK(!dev_ui::presented_leave_out(portrait_tile,portrait_tex,plate) && !dev_ui::presented_leave_out(nameplate_back,nameplate_tex,plate) &&
-              !dev_ui::presented_leave_out(hp_glyph,glyph_tex,plate));
-        CHECK(dev_ui::presented_leave_out(menu_entry,entry_tex,plate) && dev_ui::presented_leave_out(menu_bullet,bullet_tex,plate));
+        CHECK(!dev_ui::is_left_out(portrait_tile,portrait_tex,plate) && !dev_ui::is_left_out(nameplate_back,nameplate_tex,plate) &&
+              !dev_ui::is_left_out(hp_glyph,glyph_tex,plate));
+        CHECK(dev_ui::is_left_out(menu_entry,entry_tex,plate) && dev_ui::is_left_out(menu_bullet,bullet_tex,plate));
         const Card jobs_window_tile{3,96,34,113},dialog_piece{119,49,132,51};
         const Card crystal{162,16,173,38};const uint32_t crystal_tex=0x2d10b774u; // build 67 dump, party roster 3740
-        CHECK(dev_ui::pointer_piece(crystal,crystal_tex) && !dev_ui::presented_leave_out(crystal,crystal_tex,plate));
-        CHECK(!dev_ui::pointer_piece(Card{162,16,173,38},entry_tex));
+        CHECK(dev_ui::is_pointer_piece(crystal,crystal_tex) && !dev_ui::is_left_out(crystal,crystal_tex,plate));
+        CHECK(!dev_ui::is_pointer_piece(Card{162,16,173,38},entry_tex));
         // The HUD that moves to the left edge in the presentation: the portrait tiles and the HP card, nothing else.
-        CHECK(dev_ui::presented_hud(portrait_tile,portrait_tex,plate) && dev_ui::presented_hud(nameplate_back,nameplate_tex,plate) &&
-              dev_ui::presented_hud(hp_glyph,glyph_tex,plate));
+        CHECK(dev_ui::is_presented_hud(portrait_tile,portrait_tex,plate) && dev_ui::is_presented_hud(nameplate_back,nameplate_tex,plate) &&
+              dev_ui::is_presented_hud(hp_glyph,glyph_tex,plate));
         // The same card sliding in from the left at a unit change: its body with it, at every step.
         for(int back=12;back<=126;back+=6){
             const Card body{nameplate_back.x0-back,nameplate_back.y0,nameplate_back.x1-back,nameplate_back.y1};
             dev_ui::HudPlate moving_plate;moving_plate.add(body);
-            CHECK(dev_ui::presented_hud(body,nameplate_tex,moving_plate) && !dev_ui::presented_leave_out(body,nameplate_tex,moving_plate));
+            CHECK(dev_ui::is_presented_hud(body,nameplate_tex,moving_plate) && !dev_ui::is_left_out(body,nameplate_tex,moving_plate));
         }
         // All the tiles above the face must follow it to the left edge, including
         // the adjacent column. Keep artwork on the far side of the screen put.
         for(int y=28;y<=156;y+=32)for(int x : {0,32})
-            CHECK(dev_ui::presented_hud(Card{x,y,x+31,y+31},portrait_tex,plate));
-        CHECK(!dev_ui::presented_hud(Card{161,60,192,91},portrait_tex,plate));
-        CHECK(!dev_ui::presented_hud(menu_entry,entry_tex,plate) && !dev_ui::presented_hud(jobs_window_tile,glyph_tex,plate) &&
-              !dev_ui::presented_hud(crystal,crystal_tex,plate));
-        CHECK(dev_ui::presented_leave_out(jobs_window_tile,glyph_tex,plate) && dev_ui::presented_leave_out(dialog_piece,entry_tex,plate));
+            CHECK(dev_ui::is_presented_hud(Card{x,y,x+31,y+31},portrait_tex,plate));
+        CHECK(!dev_ui::is_presented_hud(Card{161,60,192,91},portrait_tex,plate));
+        CHECK(!dev_ui::is_presented_hud(menu_entry,entry_tex,plate) && !dev_ui::is_presented_hud(jobs_window_tile,glyph_tex,plate) &&
+              !dev_ui::is_presented_hud(crystal,crystal_tex,plate));
+        CHECK(dev_ui::is_left_out(jobs_window_tile,glyph_tex,plate) && dev_ui::is_left_out(dialog_piece,entry_tex,plate));
         {   // Choosing a set of abilities (dump 3130): the HP card is away, so the game's R button and the lower left
             // corner of its list are left out; with the card there (3276) the button still is not the card's.
             const std::pair<Card,uint32_t> pieces[]={{{-41,177,86,190},0x2e20b8dcu},{{87,177,94,190},0x2e20b8dcu},{{2,175,17,190},0x6ea0b400u},
                 {{18,175,33,190},0x2b9096a0u},{{19,176,34,191},0x2b9096a0u},{{38,168,45,175},0x25b08e30u}};
             dev_ui::HudPlate none;for(const auto& q:pieces)none.add(q.first);
-            for(const auto& q:pieces)CHECK(!dev_ui::presented_hud(q.first,q.second,none) && dev_ui::presented_leave_out(q.first,q.second,none));
-            for(size_t k=0;k<5;++k)CHECK(dev_ui::presented_leave_out(pieces[k].first,pieces[k].second,plate));
-            CHECK(dev_ui::presented_hud(portrait_tile,portrait_tex,none)); // the portrait needs no card
+            for(const auto& q:pieces)CHECK(!dev_ui::is_presented_hud(q.first,q.second,none) && dev_ui::is_left_out(q.first,q.second,none));
+            for(size_t k=0;k<5;++k)CHECK(dev_ui::is_left_out(pieces[k].first,pieces[k].second,plate));
+            CHECK(dev_ui::is_presented_hud(portrait_tile,portrait_tex,none)); // the portrait needs no card
         }
         std::puts("dev_ui_shift: roster-only frames hide UI pieces, never the portrait PASS");
     }
@@ -1125,14 +1153,14 @@ int main(){
                             {32,128,254,191,false,box},{4,128,31,191,false,box}};
         const int hud=static_cast<int>(v.size());
         const std::vector<Card> layer{{0,134,15,185},{243,134,254,185},{0,0,254,133},{0,186,254,191}};
-        for(int twice=0;twice<2;++twice)for(Card c:layer){c.tex=far;c.clear=c.deep=true;v.push_back(c);}
+        for(int twice=0;twice<2;++twice)for(Card c:layer){c.texture=far;c.see_through=c.behind_displays=true;v.push_back(c);}
         std::array<bool,dev_ui::max_cards> haze;static dev_ui::Result r;
         CHECK(dev_ui::find_haze(v.data(),static_cast<int>(v.size()),haze));
         for(int k=0;k<static_cast<int>(v.size());++k)CHECK(haze[static_cast<size_t>(k)]==(k>=hud));
         dev_ui::plan(v.data(),hud,43,r);for(int k=1;k<hud;++k)CHECK(r.dx[static_cast<size_t>(k)]==r.dx[0]); // one display, one shift
-        for(Card& c:v)if(c.deep && c.x1==254)c.x1=255; // since the one-column shift right of the centre is gone
+        for(Card& c:v)if(c.behind_displays && c.x1==254)c.x1=255; // since the one-column shift right of the centre is gone
         CHECK(dev_ui::find_haze(v.data(),static_cast<int>(v.size()),haze));
-        for(Card& c:v)c.deep=false;
+        for(Card& c:v)c.behind_displays=false;
         CHECK(!dev_ui::find_haze(v.data(),static_cast<int>(v.size()),haze)); // a see-through page of the displays' own depth is none
         std::puts("dev_ui_shift: the arena's speech box stays whole PASS");
     }
@@ -1172,19 +1200,19 @@ int main(){
         for(size_t i=0;i<boxes.size();++i)p.push_back({boxes[i].attr,boxes[i].tex,boxes[i].pal,4,false,{&v[i][0],&v[i][1],&v[i][2],&v[i][3]}});
         for(Piece& q:p)list.push_back(&q);
         const unsigned n=static_cast<unsigned>(list.size());
-        for(unsigned i:{1u,2u})CHECK(!dev_ui::layer_beyond(list,n,i,true));  // the floor is stretched to the left
-        for(unsigned i:{3u,4u})CHECK(!dev_ui::layer_beyond(list,n,i,false)); // and to the right
-        for(unsigned i:{6u,7u})CHECK(dev_ui::layer_beyond(list,n,i,true));   // the shadows stay as the game made them
+        for(unsigned i:{1u,2u})CHECK(!dev_ui::layer_goes_on_beyond(list,n,i,true));  // the floor is stretched to the left
+        for(unsigned i:{3u,4u})CHECK(!dev_ui::layer_goes_on_beyond(list,n,i,false)); // and to the right
+        for(unsigned i:{6u,7u})CHECK(dev_ui::layer_goes_on_beyond(list,n,i,true));   // the shadows stay as the game made them
         for(size_t i=8;i<p.size();++i)p[i].Degenerate=true;
-        CHECK(!dev_ui::layer_beyond(list,n,6,true));                         // a piece that is not drawn does not count
+        CHECK(!dev_ui::layer_goes_on_beyond(list,n,6,true));                         // a piece that is not drawn does not count
         std::puts("dev_ui_shift: a bench's shadow is no background PASS");
     }
     {   // The attack preview with wide portraits: both cards stand at the edges, HIT and its numbers stay in the middle, on the
         // way in, at rest and on the way out. (One group over the whole width before: it stayed in the middle at rest.)
         struct P {int x0,y0,x1,y1;uint32_t pal,format;int clear,z,want;};
         const auto run=[](const std::vector<P>& in){
-            std::vector<dev_ui::Card> v;for(const P& p:in){dev_ui::Card c{p.x0,p.y0,p.x1,p.y1};c.z=p.z;c.clear=p.clear!=0;
-                c.tex=p.pal|(p.format<<13)|((static_cast<uint32_t>(p.z)>>8)<<16)|1u;v.push_back(c);}
+            std::vector<dev_ui::Card> v;for(const P& p:in){dev_ui::Card c{p.x0,p.y0,p.x1,p.y1};c.depth=p.z;c.see_through=p.clear!=0;
+                c.texture=p.pal|(p.format<<13)|((static_cast<uint32_t>(p.z)>>8)<<16)|1u;v.push_back(c);}
             static dev_ui::Result r;dev_ui::plan(v.data(),static_cast<int>(v.size()),43,r);
             for(size_t k=0;k<v.size();++k)if(r.dx[k]!=in[k].want || r.bar[k])return false;
             return true;
@@ -1234,7 +1262,7 @@ int main(){
             const auto is=[](std::initializer_list<std::pair<int,int>> q){
                 const auto* a=q.begin();dev_ui::Card c{a->first,a->second,a->first-1,a->second-1};
                 for(const auto& p:q)c={std::min(c.x0,p.first),std::min(c.y0,p.second),std::max(c.x1,p.first-1),std::max(c.y1,p.second-1)};
-                return dev_ui::tilted(c,static_cast<int>(q.size()),[&](int v){return a[v].first;},[&](int v){return a[v].second;});};
+                return dev_ui::is_tilted_picture(c,static_cast<int>(q.size()),[&](int v){return a[v].first;},[&](int v){return a[v].second;});};
             CHECK(is({{14,65},{1,113},{235,142},{248,94}}));
             CHECK(is({{100,20},{60,40},{120,190},{160,170}}));
             CHECK(!is({{0,64},{0,128},{256,128},{256,64}}));
@@ -1263,7 +1291,7 @@ int main(){
             CHECK(r.dx[9]==0 && r.dx[10]==-43 && r.dx[11]==43);
             // Not without both ends, not for a solid bar, not for a bar of another build (Pub quest notice, 7..247).
             auto other=v;other[2].x1=252;dev_ui::plan(other.data(),n,43,r);dev_ui::widen_name_band(other.data(),n,43,r);CHECK(r.follow[1]==0 && r.dx[0]==0 && r.follow[4]==3);
-            other=v;for(auto& c:other)c.clear=false;dev_ui::plan(other.data(),n,43,r);CHECK(!dev_ui::widen_name_band(other.data(),n,43,r) && r.dx[0]==0);
+            other=v;for(auto& c:other)c.see_through=false;dev_ui::plan(other.data(),n,43,r);CHECK(!dev_ui::widen_name_band(other.data(),n,43,r) && r.dx[0]==0);
             other=v;for(size_t k:{1u,4u,7u}){other[k].x0=7;other[k].x1=247;}dev_ui::plan(other.data(),n,43,r);CHECK(!dev_ui::widen_name_band(other.data(),n,43,r));
         }
         std::puts("dev_ui_shift: both cards of an attack preview reach the edges PASS");

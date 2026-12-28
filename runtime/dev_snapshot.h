@@ -38,6 +38,8 @@ static inline size_t dev_snap_vblob(DevSnap* s, const char* name, const void* da
     return s->vblob(s, name, data, size, loaded);
 }
 static inline void dev_snap_fail(DevSnap* s, const char* why) { s->fail(why); }
+/* Existing states use the original field labels even when a counter gets a clearer name. */
+#define DEV_SNAP_NAMED(s, label, value) dev_snap_blob((s), (label), &(value), sizeof(value))
 #define DEV_SNAP(s, value) dev_snap_blob((s), #value, &(value), sizeof(value))
 
 /* Module walks (each in its own source file). */

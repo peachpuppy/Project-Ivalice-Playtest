@@ -47,13 +47,6 @@ template<class Inside> void apply(uint32_t* px,int w,int h,uint32_t fill,uint32_
         for(int d=0;d<steps;++d)if(!inside(x,y,inset+d+1)){v=mix(light,fill,weights[d]);break;}
     }
 }
-// A plain rectangle with rounded corners of radius r (0 = square), shrunk by k: the usual `inside`.
-inline bool rounded_inside(int x,int y,int w,int h,int r,int k){
-    const int x0=k,y0=k,x1=w-1-k,y1=h-1-k,rr=std::max(0,r-k);
-    if(x<x0 || y<y0 || x>x1 || y>y1)return false;
-    const int cx=x<x0+rr?x0+rr:x>x1-rr?x1-rr:x,cy=y<y0+rr?y0+rr:y>y1-rr?y1-rr:y;
-    return (x-cx)*(x-cx)+(y-cy)*(y-cy)<=rr*rr;
-}
 
 // ---- panel shapes (owner: "some of the edges are sharper corners vs rounder"; "the side it came out from
 // has no border or shading, so it looks like it's extending") -----------------------------------------

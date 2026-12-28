@@ -524,7 +524,7 @@ inline void set_groups(UiLayout& L,const int* groups,unsigned count,int wide_w){
 // ---- layout ---------------------------------------------------------------
 struct QueuePlace {int x=0,y=0;}; // top-left of each sprite (screen px)
 struct Plan {
-    viewer_layout::Plan base;   // main (battlefield) and the I/R3 pop-up
+    viewer_layout::Plan base;   // main (the battlefield)
     bool queue=false;           // draw the turn queue
     int ds=0;                   // screen px per DS px, x1000 (battlefield grid)
     int mini=1;                 // queue sprite scale (whole screen px per DS px)
@@ -566,13 +566,7 @@ constexpr int helm_x=201,helm_y=0,helm_size=19; // right edge 3 DS px left of Ba
 // the battle screen"): inside a battle (Unit Info and the other pages opened from it included) the
 // 16:9 battlefield keeps its size and place; pages slide in over its right side instead.
 inline bool battle_view(const Tracker& t,int wide_w){return wide_w>screen_w && t.battle_open;}
-// v0.4.3 (owner, Dec 12: "old menus were flashing ... You must remove those not just patch over"): in widescreen the
-// redesigned cards own the info, Clan and Bazaar pages. The old side column (the game's top screen in a gold frame
-// beside a shrunken 4:3 play view, or laid over the battlefield) and the old Clan column are gone: a frame without a
-// card shows the game's own 16:9 screen. The Auction House's v0.4.0 column was the last one (owner, Dec 12: "You
-// redesign it"); its card is viewer_auction_house (dev_auction_house.hpp). v0.4.3 (decision 3 "Delete"): the
-// non-widescreen developer layouts are gone too, and a page on a 4:3 wide-gate frame shows the game's own screen, so
-// no side column is laid out any more (owner: remove old menus, don't mask them).
+// Cards supply menu information. Only battle keeps a separate Unit Info overlay.
 inline bool shows_wide(const Tracker& t,bool info,int wide_w){
     return wide_w>screen_w && (battle_view(t,wide_w) ||
                                !(info && t.page!=Page::battle));
@@ -675,16 +669,14 @@ inline void place_law(Plan& p,bool shown,bool tab=false){
     p.law=shown?r:Rect{};
 }
 
-// `info` = I/R3 pop-up; `law_open` = helm toggle (J / L3 / click);
+// `info` = the I/R3 view (both DS screens, drawn before this plan is used); `law_open` = helm toggle (J / L3 / click);
 // `wide_w` = width of the widened lower screen (IVALICE_DEV_WIDE), 256 = off.
 // `ui`: the HUD pieces the runtime moved (widescreen); the helm keeps a fixed
 // place just left of Back's settled place, its law panel opening under it.
 inline Plan plan(int w,int h,const Tracker& t,bool info,bool law_open,int wide_w=256,const UiLayout* ui=nullptr){
     Plan p;p.law_w=t.law_w;p.law_h=t.law_h;
     w=std::max(0,w);h=std::max(0,h);
-    p.base=viewer_layout::plan(w,h,info);
-    // v0.4.3 (decision 3): I/R3 in widescreen is the classic view (both DS screens, drawn before this plan is used).
-    if(t.slide>0){p.base.info={};p.base.info_on_top=false;} // a card owns the page: I/R3 adds no second top screen
+    p.base=viewer_layout::plan(w,h);
     if(shows_wide(t,info,wide_w)){
         // Widescreen battle: the whole widened frame at the native pixel scale;
         // the middle 256 DS pixels are the guest's screen (touch, preview, chips).
@@ -835,7 +827,7 @@ inline viewer_layout::Point to_stacked(const Plan& p,int px,int py,const UiLayou
         if(!p.base.main.contains(px,py))return {};
         return viewer_layout::to_stacked(p.base,px,py);
     }
-    if(p.wide.w>0 && ui && ui->valid && !(p.base.info_on_top && p.base.info.contains(px,py))){
+    if(p.wide.w>0 && ui && ui->valid){
         if(!p.wide.contains(px,py))return {};
         const int wide_w=screen_w+2*ui->extra;
         const int wx=static_cast<int>(static_cast<int64_t>(px-p.wide.x)*wide_w/p.wide.w);
@@ -850,7 +842,7 @@ inline viewer_layout::Point to_stacked(const Plan& p,int px,int py,const UiLayou
 // ignores a second such click within a short time, so a double click cannot confirm an edge tile).
 inline bool edge_point(const Plan& p,int px,int py,const UiLayout* ui){
     if(p.wide.w<=0 || p.pieces_in_place || !ui || !ui->valid || !p.wide.contains(px,py) || p.queue_area.contains(px,py) ||
-       p.helm.contains(px,py) || p.law.contains(px,py) || p.cover.contains(px,py) || p.on_panel(px,py) || (p.base.info_on_top && p.base.info.contains(px,py)))return false;
+       p.helm.contains(px,py) || p.law.contains(px,py) || p.cover.contains(px,py) || p.on_panel(px,py))return false;
     const int wide_w=screen_w+2*ui->extra;
     bool edge=false;
     ui_touch_x(*ui,static_cast<int>(static_cast<int64_t>(px-p.wide.x)*wide_w/p.wide.w),static_cast<int>(static_cast<int64_t>(py-p.wide.y)*screen_h/p.wide.h),&edge);
@@ -865,21 +857,7 @@ inline bool edge_point(const Plan& p,int px,int py,const UiLayout* ui){
 inline bool refused_point(const Plan& p,int px,int py,const UiLayout* ui=nullptr){
     if(p.wide.w<=0 || !p.wide.contains(px,py) || p.helm.contains(px,py))return false;
     if(p.queue_area.contains(px,py) || p.law.contains(px,py) || p.cover.contains(px,py) || p.on_panel(px,py))return false; // viewer panels
-    if(p.base.info_on_top && p.base.info.contains(px,py))return false;
     return to_stacked(p,px,py,ui).x<0;
-}
-
-// Short, readable hints (host text; the game's text is unchanged).
-inline const wchar_t* context_hint(const Tracker& t){
-    switch(t.page){
-    case Page::battle:return t.deploy?L"Deploying.\n\nJ / L3 / helm:\nobjective and law\nI / R3: DS screens"
-                                     :L"Turn order:\nunder the height.\n\nJ / L3 / helm:\nobjective and law\nI / R3: DS screens";
-    case Page::info:return L"Details on the right.\nBack closes them.";
-    case Page::clan:return L"Clan details on the right.\nBack closes the menu.";
-    case Page::bazaar:return L"Materials needed on the right.";
-    case Page::auction:return L"Auction details on the right.";
-    default:return L"I / R3:\nshow the top screen";
-    }
 }
 
 // Newly drawn Judge helm (9 x 9 DS px) for the helm plate.

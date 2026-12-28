@@ -62,7 +62,7 @@ inline Spot read(const uint8_t* ram,SystemCard card,bool& follows){
     if(map_up(w)){
         const auto c=viewer_system_menu::commands({ram});
         follows=other_follows(c);
-        if(menu_stays(c) || (awaited && !c.main && !c.system))return Spot::menu;
+        if(menu_stays(c) || (awaited && !c.main && !c.system))return w.has(area_map_widget)?Spot::menu:Spot::world_menu;
     }
     return Spot::none;
 }

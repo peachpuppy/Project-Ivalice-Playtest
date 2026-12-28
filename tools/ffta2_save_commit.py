@@ -23,14 +23,17 @@ def _signature():
 DIRECTORY_SIGNATURE = _signature()
 
 
-def _directory_valid(block):
-    """Match the original directory signature, game checksum and scratch entry."""
-    if len(block) != DIRECTORY_SIZE or block[12:44] != DIRECTORY_SIGNATURE:
-        return False
+def _has_directory_checksum(block):
     # The game zeros the checksum word and accumulates each signed byte plus
     # the number of bytes remaining, including the current byte.
     checksum = DIRECTORY_SIZE * (DIRECTORY_SIZE + 1) // 2 + sum(memoryview(block)[4:].cast('b'))
-    return (unpack_from('<I', block)[0] == checksum
+    return unpack_from('<I', block)[0] == checksum
+
+
+def _directory_valid(block):
+    """Match the original directory signature, game checksum and scratch entry."""
+    return (len(block) == DIRECTORY_SIZE and block[12:44] == DIRECTORY_SIGNATURE
+            and _has_directory_checksum(block)
             and any(block[i + 5] for i in range(ENTRY_SIZE, DIRECTORY_SIZE, ENTRY_SIZE)))
 
 
@@ -49,6 +52,29 @@ EMPTY_DIRECTORY = bytes.fromhex('46630000') + bytes(ENTRY_SIZE - 4) + (
 def holds_no_save(data):
     """True for the chip the game leaves when it is closed before the first save of a new game."""
     return len(data) == EEPROM_SIZE and data[:REGULAR_BASE] == 2 * EMPTY_DIRECTORY
+
+
+def is_interrupted_first_save(data):
+    """For a new chip, recognize a directory stopped at a page boundary before publication."""
+    if len(data) != EEPROM_SIZE or not _recognized_directories(data):
+        return False
+    page_bytes = 128  # The EEPROM file advances one aligned page at a time in dev_save.cpp.
+    signature_start = 12  # Directory header before the game's signature.
+    for base in (0, DIRECTORY_SIZE):
+        other = DIRECTORY_SIZE - base
+        if data[other:other + DIRECTORY_SIZE] != EMPTY_DIRECTORY:
+            continue
+        block = data[base:base + DIRECTORY_SIZE]
+        if _has_directory_checksum(block):
+            continue  # Keep even unfamiliar slot layouts with a complete checksum.
+        first_page_end = page_bytes - base % page_bytes
+        for end in range(first_page_end, DIRECTORY_SIZE, page_bytes):
+            # The second directory starts late in a page. Its first write covers
+            # only part of the signature, leaving the formatted tail untouched.
+            prefix = DIRECTORY_SIGNATURE[:end - signature_start]
+            if block.startswith(prefix, signature_start) and block[end:] == EMPTY_DIRECTORY[end:]:
+                return True
+    return False
 
 
 def only_uncommitted_changes(before, after):

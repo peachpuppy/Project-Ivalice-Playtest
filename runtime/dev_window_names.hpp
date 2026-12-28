@@ -14,7 +14,9 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <utility>
 #include <vector>
+#include "dev_video_resume.hpp"
 #include "dev_window_hud.hpp"
 #include "dev_window_roster.hpp"
 #include "dev_window_strip.hpp"
@@ -98,6 +100,55 @@ struct Names {
     // (The DS takes a key away for three frames when the player goes from one menu to the next: it stays here.)
     struct Key {Bits face;int open=0,away=0;}; // the last badge seen; the columns it and its gap take now; frames without it
     Key key_l,key_r;
+    bool badges_pending_after_load = false;
+    uint64_t last_actor_frame = 0;
+    uint64_t last_strip_key = 0;
+
+    static bool is_actor_view(const viewer_hud::Tracker& hud) {
+        return hud.memory.known && hud.memory.page == viewer_hud::Page::battle &&
+               hud.page == viewer_hud::Page::battle && hud.phase.turns &&
+               !hud.fading && !hud.leaving && !hud.deploy && !hud.inspect;
+    }
+
+    void record_turn(uint64_t frame, const viewer_hud::Tracker& hud) {
+        const bool observed = is_actor_view(hud) && strip.ok && standing && place == 1 && !mine && !turning;
+        // The queue can be one pose behind the upper screen. Only trust it when the previous
+        // frame was an acting turn and its strip is exactly the source of the visible figures.
+        const bool confirmed = observed && last_actor_frame && frame == last_actor_frame + 1 &&
+                               hud.queue.count > 0 && hud.queue.key == last_strip_key &&
+                               resting && visible() && !holding;
+        video_resume::turn_strip.settled_frame = confirmed ? frame : 0;
+        last_actor_frame = observed ? frame : 0;
+        last_strip_key = hud.strip;
+    }
+
+    // Run before the window matches its optional sprite pack against the queue.
+    bool restore_turn(uint64_t frame, const uint32_t* upper, viewer_hud::Tracker& hud) {
+        const auto pose = video_resume::turn_strip.take(frame, upper, viewer_strip::art_y0);
+        if (pose.empty() || !is_actor_view(hud)) {
+            return false;
+        }
+        // A failed crop may have stamped the new key on the previous figures.
+        viewer_hud::Queue fresh;
+        if (!viewer_hud::snapshot(pose.data(), fresh, viewer_hud::strip_key(pose.data()))) {
+            return false;
+        }
+        hud.queue = std::move(fresh);
+        ++hud.version;
+        reset();
+        read(pose.data());
+        // This pose was already on screen. Its name stays visible while the next step settles.
+        waiting = !name.shown;
+        last.assign(pose.begin() + viewer_strip::art_y0 * viewer_strip::screen_w, pose.end());
+        return true;
+    }
+
+    // Keep the figures and words through Unit Info. The restored badges belong to a different moment.
+    void align_badges_after_load() {
+        badges_pending_after_load = true;
+        last_actor_frame = 0;
+    }
+
     int label_right() const{return tab_left()+bubble()+3+key_r.open+(place>0?16:0);}
     // Where the label covers a picture of w x h: nothing under it takes a touch, the Judge card stands below it.
     viewer_layout::Rect cover(int w,int h) const{
@@ -160,6 +211,7 @@ struct Names {
         const uint32_t* from=upper+art_y0*screen_w;
         const size_t n=static_cast<size_t>((screen_h-art_y0)*screen_w);
         const bool same=last.size()==n && std::equal(from,from+n,last.begin());
+        // Only a changed strip needs reading again.
         if(!same){last.assign(from,from+n);read(upper);}
         else if(standing && !resting){resting=true;if(const int m=viewer_strip::marks_left(upper);m<marks_left_max)learn(strip,m+1);take(strip);} // the same picture twice
         follow(hud);
@@ -187,7 +239,13 @@ private:
     }
     void widen(){
         if(!visible()){wide=0;return;}
-        draw_out(key_l,left,wide==0);draw_out(key_r,right,wide==0);
+        const bool restored = badges_pending_after_load && strip.ok;
+        const bool show_at_once = wide == 0 || restored;
+        draw_out(key_l, left, show_at_once);
+        draw_out(key_r, right, show_at_once);
+        if (restored) {
+            badges_pending_after_load = false;
+        }
         if(name.shown || wide==0)aim=holding?std::max(tab_width(held),tab_width(name)):tab_width(name); // room for the longer words first
         if(wide==0)wide=aim;
         const int d=aim-wide,frames_left=std::max(1,half+1-turning),step=holding?(std::abs(d)+frames_left-1)/frames_left:stride; // ready when the words change

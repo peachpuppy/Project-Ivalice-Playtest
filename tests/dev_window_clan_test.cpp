@@ -531,6 +531,40 @@ static void test_clan_symbol_is_whole_in_every_colour() {
     }
 }
 
+// A window opened on a Territory state has never seen the Clan Home background.
+static void check_territory_load(const std::vector<uint32_t>& upper, const std::vector<uint32_t>& map,
+                                 const std::vector<uint32_t>& original, const std::vector<uint32_t>& expected) {
+    auto& paper = territory_resume::paper;
+    constexpr uint64_t frame = 101;
+    viewer_clan_transition::State source;
+    source.update(upper.data(), map.data(), nullptr, 256, false, original.data(), {}, {}, frame);
+    CHECK(source.canvas == expected);
+    std::vector<uint32_t> scene;
+    paper.append(scene, frame + 1);
+    CHECK(scene.empty());
+    paper.append(scene, frame);
+    CHECK(scene.size() == original.size() + 1);
+
+    const auto size = scene.size() * sizeof(uint32_t);
+    std::vector<unsigned char> storage(size + 2);
+    auto* start = storage.data() + 1;
+    std::memcpy(start, scene.data(), size);
+    for (uint64_t first : {frame, frame + 1, frame + 2}) {
+        CHECK(paper.read(start, size, 0, frame) == 0);
+        viewer_clan_transition::State fresh;
+        fresh.update(upper.data(), map.data(), nullptr, 256, false, nullptr, {}, {}, first);
+        CHECK(fresh.visible && (fresh.canvas == expected) == (first <= frame + 1));
+        CHECK(!paper.loaded);
+        fresh.update(upper.data(), map.data(), nullptr, 256, false, nullptr, {}, {}, first + 1);
+        CHECK((fresh.canvas == expected) == (first <= frame + 1));
+    }
+    CHECK(paper.read(start, size - 1, 0, frame) == size - 1 && !paper.loaded);
+    CHECK(paper.read(start, size + 1, 0, frame) == size + 1 && !paper.loaded);
+    CHECK(paper.read(storage.data(), size + 1, 1, frame) == 1 && paper.loaded == frame);
+    start[0] ^= 1;
+    CHECK(paper.read(start, size, 0, frame) == size && !paper.loaded);
+}
+
 int main(){
     check_drawing_stays_inside();
     check_loot_scroll_bar_is_whole();
@@ -822,6 +856,29 @@ int main(){
               std::abs(territory_light(dim(bright,144).data())-144)<=1);
         std::vector<uint32_t> full;Layout full_hits;
         compose(upper.data(),bright.data(),full,nullptr,{},&full_hits);
+        // Loaded directly into Territory, the page uses the System menu's plain paper until Home has been seen.
+        {
+            auto stats = upper;
+            stats[39 * 256 + 108] = 0x315a50; // the green pixel used by paper() when no sheet is available
+            viewer_clan_transition::State loaded;
+            loaded.update(stats.data(), bright.data(), nullptr, 256, false, nullptr, {});
+            CHECK(loaded.visible && is_drawn(loaded.canvas));
+            std::vector<uint32_t> fallback;
+            system_paper(nullptr, fallback);
+            CHECK(std::equal(fallback.begin(), fallback.begin() + width, loaded.canvas.begin()));
+            CHECK(std::equal(fallback.end() - width, fallback.end(), loaded.canvas.end() - width));
+            for (int y = 0; y < height; ++y) {
+                const int left = y * width;
+                const int right = left + width - 1;
+                CHECK(loaded.canvas[left] == fallback[left] && loaded.canvas[right] == fallback[right]);
+            }
+            // The authored map mark at (100, 40) and its touch target must stay together.
+            constexpr int mark_x = mx + 100 - territory::map_src.x;
+            constexpr int mark_y = my + territory::border_rows + 40;
+            CHECK(loaded.canvas[mark_y * width + mark_x] == 0x123456);
+            const auto mapped = touch(loaded.hits, width, height, mark_x, mark_y);
+            CHECK(mapped.x == 100 && mapped.y == 192 + 40);
+        }
         {   // The first Clan page of a session fades in with no stored sheet: the wood is there at every
             // level, as bright as the DS shows it, and nothing pops when the fade ends.
             std::vector<uint32_t> wood(256*192);
@@ -891,6 +948,12 @@ int main(){
             std::vector<uint32_t> with;Layout with_hits;
             compose(upper.data(),bright.data(),with,parchment.data(),{},&with_hits);
             CHECK(kept.visible && kept.canvas==with && kept.canvas!=full);
+            check_territory_load(upper, bright, parchment, with);
+            // Loading after a visit to Home keeps the real sheet, including its pattern.
+            kept.forget_readings_after_load();
+            kept.reset();
+            kept.update(upper.data(), bright.data(), nullptr, 256, false, nullptr, {});
+            CHECK(kept.visible && kept.canvas == with);
         }
         // The same page under another upper screen is not Territory.
         viewer_clan_transition::State other;

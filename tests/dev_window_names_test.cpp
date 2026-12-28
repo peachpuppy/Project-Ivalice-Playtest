@@ -88,7 +88,191 @@ static void fits(const Game& g,uint32_t old_fill,int before,uint32_t new_fill,in
 static int seen(const Canvas& c,uint32_t rgb){int n=0;for(uint32_t v:c.px)n+=v==rgb;return n;}
 static uint32_t px(const Canvas& c,int x,int y){return c.px[static_cast<size_t>(y*viewer_roster::grid_w+x)];}
 
+// Loading a field from Unit Info must show its badges and number together on the first picture.
+static void check_loaded_badges(bool has_right_badge) {
+    constexpr int settled_frames = 12;
+    constexpr int marker_x = 20;
+    Game restored, uninterrupted;
+    Scene field;
+    field.r = has_right_badge;
+    uninterrupted.show(field, settled_frames);
+    CHECK(uninterrupted.names->visible());
+    const auto& expected = uninterrupted.names->draw(marker_x).px;
+
+    Scene previous = field;
+    previous.r = !has_right_badge;
+    restored.show(previous, settled_frames);
+    CHECK(restored.names->draw(marker_x).px != expected);
+    const Screen upper = page(previous);
+    restored.hud->memory.page = viewer_hud::Page::info;
+    for (unsigned i = 0; i <= Tracker::leave_wait; ++i) {
+        restored.hud->update(upper.data());
+        const bool in_battle = restored.hud->page == viewer_hud::Page::battle;
+        restored.names->update(upper.data(), *restored.hud, in_battle, false);
+    }
+    CHECK(restored.hud->page == viewer_hud::Page::info && restored.hud->battle_open);
+    CHECK(restored.names->visible() && restored.holds(0, 1));
+
+    restored.names->align_badges_after_load();
+    restored.hud->memory.page = viewer_hud::Page::battle;
+    restored.show(field);
+    CHECK(restored.holds(0, 1) && restored.holds(1, 2));
+    CHECK(restored.names->draw(marker_x).px == expected);
+
+    // Return to the usual menu behaviour immediately. A brief gap keeps R, a new R slides in.
+    restored.show(previous);
+    const int opening = restored.names->key_r.open;
+    if (has_right_badge) {
+        CHECK(opening == uninterrupted.names->key_r.open);
+    } else {
+        CHECK(opening > 0 && opening < viewer_strip::badge_w);
+    }
+}
+
+static void load_turn(uint64_t frame, const Screen& current, const Screen& previous, unsigned front) {
+    Screen buffers(4 * current.size(), 0);
+    std::copy(current.begin(), current.end(), buffers.begin() + 2 * front * current.size());
+    std::copy(previous.begin(), previous.end(), buffers.begin() + 2 * (1 - front) * current.size());
+    auto& pending = video_resume::turn_strip;
+    pending.expect(frame);
+    pending.read_screens(front, buffers.data(), buffers.size() * sizeof(uint32_t));
+}
+
+// The actor can take a step on the very frame being saved. The badge already belongs to that
+// frame, but the turn queue waits for a second matching observation before changing the pose.
+static void check_pose_change() {
+    Scene standing;
+    Scene moving = standing;
+    moving.lead = 2;
+    const Screen before = page(standing);
+    const Screen now = page(moving);
+    Game reference;
+    reference.hud->phase.turns = true;
+    for (uint64_t frame = 1; frame <= 3; ++frame) {
+        reference.show(frame == 3 ? moving : standing);
+        reference.names->record_turn(frame, *reference.hud);
+    }
+    CHECK(video_resume::turn_strip.settled_frame == 3);
+    const auto old_pose = reference.hud->queue.slot[0].px;
+    constexpr int marker_x = 20;
+    CHECK(reference.names->visible());
+    const auto label = reference.names->draw(marker_x).px;
+    reference.show(moving);
+    const auto new_pose = reference.hud->queue.slot[0].px;
+    CHECK(old_pose != new_pose);
+
+    for (unsigned front : {0u, 1u}) {
+        for (uint64_t first : {3u, 4u}) {
+            Game restored;
+            restored.hud->phase.turns = true;
+            load_turn(3, now, before, front);
+            restored.hud->update(now.data());
+            CHECK(restored.names->restore_turn(first, now.data(), *restored.hud));
+            restored.names->update(now.data(), *restored.hud, true, false);
+            CHECK(restored.hud->queue.slot[0].px == (first == 3 ? old_pose : new_pose));
+            CHECK(restored.names->visible() && restored.names->draw(marker_x).px == label);
+            restored.show(moving);
+            CHECK(restored.hud->queue.slot[0].px == new_pose);
+        }
+    }
+}
+
+static void check_loaded_turn() {
+    constexpr uint64_t saved_frame = 12;
+    constexpr int marker_x = 20;
+    Scene field;
+    const Screen upper = page(field);
+    Game reference;
+    reference.hud->phase.turns = true;
+    for (uint64_t frame = 1; frame <= saved_frame; ++frame) {
+        reference.show(field);
+        reference.names->record_turn(frame, *reference.hud);
+        CHECK(video_resume::turn_strip.settled_frame == (frame == 1 ? 0 : frame));
+    }
+    CHECK(video_resume::turn_strip.settled_frame == saved_frame);
+    reference.hud->inspect = true;
+    reference.names->record_turn(saved_frame + 1, *reference.hud);
+    CHECK(video_resume::turn_strip.settled_frame == 0);
+    reference.hud->inspect = false;
+    const auto& expected = reference.names->draw(marker_x).px;
+    for (bool warm : {false, true}) {
+        Game restored;
+        restored.hud->phase.turns = true;
+        if (warm) {
+            Scene earlier = field;
+            earlier.lead = 2; // The actor moved within the ring. The next three did not.
+            restored.show(earlier, static_cast<int>(saved_frame));
+            CHECK(restored.hud->queue.slot[0].px != reference.hud->queue.slot[0].px);
+        }
+        load_turn(saved_frame, upper, upper, 0);
+        restored.names->align_badges_after_load();
+        restored.hud->update(upper.data());
+        const uint64_t frame = warm ? saved_frame : saved_frame + 1;
+        CHECK(restored.names->restore_turn(frame, upper.data(), *restored.hud));
+        restored.names->update(upper.data(), *restored.hud, true, false);
+        CHECK(restored.hud->queue.count == reference.hud->queue.count);
+        for (int i = 0; i < reference.hud->queue.count; ++i) {
+            const auto index = static_cast<size_t>(i);
+            CHECK(restored.hud->queue.slot[index].px == reference.hud->queue.slot[index].px);
+        }
+        CHECK(restored.names->draw(marker_x).px == expected);
+    }
+    Game changed;
+    changed.hud->phase.turns = true;
+    Scene moving = field;
+    moving.lead = 2;
+    const Screen next = page(moving);
+    load_turn(saved_frame, upper, upper, 0);
+    changed.hud->update(next.data());
+    CHECK(!changed.names->restore_turn(saved_frame + 1, next.data(), *changed.hud));
+    changed.names->update(next.data(), *changed.hud, true, false);
+    CHECK(changed.hud->queue.count == 0 && video_resume::turn_strip.upper.empty());
+    changed.show(moving);
+    CHECK(changed.hud->queue.count > 0);
+}
+
+// A matching key may still describe an old pose. A rejected restore must leave the live queue alone.
+static void check_restored_queue_pixels() {
+    constexpr uint64_t saved_frame = 12;
+    Scene field;
+    const Screen upper = page(field);
+    Game game;
+    game.hud->phase.turns = true;
+    game.show(field, 2);
+    auto& hud = *game.hud;
+    CHECK(hud.queue.key == hud.strip && game.holds(0, 1));
+    const auto actor = hud.queue.slot[0].px;
+    hud.queue.slot[0].px.fill(0);
+    const auto version = hud.version;
+    auto& pending = video_resume::turn_strip;
+    load_turn(saved_frame, upper, upper, 0);
+    CHECK(game.names->restore_turn(saved_frame, upper.data(), hud));
+    CHECK(hud.version == version + 1 && hud.queue.slot[0].px == actor);
+    CHECK(!game.names->restore_turn(saved_frame, upper.data(), hud));
+
+    load_turn(saved_frame, upper, upper, 0);
+    CHECK(!game.names->restore_turn(saved_frame + 2, upper.data(), hud));
+    CHECK(pending.upper.empty());
+    load_turn(saved_frame, upper, upper, 0);
+    hud.inspect = true;
+    CHECK(!game.names->restore_turn(saved_frame, upper.data(), hud));
+    hud.inspect = false;
+    CHECK(pending.upper.empty());
+
+    const Screen blank(upper.size(), 0);
+    load_turn(saved_frame, blank, blank, 1);
+    hud.strip = viewer_hud::strip_key(blank.data());
+    const auto key = hud.queue.key;
+    CHECK(!game.names->restore_turn(saved_frame, blank.data(), hud));
+    CHECK(hud.queue.key == key && hud.version == version + 1 && hud.queue.slot[0].px == actor);
+}
+
 int main(){
+    check_pose_change();
+    check_restored_queue_pixels();
+    check_loaded_turn();
+    check_loaded_badges(true);
+    check_loaded_badges(false);
     {   // A law is broken: the page turns teal, name and queue go on, and the next turn is followed there too.
         Game g;Scene p;g.show(p,20);CHECK(g.names->visible() && g.holds(0,1));
         const auto version=g.hud->version;

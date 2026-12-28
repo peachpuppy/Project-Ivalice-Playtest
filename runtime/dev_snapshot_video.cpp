@@ -6,6 +6,7 @@
 // mappings and renderer views from the restored registers. Only the game executable compiles
 // this file: some unit tests link dev_video.cpp against a stubbed 2D engine.
 #include "dev_snapshot.h"
+#include "dev_video_resume.hpp"
 #include "savestate.h"
 #include <cstdio>
 #include <cstring>
@@ -34,6 +35,8 @@ extern "C" void dev_video_backend_snapshot(DevSnap* snap){
     DEV_SNAP(snap,gpu.front);DEV_SNAP(snap,gpu.frame_capture_active);DEV_SNAP(snap,gpu.present_capture_active);
     if(dev_snap_saving(snap))return;
     std::string error;
+    video_resume::turn_strip.read_screens(gpu.front, gpu.framebuffers.data(),
+                                          gpu.framebuffers.size() * sizeof(gpu.framebuffers[0]));
     if(!vram_savestate_import(vram,&error) || !gpu2d_savestate_import(gpu,&error)){
         std::fprintf(stderr,"DEV_SNAPSHOT_VIDEO_ERROR %s\n",error.c_str());dev_snap_fail(snap,"snapshot: video import failed");
     }

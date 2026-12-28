@@ -23,17 +23,17 @@ struct Image {
         for(const uint32_t k:kinds){
             uint32_t obj=0;
             if(k){obj=next;next+=0x200;put(obj,k);put(obj+0x78,7);} // in place, not moving
-            put(widget_list_addr+4*i,obj);objs.push_back(obj);++i;
+            put(viewer_parts::list+4*i,obj);objs.push_back(obj);++i;
         }
-        put(widget_count_addr,i);
-        for (unsigned place = i; place < widget_max; ++place) put(widget_list_addr + 4 * place, 0);
+        put(viewer_parts::list_count,i);
+        for (unsigned place = i; place < widget_max; ++place) put(viewer_parts::list + 4 * place, 0);
         return objs;
     }
     void scene(uint32_t v){put(scene_addr,v);}
     // The part leaves a gap where it stood and stands in a place further on. The number in use stays the same.
     void move(uint32_t object, unsigned from_place, unsigned to_place) {
-        put(widget_list_addr + 4 * from_place, 0);
-        put(widget_list_addr + 4 * to_place, object);
+        put(viewer_parts::list + 4 * from_place, 0);
+        put(viewer_parts::list + 4 * to_place, object);
     }
     const uint8_t* p() const{return ram.data();}
 };
@@ -124,12 +124,12 @@ void test_materials_leave_once() {
         }
         return description_end; // nothing of it to be seen
     };
-    const auto close = [&](size_t part) { visit.a.put(widget_list_addr + 4 * uint32_t(part), 0); };
+    const auto close = [&](size_t part) { visit.a.put(viewer_parts::list + 4 * uint32_t(part), 0); };
     const int in_place = description_row();
     CHECK(in_place < description_end && !visit.menu.hits.pieces.empty());
 
     close(picker);
-    visit.a.put(widget_count_addr, 8); // the owner stands behind the count now
+    visit.a.put(viewer_parts::list_count, 8); // the owner stands behind the count now
     visit.step();
     CHECK(description_row() == in_place && visit.menu.hits.pieces.empty());
 
@@ -148,7 +148,7 @@ void test_materials_leave_once() {
         if (moment.list_way == 3043) {
             close(owner);
             close(words);
-            visit.a.put(widget_count_addr, 6); // and now the list does
+            visit.a.put(viewer_parts::list_count, 6); // and now the list does
         }
         const int list_down = viewer_parts::rows_to_go(int(on_screen.list_way), 167);
         const int words_down = viewer_parts::rows_to_go(int(on_screen.words_way), 96);
@@ -328,13 +328,13 @@ int main(){
         a.put(node+0x10,0x00440031);a.put(node+0x14,0x0038009d);
         a.put(node+0x318,2);a.put(node+0x320,0x001c001b);a.put(node+0x31c,0x10001);
         CHECK(viewer_bazaar::read(a.p()).page==B::transition);
-        a.put(0x021299f0,node);CHECK(viewer_bazaar::read(a.p()).cursor==1);
+        a.put(0x021299f0,node);CHECK(viewer_bazaar::read(a.p()).marked_answer==1);
         menu.update(upper.data(),lower.data(),a.p(),nullptr);
         auto touch=[&](int x,int y){return viewer_clan::touch(menu.hits,384,216,x,y);};
         CHECK(touch(28,130).y==192+89 && touch(28,148).y==192+105);
         CHECK(touch(35,75).y==-1 && touch(349,194).y==-1); // Nothing behind the question handles taps.
         const auto cancel=menu.canvas;a.put(node+0x31c,0);menu.update(upper.data(),lower.data(),a.p(),nullptr);
-        CHECK(viewer_bazaar::read(a.p()).cursor==0 && menu.canvas!=cancel);
+        CHECK(viewer_bazaar::read(a.p()).marked_answer==0 && menu.canvas!=cancel);
         a.put(node+0x1a8,0x1000);a.put(node+0x288,4);const auto last=menu.canvas;menu.update(upper.data(),lower.data(),a.p(),nullptr);
         CHECK(menu.canvas==last && menu.hits.pieces.empty());
         a.put(node+0x14,0);menu.update(upper.data(),lower.data(),a.p(),nullptr);
@@ -373,7 +373,7 @@ int main(){
                 a.put(node+0x288,7);a.put(0x021299f0,node);
                 ask.update(upper.data(),words.data(),a.p(),nullptr);
                 const auto dot=[&](int x,int y){return ask.canvas[size_t(y*384+x)];};
-                CHECK(viewer_bazaar::read(a.p()).page==B::confirm && viewer_bazaar::read(a.p()).cursor==1);
+                CHECK(viewer_bazaar::read(a.p()).page==B::question && viewer_bazaar::read(a.p()).marked_answer==1);
                 CHECK(dot(19,112)==0xdfd7cf && dot(19+w-6,127)==0xdfd7cf);        // the whole line of words
                 CHECK(dot(25,152)==0xffcf55 && dot(36,132)==0xffefcd && dot(36,150)==0xffcf6d); // both answers, pointer at No
                 CHECK(dot(35+answer_end,132)==0xffefcd);                          // and the long one to its end
@@ -393,9 +393,9 @@ int main(){
                 CHECK(ask.visible && ask.canvas==page);                           // the page as it was
                 a.put(node+0x270,0x16);
             }
-            a.put(node+0x270,0x26);CHECK(viewer_bazaar::read(a.p()).page==B::materials && viewer_bazaar::read(a.p()).notices.n==1);a.put(node+0x270,0x16);
+            a.put(node+0x270,0x26);CHECK(viewer_bazaar::read(a.p()).page==B::materials && viewer_bazaar::read(a.p()).notices.count==1);a.put(node+0x270,0x16);
             a.put(node+0x10,0x00440021);a.put(node+0x14,0x003800d0); // words too wide for our own question: the game's window as it is
-            CHECK(viewer_bazaar::read(a.p()).page==B::materials && viewer_bazaar::read(a.p()).notices.all[0].at.w==208);
+            CHECK(viewer_bazaar::read(a.p()).page==B::materials && viewer_bazaar::read(a.p()).notices.all[0].box.w==208);
         }
         a.put(manager,0);a.put(objects[3],list_box);a.put(objects[5],0);a.put(objects[6],0);
         CHECK(viewer_bazaar::read(a.p()).page==B::recipes);
@@ -407,12 +407,12 @@ int main(){
             p.put(boxes,0);p.put(0x021299ec,boxes);visit(p,0xff000300u);
             p.put(o[2]+0x7c,0x4a);p.put(o[4]+0x7c,0x49);p.put(o[3]+menu_list_owner,loot_owner);
             p.put(o[1]+8,rows);p.put(rows,0x020b31e8);p.put(rows+0x78,0x1f);p.put(o[1]+0x78,0x107);
-            CHECK(viewer_bazaar::read(p.p()).page==B::recipes && !viewer_bazaar::read(p.p()).interactive); // sliding in
+            CHECK(viewer_bazaar::read(p.p()).page==B::recipes && !viewer_bazaar::read(p.p()).takes_buttons); // sliding in
             p.put(o[1]+0x78,7);
-            CHECK(viewer_bazaar::read(p.p()).page==B::recipes && viewer_bazaar::read(p.p()).interactive);
+            CHECK(viewer_bazaar::read(p.p()).page==B::recipes && viewer_bazaar::read(p.p()).takes_buttons);
             // A later visit: the list comes 16 pictures before the record is filled (second visit, 7116-7131).
             visit(p,0xff000300u);for(unsigned i=0;i<3;++i)p.put(0x02139b78+4*i,0xffffffffu);
-            CHECK(viewer_bazaar::read(p.p()).page==B::recipes && viewer_bazaar::read(p.p()).kinds==0);
+            CHECK(viewer_bazaar::read(p.p()).page==B::recipes && viewer_bazaar::read(p.p()).loot_kinds==0);
             p.put(o[3]+menu_list_owner,box);CHECK(viewer_bazaar::read(p.p()).page==B::none); // a list of the shop's own
             p.put(o[3]+menu_list_owner,loot_owner);p.put(rows+0x78,0x20);CHECK(viewer_bazaar::read(p.p()).page==B::none);p.put(rows+0x78,0x1f);
             visit(p,0xff000301u);
@@ -424,7 +424,7 @@ int main(){
     {   // First visit: the recipe page has four widgets. Its card is there, also for a recipe with one or two kinds.
         for(unsigned kinds=1;kinds<=3;++kinds){
             FirstVisit f;f.bars(int(kinds));f.recipes(kinds);f.step();
-            CHECK(viewer_bazaar::read(f.a.p()).page==FirstVisit::B::recipes && viewer_bazaar::read(f.a.p()).interactive);
+            CHECK(viewer_bazaar::read(f.a.p()).page==FirstVisit::B::recipes && viewer_bazaar::read(f.a.p()).takes_buttons);
             CHECK(f.menu.visible && !f.menu.hits.pieces.empty());
             for(int row=0;row<3;++row)CHECK((f.dot(300,38+36*row)==0x69cb9a)==(row<int(kinds)));
             // Clean paper where the DS has no row: nothing of its background, no wheel.
@@ -591,7 +591,7 @@ int main(){
         for(uint32_t i=0;i<12;++i)f.a.put(0x02139b68u+4*i,0);
         viewer_page_memory::Reader reader;
         CHECK(reader.read(f.a.p()).page==viewer_page_memory::Page::bazaar);
-        CHECK(viewer_bazaar::read(f.a.p()).page==FirstVisit::B::recipes && viewer_bazaar::read(f.a.p()).kinds==0);
+        CHECK(viewer_bazaar::read(f.a.p()).page==FirstVisit::B::recipes && viewer_bazaar::read(f.a.p()).loot_kinds==0);
         std::fill(f.upper.begin(),f.upper.end(),0xffc3d392u);              // the upper screen still has the shop's page
         const int in[][3]={{0,-300,300},{533,-300,300},{1056,-107,36},{1567,-89,30},{2046,-73,25},{2490,-57,19},{2896,-43,15},
                            {3248,-30,10},{3545,-20,7},{3784,-11,4},{3956,-5,2},{4060,-2,1}};
@@ -631,7 +631,7 @@ int main(){
             g.a.put(FirstVisit::node+4,second);g.a.put(second,FirstVisit::node);g.a.put(second+4,0);g.a.put(second+0x274,second);
         };
         FirstVisit g;g.bars(2);g.materials(2);two(g,{30,40,180,30},{40,96,170,30});g.step();g.step();
-        CHECK(viewer_bazaar::read(g.a.p()).notices.n==2 && g.menu.visible);
+        CHECK(viewer_bazaar::read(g.a.p()).notices.count==2 && g.menu.visible);
         CHECK(g.menu.messages.has(FirstVisit::node) && g.menu.messages.has(FirstVisit::node+0x800));
         for(int y=69;y<85;++y)for(int x=36;x<140;++x)CHECK(g.dot(x,y)==0xe9cd95u); // the first row, under the first window
         g.closed();g.step();g.step();CHECK(g.menu.canvas==page && !g.menu.messages.has(FirstVisit::node));
@@ -642,9 +642,9 @@ int main(){
             q.a.put(FirstVisit::node+0x288,7);q.a.put(FirstVisit::node+0x31c,0);q.a.put(0x021299f0,FirstVisit::node);
         };
         f.window(ask,0x1000,7,0x1000,true);question(f);f.step();
-        CHECK(viewer_bazaar::read(f.a.p()).page==FirstVisit::B::confirm);
+        CHECK(viewer_bazaar::read(f.a.p()).page==FirstVisit::B::question);
         two(f,ask,{30,130,180,40});question(f);
-        CHECK(viewer_bazaar::read(f.a.p()).page==FirstVisit::B::confirm && viewer_bazaar::read(f.a.p()).notices.n==1);
+        CHECK(viewer_bazaar::read(f.a.p()).page==FirstVisit::B::question && viewer_bazaar::read(f.a.p()).notices.count==1);
         f.step();f.step();
         f.window(ask,0x100,4,0x400,false);question(f);f.a.put(FirstVisit::node+0x270,0x56);f.a.put(FirstVisit::node+4,0);f.step();
         CHECK(f.menu.visible && f.menu.canvas==page);
@@ -671,20 +671,19 @@ int main(){
     }
     {   // After a purchase the upper screen goes white (6828-6839). The whole chart whitens with it, evenly and with its
         // words, and the card goes up over the shop; the record is gone with the last of it.
-        using P=viewer_bazaar::Painter;
         const std::pair<uint32_t,int> seen[]={{0xfbba41,0},{0xfbbe4d,1},{0xfbc359,2},{0xfbcb71,4},{0xfbcf7d,5},{0xfbd796,7},{0xffdfa2,8},
             {0xffe7b6,10},{0xffebc3,11},{0xfff3db,13},{0xfff7e7,14},{0xfffbf3,15},{0xffffff,16}}; // measured at (175,30)
-        for(const auto& s:seen)CHECK(P::row_white(s.first)==s.second && P::row_light(s.first)==16);
-        for(int k=0;k<16;++k)CHECK(P::row_white(P::faded(0x69cb9a,k))==0 && P::row_white(P::faded(0xfbba41,k))==0); // going dark
+        for(const auto& s:seen)CHECK(viewer_bazaar::read_whiteness(s.first)==s.second && viewer_bazaar::read_light(s.first)==16);
+        for(int k=0;k<16;++k)CHECK(viewer_bazaar::read_whiteness(viewer_bazaar::darkened(0x69cb9a,k))==0 && viewer_bazaar::read_whiteness(viewer_bazaar::darkened(0xfbba41,k))==0); // going dark
         FirstVisit f;f.bars(2);f.materials(2);f.step();f.step();
         f.gap(2);f.step();f.step();CHECK(f.menu.visible && !f.menu.above);
         const auto left=f.menu.canvas;const auto upper=f.upper;int above=0;
         for(const auto& s:seen)if(s.second && s.second<16){
-            for(size_t i=0;i<upper.size();++i)f.upper[i]=0xff000000u|P::whitened(upper[i],s.second);
+            for(size_t i=0;i<upper.size();++i)f.upper[i]=0xff000000u|viewer_bazaar::whitened(upper[i],s.second);
             f.step();CHECK(f.menu.visible && f.menu.above>above && f.menu.above-above<=21 && f.menu.hits.pieces.empty());above=f.menu.above;
             for(int y=0;y<216;++y)for(int x=0;x<384;++x){
                 const bool chart=x>=221 && x<373 && y>=33 && y<174;
-                CHECK(f.dot(x,y)==(chart?P::whitened(left[size_t(y*384+x)],s.second):left[size_t(y*384+x)]));
+                CHECK(f.dot(x,y)==(chart?viewer_bazaar::whitened(left[size_t(y*384+x)],s.second):left[size_t(y*384+x)]));
             }
         }
         CHECK(above>=190);
@@ -729,9 +728,9 @@ int main(){
     }
     {   // No game memory, or a list that cannot be a widget list: nothing is decided (the viewer keeps its colours).
         Reader r;CHECK(!r.read(nullptr).known);
-        Image a;a.put(widget_count_addr,widget_max+1);CHECK(!r.read(a.p()).known);
-        Image b;b.put(widget_count_addr,1);b.put(widget_list_addr,0x02200002u);CHECK(!r.read(b.p()).known); // misaligned
-        Image c;c.put(widget_count_addr,1);c.put(widget_list_addr,0x03000000u);CHECK(!r.read(c.p()).known);  // outside RAM
+        Image a;a.put(viewer_parts::list_count,widget_max+1);CHECK(!r.read(a.p()).known);
+        Image b;b.put(viewer_parts::list_count,1);b.put(viewer_parts::list,0x02200002u);CHECK(!r.read(b.p()).known); // misaligned
+        Image c;c.put(viewer_parts::list_count,1);c.put(viewer_parts::list,0x03000000u);CHECK(!r.read(c.p()).known);  // outside RAM
         Image d;d.widgets({});CHECK(r.read(d.p()).known && r.read(d.p()).page==Page::other);                  // empty: other
         // The area map (with its place widget) and the world map (the same module without it).
         Image map;map.widgets({0x020def9cu,0x02136850u,0x02136254u,0x021365d4u,area_map_widget});CHECK(area_map(map.p()));
@@ -865,13 +864,13 @@ int main(){
         const auto at=[&](int x,int y)->uint32_t{return out[static_cast<size_t>((35+y)*viewer_clan::width+147+x)];};
         for(int i=0;i<8;++i)screen[static_cast<size_t>(5*256+190+i)]=own[i];
         for(int i=0;i<7;++i)screen[static_cast<size_t>(6*256+190+i)]=back[i];
-        paint.category_icons(screen.data(),0);
+        viewer_bazaar::draw_category_pictures(paint,screen.data(),0);
         for(int i=0;i<8;++i)CHECK(at(i,5)==own[i]);
         for(int i=0;i<7;++i)CHECK(at(i,6)==0x854631u);
         CHECK(at(20,12)==0x854631u);
         // A strip that is still dark: nothing, not even its background as a block.
         std::fill(out.begin(),out.end(),0x854631u);std::fill(screen.begin(),screen.end(),0x3a1612u);
-        paint.category_icons(screen.data(),0);
+        viewer_bazaar::draw_category_pictures(paint,screen.data(),0);
         CHECK(std::all_of(out.begin(),out.end(),[](uint32_t p){return p==0x854631u;}));
     }
     {   // Bazaar, materials: the category's bar comes down in one piece, and nothing of it stands there before it comes.
@@ -884,10 +883,10 @@ int main(){
             }
             viewer_bazaar::Canvas out(viewer_clan::width*viewer_clan::height,empty);viewer_clan::Layout hits;
             const viewer_bazaar::Canvas blank=out;
-            viewer_bazaar::Painter paint{out,hits,nullptr};int selected=-1;
-            paint.rows(screen.data(),25,false,{},selected,{},above);
-            viewer_bazaar::Slide way;way.words=viewer_bazaar::Slide::full-above*128;
-            paint.moved(blank,way,false,25);
+            viewer_bazaar::Painter paint{out,hits,nullptr};
+            viewer_bazaar::draw_list(paint,{screen.data(),false,25,{},{},above});
+            viewer_bazaar::Slide way;way.words=viewer_bazaar::Slide::in_place-above*128;
+            viewer_bazaar::slide_parts(paint,blank,way,false,25);
             const auto at=[&](int x,int y){return out[static_cast<size_t>(y*viewer_clan::width+x)];};
             for(int y=34;y<56;++y){
                 const int on=y-34+above;                    // the row of our bar, 22 high, that has come here
@@ -902,8 +901,8 @@ int main(){
         std::vector<uint32_t> screen(256u*192u,0xa24938u);
         for(int i=0;i<5;++i){screen[static_cast<size_t>(20*256+172+i)]=letters[i];screen[static_cast<size_t>(20*256+182+i)]=back[i];}
         viewer_bazaar::Canvas out(viewer_clan::width*viewer_clan::height,0x123456u);viewer_clan::Layout hits;
-        viewer_bazaar::Painter paint{out,hits,nullptr};int selected=-1;
-        paint.rows(screen.data(),6,true,{},selected);
+        viewer_bazaar::Painter paint{out,hits,nullptr};
+        viewer_bazaar::draw_list(paint,{screen.data(),true,6});
         for(int i=0;i<5;++i)CHECK(out[static_cast<size_t>(59*viewer_clan::width+145+i)]==letters[i] &&
                                   out[static_cast<size_t>(59*viewer_clan::width+155+i)]==0x123456u);
     }
@@ -917,8 +916,8 @@ int main(){
             for(int i=0;i<5;++i){fill(204,233,first+16*i+3,first+16*i+12,star);fill(from,to,first+16*i+3,first+16*i+12,ink);}
             fill(238,249,first,first+79,bar);
             viewer_bazaar::Canvas out(viewer_clan::width*viewer_clan::height,bare);viewer_clan::Layout hits;
-            viewer_bazaar::Painter paint{out,hits,nullptr};int selected=-1;
-            paint.rows(screen.data(),h,false,{},selected);
+            viewer_bazaar::Painter paint{out,hits,nullptr};
+            viewer_bazaar::draw_list(paint,{screen.data(),false,h});
             return out;
         };
         const auto at=[](const viewer_bazaar::Canvas& c,int x,int y)->uint32_t{return c[static_cast<size_t>(y*viewer_clan::width+x)]&0xffffffu;};
@@ -936,7 +935,7 @@ int main(){
             for(int y=42;y<=47;++y)CHECK(at(c,192,y)==0);         // the cross: outline, then white
             CHECK(at(c,193,43)==0xffffefu && at(c,191,43)!=0);
         }
-        CHECK(viewer_bazaar::Painter::rank_x-viewer_bazaar::Painter::held_x>=29); // the longest heading of the numbers is 28 wide
+        CHECK(viewer_bazaar::rank_x-viewer_bazaar::held_x>=29); // the longest heading of the numbers is 28 wide
     }
     std::puts("dev_window_page_memory: battle / Klesta intro / Unit Info / shop / clan / territory / auction / bazaar PASS");
     return 0;

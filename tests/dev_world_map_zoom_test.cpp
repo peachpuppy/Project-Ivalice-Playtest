@@ -1,5 +1,6 @@
 // On the way between an area map and the big world map the 16:9 shift of the map comes and goes in small steps, never in
 // one picture. Authored sizes only, no game data.
+#include "dev_world_map_scene.hpp"
 #include "dev_world_map_zoom.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -27,14 +28,32 @@ WorldMapZoom zoom_at(int step) {
     return {drawn_width, drawn_width * 32 / size_in_steps};
 }
 
+int shift_with_art_at(int left) {
+    return dev_ui::overworld_shift(left, left + dev_ui::world_map_columns, extra);
+}
+
 void shift_comes_in_small_steps() {
-    const int full_shift = dev_ui::overworld_shift(0, extra);
+    const int full_shift = shift_with_art_at(0);
     CHECK(full_shift == -extra);
     int previous = zoom_at(0).part_of(full_shift);
     CHECK(previous == 0);
     for (int step = 1; step <= zoom_steps; ++step) {
         const int shift = zoom_at(step).part_of(full_shift);
         CHECK(shift <= previous && previous - shift <= 2);
+        previous = shift;
+    }
+    CHECK(previous == full_shift);
+}
+
+// The far east is the same the other way round.
+void shift_in_the_east_comes_in_small_steps() {
+    const int full_shift = shift_with_art_at(-152);
+    CHECK(full_shift == extra);
+    int previous = zoom_at(0).part_of(full_shift);
+    CHECK(previous == 0);
+    for (int step = 1; step <= zoom_steps; ++step) {
+        const int shift = zoom_at(step).part_of(full_shift);
+        CHECK(shift >= previous && shift - previous <= 2);
         previous = shift;
     }
     CHECK(previous == full_shift);
@@ -67,8 +86,8 @@ void a_fill_from_the_same_texture_is_no_map() {
     CHECK(!(dev_ui::WorldMapZoom{width / 2, width}).is_possible());
 }
 
-void no_shift_in_the_east() {
-    const int full_shift = dev_ui::overworld_shift(-61, extra);
+void no_shift_in_the_middle() {
+    const int full_shift = shift_with_art_at(-61);
     for (int step = 0; step <= zoom_steps; ++step) {
         CHECK(zoom_at(step).part_of(full_shift) == 0);
     }
@@ -83,6 +102,7 @@ void only_the_area_map_goes_along() {
     CHECK(!dev_ui::area_map_drawing({5, 13, 33, 41}, 4029952, false));    // the weather in it
     CHECK(!dev_ui::area_map_drawing({14, 22, 24, 32}, 4029952, false));
     CHECK(!dev_ui::area_map_drawing({90, 0, 105, 14}, 4019712, true));    // a letter of the region's name
+    CHECK(!dev_ui::area_map_drawing({6, 0, 21, 14}, 3995136, true));      // the same on Aisenfield's map
     CHECK(!dev_ui::area_map_drawing({0, 137, 255, 191}, 562688, false));  // the location panel
     CHECK(!dev_ui::area_map_drawing({0, 0, 298, 191}, 8367616, false));   // the big map itself: found by its texture
 }
@@ -94,7 +114,8 @@ int main() {
     sizes_are_told_apart();
     lengths_keep_the_maps_size();
     a_fill_from_the_same_texture_is_no_map();
-    no_shift_in_the_east();
+    shift_in_the_east_comes_in_small_steps();
+    no_shift_in_the_middle();
     only_the_area_map_goes_along();
     std::puts("dev_world_map_zoom_test ok");
 }

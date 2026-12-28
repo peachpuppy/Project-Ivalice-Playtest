@@ -198,7 +198,7 @@ static void test_ability_handover(){
     {
         list(5,Info::info,7,true,7,2,0,1);
         const auto page=viewer_ability_info::read(r);
-        CHECK(page.detail() && !page.choices() && page.focused && page.ok && page.count==7 && page.rows==4 && page.first==1 && page.row==2);
+        CHECK(page.open && page.kind==Info::info && !page.choices() && page.focused && page.ok && page.count==7 && page.rows==4 && page.first==1 && page.row==2);
         list(5,Info::info,7,true,7,2,1,1);CHECK(!viewer_ability_info::read(r).ok); // the cursor on the eighth of seven
         list(5,Info::info,7,true,0,0);CHECK(viewer_ability_info::read(r).ok);       // nothing learned yet
         list(5,Info::passive,7,false,2,1);
@@ -795,12 +795,6 @@ static void column(int16_t m,int16_t j,int16_t e,int16_t s){
     for(int k=0;k<4;++k)w16(viewer_jobs::job_change_addr+2u*k,static_cast<uint16_t>(v[k]));
 }
 // Pixels of a colour in the stat rows' change column (left half of the page, right of the values).
-static int column_pixels(const std::vector<uint32_t>& p,int pw,uint32_t ink){
-    int n=0;
-    for(int y=viewer_fitting_room::page_columns_y;y<viewer_fitting_room::page_columns_y+viewer_fitting_room::page_columns_h;++y)
-        for(int x=pw/4;x<pw/2;++x)n+=p[static_cast<size_t>(y)*pw+x]==ink;
-    return n;
-}
 
 // Authored RAM and artificial widgets; no private inputs.
 static void test_selected_unit_commands(){
@@ -1178,11 +1172,6 @@ int main(){
         for(unsigned i=0;i<viewer_fitting_room::Tracker::evasion_retry_frames;++i)t.update(info.data(),scene.data(),ram.data());
         CHECK(t.evasion_known && t.active && t.value(evasion)==9);
     }
-    const Layout L=layout(1280,720);
-    CHECK(viewer_fitting_room::two_column_page(L.pw,L.ph));
-    std::vector<uint32_t> unit_page(static_cast<size_t>(L.pw)*L.ph,0);
-    viewer_fitting_room::render(t,unit_page.data(),L.pw,L.ph);
-    CHECK(column_pixels(unit_page,L.pw,viewer_fitting_room::c_page_up)==0 && column_pixels(unit_page,L.pw,viewer_fitting_room::c_page_down)==0);
 
     // Change Jobs: step 3. The game's page values are gone there; the panel stays up from the first
     // frame with the same numbers (same unit, job and equipment), on the highlighted job's own job row.
@@ -1193,37 +1182,19 @@ int main(){
     t.update(info.data(),scene.data(),ram.data());
     CHECK(t.tracking && t.active && t.step==Step::change_job && t.version!=before);
     CHECK(t.evasion_known && t.value(evasion)==9 && t.value(move)==4 && t.value(jump)==2);
-    CHECK(!viewer_fitting_room::shows_game_page(t));    // Change Jobs: the drawn page
-    std::vector<uint32_t> own(static_cast<size_t>(L.pw)*L.ph,0);
-    viewer_fitting_room::render(t,own.data(),L.pw,L.ph);
-    CHECK(own==unit_page);                             // the same page as the unit's own
-    // Another job highlighted (a thief-like column: Jump +1, Evasion +5): cyan changes, values unchanged.
+    // Another job highlighted (a thief-like column: Jump +1, Evasion +5): the changes are there, the values stay.
     column(0,1,5,0);
     t.update(info.data(),scene.data(),ram.data());
     CHECK(t.active && t.job_change.ok && t.job_change.of(jump)==1 && t.job_change.of(evasion)==5 && t.value(jump)==2);
-    std::vector<uint32_t> thief(static_cast<size_t>(L.pw)*L.ph,0);
-    viewer_fitting_room::render(t,thief.data(),L.pw,L.ph);
-    const int up=column_pixels(thief,L.pw,viewer_fitting_room::c_page_up);
-    CHECK(up>0 && column_pixels(thief,L.pw,viewer_fitting_room::c_page_down)==0);
-    // Only the change column differs from the unit's page (nothing else moves).
-    for(int y=0;y<L.ph;++y)for(int x=0;x<L.pw;++x){
-        const size_t i=static_cast<size_t>(y)*L.pw+x;
-        if(thief[i]!=unit_page[i])CHECK(x>=L.pw/4 && x<L.pw/2 && y>=viewer_fitting_room::page_columns_y &&
-                                        y<viewer_fitting_room::page_columns_y+viewer_fitting_room::page_columns_h);
-    }
-    // A mage-like column (Move -1): salmon; the Yes / Cancel question keeps step 3 and its column.
+    // A mage-like column (Move -1); the Yes / Cancel question keeps step 3 and its column.
     column(-1,0,0,0);
     t.update(info.data(),scene.data(),ram.data());
-    std::vector<uint32_t> mage(static_cast<size_t>(L.pw)*L.ph,0);
-    viewer_fitting_room::render(t,mage.data(),L.pw,L.ph);
-    CHECK(column_pixels(mage,L.pw,viewer_fitting_room::c_page_down)>0 && column_pixels(mage,L.pw,viewer_fitting_room::c_page_up)==0);
+    CHECK(t.job_change.of(move)==-1 && t.job_change.of(jump)==0);
     // Back to the unit menu (step 0): no column, even if the game left values behind.
     column(0,1,5,0);
     w32(viewer_fitting_room::fitting_room_step_addr,0);
     t.update(info.data(),scene.data(),ram.data());
     CHECK(t.step==Step::choose_unit && !t.job_change.ok);
-    viewer_fitting_room::render(t,own.data(),L.pw,L.ph);
-    CHECK(column_pixels(own,L.pw,viewer_fitting_room::c_page_up)==0);
     // A job change that went through (Yes): another job in the record; its Evasion is not carried over.
     w32(viewer_fitting_room::fitting_room_step_addr,viewer_jobs::change_jobs_step);column(0,0,0,0);
     w8(rec+0x06,4);
@@ -1272,16 +1243,88 @@ int main(){
         w32(viewer_fitting_room::fitting_room_step_addr,viewer_jobs::change_jobs_step);column(0,1,5,0);
         for(int i=0;i<6;++i)j.update(old_page.data(),scene.data(),ram.data());
         CHECK(j.active && j.step==Step::change_job && j.value(evasion)==9 && j.job_change.of(jump)==1);
-        std::vector<uint32_t> held_before(static_cast<size_t>(L.pw)*L.ph,0),held(held_before);
-        viewer_fitting_room::render(j,held_before.data(),L.pw,L.ph);
         // Yes: job 4, the shield taken off; the game's page is still the old one (with its column).
         w8(rec+0x06,4);w16(rec+0x46,0);
         for(int i=0;i<150;++i){
             j.update(old_page.data(),scene.data(),ram.data());
             CHECK(j.active && j.unit.job==3 && j.value(defense)==30 && j.value(evasion)==9);
         }
-        viewer_fitting_room::render(j,held.data(),L.pw,L.ph);
-        CHECK(held==held_before);
+        CHECK(j.job_change.of(jump)==1);
+        // A cold load mid-change has the new record but no earlier unit. The game keeps its old page
+        // until the redraw. The redraw alone must suffice, even while the change column stays in memory.
+        viewer_fitting_room::Tracker cold;
+        for (int digit = 0; digit < 10; ++digit) {
+            cold.digits.known[digit] = true;
+            for (int row = 0; row < PD::glyph_h; ++row) {
+                cold.digits.glyph[digit][row] = shape(digit, row);
+            }
+        }
+        // During the animation the roster has already discarded the shield. Restore only the
+        // witnessed page, using the first real reading of the loaded unit to rebuild its texts.
+        using UnitTracker = viewer_fitting_room::Tracker;
+        j.digits = cold.digits;
+        const auto prior = j.save_prior_job(old_page.data(), ram.data());
+        CHECK(prior[0] != 0);
+        CHECK(j.save_prior_job(new_page.data(), ram.data()) == UnitTracker::PriorJob{});
+        auto loaded = cold;
+        loaded.update(old_page.data(), scene.data(), ram.data());
+        CHECK(!loaded.active && loaded.unit.job == 4 && !loaded.equipment[1].ok);
+        const auto original_version = loaded.version;
+        auto wrong_page = old_page;
+        draw(wrong_page, 2, 8);
+        CHECK(!loaded.restore_prior_job(prior, wrong_page.data(), ram.data()));
+        CHECK(!loaded.restore_prior_job(prior, new_page.data(), ram.data()));
+        CHECK(!loaded.restore_prior_job({}, old_page.data(), ram.data()));
+        for (size_t index = 0; index < prior.size(); ++index) {
+            auto invalid = prior;
+            invalid[index] ^= 1;
+            CHECK(!loaded.restore_prior_job(invalid, old_page.data(), ram.data()));
+        }
+        CHECK(!loaded.active && loaded.version == original_version && loaded.unit.job == 4);
+        CHECK(!loaded.restored_job_change);
+        auto gleam = old_page;
+        gleam[0] ^= 1;
+        CHECK(loaded.restore_prior_job(prior, gleam.data(), ram.data()));
+        CHECK(loaded.restored_job_change);
+        const auto saved_again = loaded.save_prior_job(gleam.data(), ram.data());
+        CHECK(saved_again == prior);
+        auto second = cold;
+        second.update(old_page.data(), scene.data(), ram.data());
+        CHECK(second.restore_prior_job(saved_again, old_page.data(), ram.data()));
+        CHECK(second.restored_job_change && second.unit.job == 3);
+        second.leave();
+        CHECK(!second.restored_job_change);
+        CHECK(loaded.active && loaded.unit.job == 3 && loaded.unit.equipment[1] == 11);
+        CHECK(std::string(loaded.job_name) == "Knight" && std::string(loaded.equipment[1].name) == "Buckler");
+        CHECK(std::string(loaded.ability_line[0].data()) == "Swordplay");
+        CHECK(std::string(loaded.ability_line[2].data()) == "Riposte");
+        CHECK(loaded.value(attack) == 45 && loaded.value(defense) == 30 && loaded.value(evasion) == 9);
+        CHECK(!loaded.restore_prior_job(prior, old_page.data(), ram.data()));
+        loaded.update(old_page.data(), scene.data(), ram.data());
+        CHECK(!loaded.restored_job_change);
+        CHECK(loaded.active && loaded.unit.job == 3 && loaded.job_change.of(jump) == 1);
+        loaded.update(new_page.data(), scene.data(), ram.data());
+        CHECK(loaded.active && loaded.unit.job == 4 && !loaded.equipment[1].ok);
+        CHECK(loaded.value(attack) == 53 && loaded.value(defense) == 20 && loaded.value(evasion) == 5);
+        CHECK(loaded.save_prior_job(new_page.data(), ram.data()) == UnitTracker::PriorJob{});
+
+        for (unsigned picture = 0; picture <= cold.page_stable_frames; ++picture) {
+            cold.update(old_page.data(), scene.data(), ram.data());
+            CHECK(cold.tracking && cold.unit.job == 4 && !cold.evasion_known && !cold.active);
+        }
+        const auto record_key = cold.key;
+        auto incomplete = new_page;
+        constexpr int attack_row = 4;
+        std::fill_n(incomplete.begin() + PD::row_y[attack_row] * 256, PD::glyph_h * 256, 0x00405a);
+        cold.update(incomplete.data(), scene.data(), ram.data());
+        CHECK(cold.key == record_key && !cold.active);
+        const auto waiting_version = cold.version;
+        cold.update(new_page.data(), scene.data(), ram.data());
+        CHECK(cold.key == record_key && cold.active && cold.version > waiting_version);
+        CHECK(cold.unit.job == 4 && !cold.equipment[1].ok && cold.value(defense) == 20);
+        CHECK(cold.value(attack) == 53 && cold.page_attack && cold.value(evasion) == 5);
+        CHECK(cold.job_change.of(jump) == 1);
+
         auto resumed=j;
         set_open_part_count(w32,1);menu_widget(0,0x0213c79c,7,true,13,1);
         resumed.update(old_page.data(),scene.data(),ram.data());
@@ -1328,19 +1371,16 @@ int main(){
         for(unsigned i=0;i<viewer_shop::Tracker::scan_frames+10;++i)f.update(digit_page.data(),scene.data(),ram.data());
         if(f.digits.read(digit_page.data(),2)==5){        // the authored digits of these values were learnable
             CHECK(f.active && !f.evasion_known && f.value(evasion)==5);
-            CHECK(!viewer_fitting_room::shows_game_page(f)); // the unit page: drawn
             // The slot step: an info page without digits, a hovered equipped item.
             w32(viewer_fitting_room::fitting_room_step_addr,2);w32(selected_item_addr,10);
             for(unsigned i=0;i<viewer_fitting_room::Tracker::pending_frames*3;++i){
                 f.update(info.data(),scene.data(),ram.data());
                 CHECK(f.active && f.step==Step::choose_slot && f.value(evasion)==5);
-                CHECK(viewer_fitting_room::shows_game_page(f)); // the game's item page (AP progress) in the panel's place
             }
             // Trying an item: the same unit, still known.
             w32(viewer_fitting_room::fitting_room_step_addr,1);w32(selected_item_addr,11);
             for(int i=0;i<5;++i)f.update(info.data(),scene.data(),ram.data());
             CHECK(f.active && f.step==Step::try_item && f.value(evasion)==5);
-            CHECK(!viewer_fitting_room::shows_game_page(f)); // try-on: the drawn page with the change column
             // Another job (a different unit state): not carried over.
             w8(rec+0x06,4);w32(viewer_fitting_room::fitting_room_step_addr,2);
             f.update(info.data(),scene.data(),ram.data());
@@ -1410,39 +1450,8 @@ int main(){
         for(uint32_t o=0;o<viewer_fitting_room::unit_record_size;++o)w8(other+o,0);
     }
 
-    // The empty-slot disc (owner, 2026-12-01): the game's blue sprite on the blue Unit Info page; on the brown
-    // shop / fitting-room page the same sprite in the brown panel's own ramp, no blue.
-    {
-        std::vector<uint8_t> tiles(static_cast<size_t>(page_art_tiles*page_art_tile_bytes),0x21),pals(page_art_palettes*32u,0);
-        for(int p=0;p<page_art_palettes;++p){pals[static_cast<size_t>(p*32+2)]=0x1f;pals[static_cast<size_t>(p*32+4)]=0x1f;} // colours 1, 2 red
-        const int disc=sprite_empty_slot.pal;                                         // the disc's palette: two blues
-        pals[static_cast<size_t>(disc*32+2)]=0x00;pals[static_cast<size_t>(disc*32+3)]=0x7c; // colour 1: blue
-        pals[static_cast<size_t>(disc*32+4)]=0x00;pals[static_cast<size_t>(disc*32+5)]=0x40; // colour 2: dark blue
-        PageArt art;CHECK(art.set(tiles.data(),tiles.size(),pals.data(),pals.size()));
-        w8(rec+0x06,3);w16(rec+0x46,11);column(0,0,0,0);
-        w32(viewer_fitting_room::fitting_room_step_addr,0);
-        const uint16_t vals[10]={50,235,45,30,10,15,4,2,9,55};
-        for(int k=0;k<10;++k)w16(0x02240000u+2u*k,vals[k]);
-        auto blue=[](uint32_t v){return (v&255u)>=0x40 && ((v>>16)&255u)<0x20 && ((v>>8)&255u)<0x20;};
-        for(int menu=0;menu<2;++menu){
-            w32(viewer_fitting_room::fitting_room_flag_addr,menu?0u:1u);           // 0 = Unit Info menu (blue), 1 = fitting room (brown)
-            viewer_fitting_room::Tracker d;
-            for(unsigned i=0;i<viewer_fitting_room::Tracker::evasion_retry_frames+viewer_shop::Tracker::scan_frames+4;++i)d.update(info.data(),scene.data(),ram.data());
-            CHECK(d.active && d.unit_menu==(menu==1) && !d.equipment[2].ok);       // three empty slots
-            std::vector<uint32_t> px(static_cast<size_t>(L.pw)*L.ph,0);
-            viewer_fitting_room::render(d,px.data(),L.pw,L.ph,nullptr,nullptr,&art);
-            int b=0,dark=0,light=0;
-            for(uint32_t v:px){b+=blue(v);dark+=v==viewer_fitting_room::c_slot_dark;light+=v==viewer_fitting_room::c_slot_light;}
-            if(menu)CHECK(b>0);                                  // the Unit Info page keeps the game's blue disc
-            else CHECK(b==0 && dark>=3*16*16/2 && light>0);       // brown: the darker shade and the lighter one, no blue
-        }
-        for(int k=0;k<10;++k)w16(0x02240000u+2u*k,0);
-        w32(viewer_fitting_room::fitting_room_flag_addr,0);
-    }
-
     // Set Abilities (moor-g capture 20392..20460): the unit page, a blank page between, then the game's
-    // CATEGORY page. With the drawn page up, the layout stays: the game's page is shown in the panel's place
-    // (no A tab: the game's lower screen as it is); back on the unit page the drawn page returns.
+    // CATEGORY page. The unit stays the same one there.
     {
         auto abil=info;put(abil,223,55,0x101008);put(abil,247,56,0x101008);put(abil,24,75,0x182038);
         put(abil,52,75,0x08b2b2);put(abil,75,77,0x08b2b2);put(abil,29,98,0x182038);
@@ -1452,7 +1461,7 @@ int main(){
         for(int k=0;k<10;++k)w16(0x02240000u+2u*k,vals[k]);
         viewer_fitting_room::Tracker a;
         for(unsigned i=0;i<viewer_fitting_room::Tracker::evasion_retry_frames+viewer_shop::Tracker::scan_frames+4;++i)a.update(info.data(),scene.data(),ram.data());
-        CHECK(a.active && !viewer_fitting_room::shows_game_page(a));
+        CHECK(a.active && !a.set_abilities);
         test_job_widget();
         test_abilities_after_other_pages();
         test_ability_handover();
@@ -1503,10 +1512,10 @@ int main(){
         for(int k=0;k<10;++k)w16(0x02240000u+2u*k,0);               // the game drops its page values meanwhile
         for(int i=0;i<200;++i){
             a.update(abil.data(),scene.data(),ram.data());
-            CHECK(a.active && a.set_abilities && viewer_fitting_room::shows_game_page(a));
+            CHECK(a.active && a.set_abilities);
         }
         a.update(info.data(),scene.data(),ram.data());               // back on the unit page
-        CHECK(a.active && !a.set_abilities && !viewer_fitting_room::shows_game_page(a) && a.value(evasion)==9);
+        CHECK(a.active && !a.set_abilities && a.value(evasion)==9);
         // Another unit while the ability page shows: not this panel's unit, the info layout takes it.
         a.update(abil.data(),scene.data(),ram.data());CHECK(a.set_abilities);
         w32(viewer_fitting_room::unit_ptr_addr,viewer_fitting_room::roster_addr);
@@ -1546,23 +1555,9 @@ int main(){
             set_open_part_count(w32,0);
         }
         // With no drawn page yet, the ability page leaves it to the info layout (as before).
-        viewer_fitting_room::Tracker n;n.update(abil.data(),scene.data(),ram.data());CHECK(!n.tracking && !viewer_fitting_room::shows_game_page(n));
+        viewer_fitting_room::Tracker n;n.update(abil.data(),scene.data(),ram.data());CHECK(!n.tracking);
     }
 
-    // Touch: in the merchant layout the whole lower screen (the JOBS list, Yes / Cancel, (Y) Help)
-    // is the play screen at the left, so a click reaches the DS touch point under it.
-    for(const auto& wh:{std::pair<int,int>{1280,720},{1920,1080},{1616,909}}){
-        const Layout M=layout(wh.first,wh.second);
-        viewer_layout::Plan p;p.main=M.main;
-        auto at=[&](int dx,int dy){ // window point at the centre of DS lower-screen pixel (dx, dy)
-            return viewer_layout::to_stacked(p,M.main.x+(2*dx+1)*M.main.w/(2*256),M.main.y+(2*dy+1)*M.main.h/(2*192));};
-        for(const auto& ds:{std::pair<int,int>{120,61},{200,125},{150,173},{20,20},{255,191},{0,0}}){
-            const viewer_layout::Point q=at(ds.first,ds.second);
-            CHECK(q.x==ds.first && q.y==viewer_layout::screen_h+ds.second);
-        }
-        CHECK(viewer_layout::to_stacked(p,M.panel.x+M.panel.w/2,M.panel.y+M.panel.h/2).x<0); // the drawn page is not a touch area
-        CHECK(in_panel(M,M.panel.x+1,M.panel.y+1) && !in_panel(M,M.main.x+1,M.main.y+1));
-    }
     std::puts("dev_window_jobs: PASS");
     return 0;
 }

@@ -7,22 +7,36 @@ an emulator, although some DS hardware (graphics, sound, timers) is still modell
 **This repository contains no game code, graphics, sound or text, and we will never provide
 a ROM.** You build the game yourself from a copy of a cartridge you own.
 
-## Easiest: the Windows playtest package
+I'm an FFTA2 fan learning as I go. Claude Code and OpenAI Codex write and debug much of the
+code. I direct the work and playtest builds.
+
+## Windows playtest package (v0.4.9)
+
+**Before switching versions or uninstalling**, reopen the old installation after an unexpected close.
+Let it check for completed saves and verify your progress before saving. If your latest
+progress is in an F5 state, load it in the old version and layout. Save in the game and
+quit. When updating, keep the old installation until your progress loads in the new one.
+Quick states depend on the build and layout. Installations sharing the same user data
+share one slot. Saving a new state (F5 by default) replaces the old one across layouts.
 
 Extract **Project-Ivalice-Playtest.zip** into a new folder that you can write to, for example on the Desktop. Run `Setup.cmd`, select your own
-supported game dump, then launch `Project Ivalice (Standard).exe` or try the experimental
+legally dumped, unmodified North American game file, then launch `Project Ivalice (Standard).exe` or try the experimental
 `Project Ivalice (Widescreen).exe`. Setup bundles the compiler, Python and translator.
-A fresh install usually takes 20 to 30 minutes on our test laptop. Your time will vary.
+Allow about half an hour for a fresh Windows install. Slower PCs may need longer.
 The ZIP's `README.txt` has the controls and save instructions.
 
-Before updating, save normally in the game and close it. Keep your previous installation
-until you've checked that your save loads. Quick states don't carry over between versions.
 Only open one copy at a time. Different layouts and installations share the same regular save.
-If two sessions change the same save, the first to close is
-kept. The later one is stored in the `review` folder beside your save, so nothing is overwritten.
+If another session changes your main save, check the `review` folder beside it for
+conflicting progress. An interrupted write may be lost.
 Versions before v0.4.7 don't have this protection.
 
-The rest of this page builds from the repository instead (for developers).
+If Windows or your antivirus flags a file, leave the warning in place. Don't override it.
+If the release notes list a SHA-256, compare it with the ZIP's checksum. A matching checksum confirms the download
+matches the release. It does not prove a file is safe. Report the product, warning and filename
+without personal paths.
+
+See [the verification summary](README.md#how-we-checked-v049) for what we tested.
+The build instructions below are for developers. ZIP users can skip to [controls and saves](#4-play).
 
 ## What you need
 
@@ -33,7 +47,7 @@ The rest of this page builds from the repository instead (for developers).
   the release ZIP and Setup are Windows only (see below).
 - A reasonably modern CPU (4+ cores recommended) and about 6 GB of free disk space.
 - [Git](https://git-scm.com/downloads), [Python 3.8 or newer](https://www.python.org/downloads/),
-  [CMake 3.20 or newer](https://cmake.org/download/) and
+  [CMake 3.25 or newer](https://cmake.org/download/) and
   [Visual Studio 2026](https://visualstudio.microsoft.com/downloads/) (Community edition is free) with the
   "Desktop development with C++" workload, which includes CMake and Ninja.
 
@@ -43,9 +57,9 @@ The rest of this page builds from the repository instead (for developers).
 |---|---|
 | **Standard** | The original two 4:3 screens side by side, unchanged. The most polished way to play. |
 | Widescreen (work in progress) | One 16:9 screen with layouts redrawn for it: battles, towns, shops, menus. Some screens still rough. |
-| SteamOS / Linux | Not supported yet. A developer build runs on one handheld, but there is no Linux package or Setup. Planned. |
+| SteamOS / Linux | A private installer has been tested on SteamOS. The Windows ZIP contains no Linux installer. |
 
-All three use the same save format, so you can switch between them.
+Standard and Widescreen share your regular save on the same Windows account. F5 states are specific to the build and layout.
 
 ## 1. Check your copy of the game
 
@@ -61,7 +75,7 @@ script will refuse it (other regions and modified copies are not supported yet).
 
 ## 2. Get the code
 
-Open **Developer PowerShell for VS 2026** and run:
+These commands fetch the public source, which may differ from a private test build. Open **Developer PowerShell for VS 2026** and run them in a fresh folder.
 
 ```powershell
 git clone https://github.com/peachpuppy/Project-Ivalice-Playtest.git Project-Ivalice
@@ -94,7 +108,7 @@ python tools/build_from_rom.py --rom "C:\path\to\your\ffta2.nds" --ndsrecomp ..\
 ```
 
 The script checks your game copy, translates the game code, checks every generated file
-against the expected fingerprint, and compiles. It takes about 15 minutes on an 8-core PC. It stops with a clear message if anything
+against the expected fingerprint, and compiles. Build time depends on your PC. It stops with a clear message if anything
 does not match. Nothing leaves your computer.
 
 ## 4. Play
@@ -105,7 +119,7 @@ python tools/play.py --build ..\ivalice-build
 
 Add `--version standard` for the original two-screen layout.
 
-Controls (keyboard, or any connected gamepad):
+Default controls (keyboard or supported gamepad)
 
 | Key | DS button |
 |---|---|
@@ -116,34 +130,43 @@ Controls (keyboard, or any connected gamepad):
 | Y | Y |
 | Q / W | L / R |
 | Enter / Shift | Start / Select |
-| Hold Tab | Fast-forward |
+| Hold Tab or R2 / RT | Fast-forward unless the trigger is assigned to a DS button. Tab always works. |
+| I or R3 | Show both DS screens in Widescreen |
+| J or L3 | Show the battle objective or area map clan page in Widescreen |
+| F5 / F8 | Save / load a quick state (default keyboard shortcuts) |
 | Hold Esc (about 1.5 s) | End the session (a quick tap does nothing) |
 | F11 | Full screen |
 
 **Changing buttons:** use **Settings > Controls** in the game window's menu bar, or edit
-`controls.ini` next to your saves (created on the first run); see [docs/CONTROLS.md](docs/CONTROLS.md).
+`%LOCALAPPDATA%\ProjectIvalice\controls.ini` (created on the first run); see [docs/CONTROLS.md](docs/CONTROLS.md).
 
 **Saving:** save inside the game as you normally would, then close the window. Your save is kept
 in `%LOCALAPPDATA%\ProjectIvalice\saves\current.bin` (Linux: `~/.local/share/project-ivalice/saves/`).
-The previous 20 saves are kept in `backups/` as `save-DATE-TIME.bin` (the date and time each one was
-replaced). A session has no time limit; it runs until you quit. If the game, its console window or
-the PC closes unexpectedly after the game said your data was saved, the next start keeps that save
-and says so.
+Up to 20 previous saves are kept in `backups/` as `save-DATE-TIME.bin` (the date and time each one was
+replaced). A session has no time limit; it runs until you quit. After an unexpected close, reopen the
+same installation so the launcher can check for completed saves. Keep that folder until
+you have loaded your progress in the game. An unfinished save may be lost.
+If a storage error interrupted play, fix the problem and restart the same installation.
+If it interrupted Setup, fix the problem and retry in a fresh extraction.
 
 ## SteamOS / Linux
 
-The v0.4.8 game source passes all 294 of its automatic tests on native Linux in a developer environment.
+Use Up and Down to read long Linux launcher warnings.
+An earlier test build on a Legion Go S loaded both a regular v0.4.8 save and an in-battle
+Quick Save in offscreen replays. In the Quick Save replay, a Widescreen banner
+differed for 66 lower-screen frames. Standard matched v0.4.8 after loading that Quick Save.
 The Windows ZIP does not include a Linux installer. Physical controls, touch and audible
 sound on a SteamOS handheld still need testing on this version.
 
 ## Reporting problems
 
-Open an issue and include:
+Open a [GitHub issue](https://github.com/peachpuppy/Project-Ivalice-Playtest/issues) with the release
+version, operating system, layout, steps to reproduce, expected result and what happened.
+If you built from source, include the commit. A cropped screenshot or the exact error message helps.
 
-- which version (widescreen, standard or SteamOS) and the commit (`git rev-parse --short HEAD`);
-- what you did, what you expected, and what happened, with a screenshot if you can;
-- the `stderr.log` and `process.json` from the newest `run-...` folder inside
-  `ivalice-build\DevBoot\startup-...\` (the five newest sessions are kept).
+**Do not upload full logs, saves, ROMs or other game files.** Logs can expose account names and
+folder paths. If asked, share only the relevant lines and replace personal details with `...`.
+Report security issues privately using [SECURITY.md](.github/SECURITY.md).
 
 Useful things to look for:
 
@@ -153,10 +176,9 @@ Useful things to look for:
 - slowdowns, and where they happen;
 - saves that do not load.
 
-Please never attach ROMs or other game files.
-
 ## Known limits
 
+- The selection crystal can pause or disappear briefly after loading Equipment Help in Widescreen.
 - Only the North American version of the game is supported.
 - Speed: most scenes run at full speed. Busy enemy turns in battle can still slow down briefly
   on slower CPUs.

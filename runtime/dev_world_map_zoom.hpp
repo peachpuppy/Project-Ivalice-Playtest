@@ -7,7 +7,9 @@
 // does not. So on the way that shift grows and shrinks with the map's size. It used to come and go in one picture.
 //
 // Called by dev_geometry.cpp once per picture. Pure logic (tests/dev_world_map_zoom_test.cpp).
-#include "dev_ui_shift.hpp"
+#include "dev_map_dial.hpp"
+
+#include <cstdlib>
 
 namespace dev_ui {
 
@@ -63,7 +65,7 @@ struct WorldMapZoom {
 // of it moves with the big map. The dial with the region's name lies there too, but it belongs to the picture's corner.
 inline bool area_map_drawing(const Card& card, int32_t depth, bool is_letter) {
     constexpr int32_t nearest_depth = 3000000;
-    return depth >= nearest_depth && depth < world_map_depth_min && !world_dial_piece(card, depth, is_letter);
+    return depth >= nearest_depth && depth < world_map_depth_min && !is_world_dial_piece(card, depth, is_letter);
 }
 
 } // namespace dev_ui

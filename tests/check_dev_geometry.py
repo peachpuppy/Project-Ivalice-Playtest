@@ -46,3 +46,18 @@ with tempfile.TemporaryDirectory(prefix='authored-gx-', dir=sys.argv[2]) as temp
     assert 5900 < colors[red] < 6200
     print(result.stdout.strip())
     print('GEOMETRY_FRAME_PASS authored triangle/compositor/interior/background/alpha')
+
+# Run in fresh processes because the device reads the timing options only once.
+for wait, start in (('144', '215'), ('vblank', 'check')):
+    timing = dict(os.environ, IVALICE_DEV_3D_WAIT=wait, IVALICE_DEV_3D_START=start)
+    result = subprocess.run([sys.argv[1], '--raster'], capture_output=True, text=True, timeout=10, env=timing)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    if start == 'check':
+        expected = 'DEV_3D_START early=3 kept=2 (same_bytes=1) rerendered=1 checked=2 mismatches=0'
+        assert expected in result.stderr, result.stderr
+
+# Hide only the first and last display in a three-picture sequence, with and without side margins.
+for wide in ('0', '1'):
+    settings = dict(os.environ, IVALICE_DEV_WIDE=wide, IVALICE_DEV_HIDE_UI='5-5,7-7', IVALICE_DEV_3D_START='215')
+    result = subprocess.run([sys.argv[1], '--hidden-ui'], capture_output=True, text=True, timeout=10, env=settings)
+    assert result.returncode == 0, (result.stdout, result.stderr)

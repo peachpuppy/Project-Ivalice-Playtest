@@ -13,6 +13,7 @@
  * [u16 name length][name][u64 size][bytes] in walk order, then a u64 FNV-1a of
  * everything before it. The same image is the player's F5/F8 save state (end). */
 #include "dev_snapshot.h"
+#include "dev_snapshot_lean.h"
 #include "dev_replace_file.h"
 #include "dev_save.h"
 #if defined(_MSC_VER)
@@ -137,7 +138,7 @@ static void snapshot_core(DevSnap* s){
     DEV_SNAP(s,step_buttons);DEV_SNAP(s,step_touch);DEV_SNAP(s,live_buttons);DEV_SNAP(s,live_touch);
     DEV_SNAP(s,window_changes);DEV_SNAP(s,window_pressed_reads);DEV_SNAP(s,native_watchdog_samples);
     /* Native slice scheduler and region-code boundary state (exact speed modes). */
-    DEV_SNAP(s,trace);DEV_SNAP(s,ivalice_region_lean_v1);DEV_SNAP(s,ivalice_tight_step_end);
+    DEV_SNAP(s,trace);snapshot_region_lean(s);DEV_SNAP(s,ivalice_tight_step_end);
     DEV_SNAP(s,slice_skip_advance);DEV_SNAP(s,slice_budget);DEV_SNAP(s,slice_video_edge);DEV_SNAP(s,slice_frame);
     DEV_SNAP(s,slice_count);DEV_SNAP(s,slice_turns);DEV_SNAP(s,slice_skipped);DEV_SNAP(s,slice_ends);
     DEV_SNAP(s,slice_ctx_defer);DEV_SNAP(s,turn_mode_ok);DEV_SNAP(s,slice_pending_yield);DEV_SNAP(s,slice_yielded);
@@ -149,13 +150,36 @@ static void snapshot_core(DevSnap* s){
     DEV_SNAP(s,ntp);DEV_SNAP(s,ns_shadow);DEV_SNAP(s,sc_shadow);
     DEV_SNAP(s,wide_terrain_sp);DEV_SNAP(s,wide_terrain_written);
     DEV_SNAP(s,wide_terrain_calls);DEV_SNAP(s,wide_terrain_other);DEV_SNAP(s,wide_terrain_refused);DEV_SNAP(s,wide_terrain_repeat);
-    DEV_SNAP(s,nm_calls);DEV_SNAP(s,nm_done);DEV_SNAP(s,nm_bytes);DEV_SNAP(s,nm_cycles);DEV_SNAP(s,nm_guest);DEV_SNAP(s,nm_fallbacks);
-    DEV_SNAP(s,nm_match);DEV_SNAP(s,nm_mismatch);DEV_SNAP(s,nm_interrupted);DEV_SNAP(s,nm_abandoned);DEV_SNAP(s,nm_refused);DEV_SNAP(s,nm_refused_listed);
+    DEV_SNAP_NAMED(s, "nm_calls", memory_calls);
+    DEV_SNAP_NAMED(s, "nm_done", memory_completed);
+    DEV_SNAP_NAMED(s, "nm_bytes", memory_bytes_written);
+    DEV_SNAP_NAMED(s, "nm_cycles", memory_cycles);
+    DEV_SNAP_NAMED(s, "nm_guest", memory_guest_instructions);
+    DEV_SNAP_NAMED(s, "nm_fallbacks", memory_fallbacks);
+    DEV_SNAP_NAMED(s, "nm_match", memory_matches);
+    DEV_SNAP_NAMED(s, "nm_mismatch", memory_mismatches);
+    DEV_SNAP_NAMED(s, "nm_interrupted", memory_interruptions);
+    DEV_SNAP_NAMED(s, "nm_abandoned", memory_checks_abandoned);
+    DEV_SNAP_NAMED(s, "nm_refused", memory_refused_regions);
+    DEV_SNAP_NAMED(s, "nm_refused_listed", memory_refusals_logged);
     DEV_SNAP(s,block_cpu);DEV_SNAP(s,block_stopped);DEV_SNAP(s,block_frame);DEV_SNAP(s,block_calls);DEV_SNAP(s,block_continued);
     DEV_SNAP(s,block_stops);DEV_SNAP(s,block_direct);
-    DEV_SNAP(s,nc_hits);DEV_SNAP(s,nc_pages);DEV_SNAP(s,nc_words);DEV_SNAP(s,nc_ticks);DEV_SNAP(s,nc_fallbacks);DEV_SNAP(s,nc_match);
-    DEV_SNAP(s,nc_mismatch);DEV_SNAP(s,nc_abandoned);DEV_SNAP(s,nc_instructions);DEV_SNAP(s,nc_stop_short);DEV_SNAP(s,nc_stop);DEV_SNAP(s,nc_bound);
-    DEV_SNAP(s,nc_clock_match);DEV_SNAP(s,nc_clock_mismatch);DEV_SNAP(s,nc_clock_irq);DEV_SNAP(s,card_pages);DEV_SNAP(s,card_page_digest);
+    DEV_SNAP_NAMED(s, "nc_hits", card_loop_entries);
+    DEV_SNAP_NAMED(s, "nc_pages", card_transfer_steps);
+    DEV_SNAP_NAMED(s, "nc_words", card_words_read);
+    DEV_SNAP_NAMED(s, "nc_ticks", card_transfer_ticks);
+    DEV_SNAP_NAMED(s, "nc_fallbacks", card_fallbacks);
+    DEV_SNAP_NAMED(s, "nc_match", card_matches);
+    DEV_SNAP_NAMED(s, "nc_mismatch", card_mismatches);
+    DEV_SNAP_NAMED(s, "nc_abandoned", card_checks_abandoned);
+    DEV_SNAP_NAMED(s, "nc_instructions", card_instructions);
+    DEV_SNAP_NAMED(s, "nc_stop_short", card_short_steps);
+    DEV_SNAP_NAMED(s, "nc_stop", card_stop_reasons);
+    DEV_SNAP_NAMED(s, "nc_bound", card_device_limits);
+    DEV_SNAP_NAMED(s, "nc_clock_match", card_clock_matches);
+    DEV_SNAP_NAMED(s, "nc_clock_mismatch", card_clock_mismatches);
+    DEV_SNAP_NAMED(s, "nc_clock_irq", card_clock_interruptions);
+    DEV_SNAP(s,card_pages);DEV_SNAP(s,card_page_digest);
     DEV_SNAP(s,na_calls);DEV_SNAP(s,na_done);DEV_SNAP(s,na_samples);DEV_SNAP(s,na_cycles);DEV_SNAP(s,na_guest);DEV_SNAP(s,na_fallbacks);
     DEV_SNAP(s,na_match);DEV_SNAP(s,na_mismatch);DEV_SNAP(s,na_interrupted);DEV_SNAP(s,na_abandoned);
     DEV_SNAP(s,na_exact_entries);DEV_SNAP(s,na_exact_instructions);DEV_SNAP(s,na_exact_stops);DEV_SNAP(s,na_exact_refused);
@@ -278,6 +302,8 @@ static void snapshot_apply(DevSnapFile* f,int keep_save){
         dev_window_snapshot_loaded(host_window);
         /* A run can begin in the middle of a summon: its first picture is drawn before the window has shown anything. */
         dev_geometry_set_scene_view(dev_window_shows_scenes(host_window));
+        /* A page can need its first picture without the game's own windows. */
+        dev_geometry_set_presented_ui(dev_geometry_width() > 256u ? dev_window_presented_ui(host_window) : 0);
     }
 }
 /* Before the first turn: replace the freshly booted state with the snapshot's.

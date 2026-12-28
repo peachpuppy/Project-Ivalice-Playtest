@@ -17,10 +17,10 @@ int main(){
     // 1. A ready card always wins, in every family; nothing is drawn under it.
     for(int fam=0;fam<3;++fam){
         Frame f=widescreen();f.card=true;f.card_family=static_cast<Family>(fam);
-        f.shop_visit=true;f.fitting_room=fam==2;f.unit_page=true;
+        f.shop_visit=true;f.fitting_room=fam==2;
         for(int h=0;h<3;++h){
             CHECK(decide(f,static_cast<Family>(h))==Show::card);
-            CHECK(!legacy_geometry(decide(f,static_cast<Family>(h))));
+            CHECK(!shows_battle_panel(decide(f,static_cast<Family>(h))));
         }
     }
 
@@ -30,13 +30,13 @@ int main(){
         Family held=Family::none;
         Frame f=widescreen();f.shop_visit=true;f.card=true;f.card_family=Family::shop;
         held=next_held(f,held);CHECK(held==Family::shop);
-        f.card=false;f.card_family=Family::none;f.unit_page=true; // the Fitting-like unit tracker wakes up
+        f.card=false;f.card_family=Family::none;
         for(int frame=0;frame<10000;++frame){
             CHECK(decide(f,held)==Show::held);
             held=next_held(f,held);
         }
         // The game closes the visit: the hold ends at once (no stale card over the next screen).
-        f.shop_visit=false;f.unit_page=false;f.merchant=false;
+        f.shop_visit=false;f.merchant=false;
         held=next_held(f,held);CHECK(held==Family::none);
         CHECK(decide(f,held)==Show::normal);
     }
@@ -46,15 +46,13 @@ int main(){
     {
         Frame f=widescreen();f.shop_visit=true;
         CHECK(decide(f,Family::none)==Show::native);
-        f.unit_page=true; // even with the unit tracker active inside the shop
-        CHECK(decide(f,Family::none)==Show::native);
-        CHECK(!legacy_geometry(decide(f,Family::none)));
+        CHECK(!shows_battle_panel(decide(f,Family::none)));
     }
 
     // 4. Fitting Room: held while its guest owner flag stays set, native without a picture,
     //    never the brown fitting panel even though the unit tracker is active.
     {
-        Frame f=widescreen();f.fitting_room=true;f.unit_page=true;
+        Frame f=widescreen();f.fitting_room=true;
         CHECK(decide(f,Family::none)==Show::native);
         f.card=true;f.card_family=Family::fitting;
         Family held=next_held(f,Family::none);CHECK(held==Family::fitting);
@@ -66,29 +64,24 @@ int main(){
         CHECK(decide(f,held)==Show::native);
         // The fitting card's opening frames ask to keep their parent: inside the shop that parent
         // is the game's own screen, not the drawn Unit Info page.
-        f.fitting_room=true;f.holding_parent=true;
+        f.fitting_room=true;
         CHECK(decide(f,Family::none)==Show::native);
     }
 
     // 5. Item List (item tracker outside a visit) without its card: native, never the old panel.
     {
-        Frame f=widescreen();f.shop_list=true;
-        CHECK(decide(f,Family::none)==Show::native);
-        f.unit_page=true; // opened from Unit Info: still the Item List family
-        CHECK(decide(f,Family::none)==Show::native);
-        // Entering from the roster: no old drawn Unit Info page while the card gets ready (owner, Dec 12).
-        f.holding_parent=true;
+        Frame f=widescreen();
         CHECK(decide(f,Family::none)==Show::native);
         // The Item List card is never held (its own bridge covers its gaps; its end is the roster).
-        f.holding_parent=false;f.card=true;f.card_family=Family::none;
+        f.card=true;f.card_family=Family::none;
         CHECK(next_held(f,Family::none)==Family::none);
     }
 
     // 6. Party Unit Info (roster, Unit Menu, Equipment, Jobs, Set Abilities): cards own these pages; a frame without
     //    a card shows the game's own 16:9 screen, never the old drawn Unit Info page (owner, Dec 12).
     {
-        Frame f=widescreen();f.unit_page=true;
-        CHECK(decide(f,Family::none)==Show::native && !legacy_geometry(Show::native));
+        Frame f=widescreen();
+        CHECK(decide(f,Family::none)==Show::native && !shows_battle_panel(Show::native));
         // Change Jobs: its card is not held, so the class-change animation shows the game's own screen.
         f.card=true;f.card_family=Family::none;
         CHECK(next_held(f,Family::none)==Family::none);
@@ -98,7 +91,7 @@ int main(){
 
     // 7. Battle Unit Info is unchanged.
     {
-        Frame f=widescreen();f.battle=true;f.unit_page=true;
+        Frame f=widescreen();f.battle=true;
         CHECK(decide(f,Family::none)==Show::battle);
         f.card=true;f.card_family=Family::shop;
         CHECK(next_held(f,Family::none)==Family::none);
@@ -106,7 +99,7 @@ int main(){
 
     // 8. R3 / I classic view: only the two DS screens, whatever is open, and no hold survives it.
     {
-        Frame f=widescreen();f.classic=true;f.shop_visit=true;f.card=true;f.card_family=Family::shop;f.unit_page=true;
+        Frame f=widescreen();f.classic=true;f.shop_visit=true;f.card=true;f.card_family=Family::shop;
         CHECK(decide(f,Family::shop)==Show::classic);
         CHECK(next_held(f,Family::shop)==Family::none);
         f.card=false;
@@ -115,17 +108,21 @@ int main(){
 
     // 9. Exhaustive: a held picture only appears while its own family is open; the drawn-page
     //    geometry only for battle Unit Info.
-    for(unsigned bits=0;bits<(1u<<10);++bits){
-        for(int h=0;h<3;++h){
-            Frame f;f.hud=true;
-            f.classic=bits&1;f.card=bits&2;f.merchant=bits&4;f.battle=bits&8;f.holding_parent=bits&16;
-            f.shop_visit=bits&32;f.fitting_room=bits&64;f.shop_list=bits&128;f.unit_page=bits&256;
-            f.card_family=(bits&512)?Family::shop:Family::fitting;
-            const Family held=static_cast<Family>(h);
+    for(unsigned bits=0;bits<(1u<<7);++bits){
+        for (int pair = 0; pair < 9; ++pair) {
+            Frame f;
+            f.hud = bits & 64;
+            f.classic=bits&1;f.card=bits&2;f.merchant=bits&4;f.battle=bits&8;
+            f.shop_visit=bits&16;f.fitting_room=bits&32;
+            f.card_family = static_cast<Family>(pair / 3);
+            const Family held = static_cast<Family>(pair % 3);
             const Show s=decide(f,held);
+            if (f.classic) CHECK(s == Show::classic);
+            if (!f.classic && f.card) CHECK(s == Show::card);
             if(s==Show::held)CHECK(owned(f,held) && !f.card && !f.classic);
-            if(legacy_geometry(s))CHECK(s==Show::battle);
+            if(shows_battle_panel(s))CHECK(s==Show::battle);
             const Family next=next_held(f,held);
+            if (!f.hud || f.classic || f.battle) CHECK(next == Family::none);
             if(next!=Family::none)CHECK(!f.classic && !f.battle && (f.card || owned(f,next)));
         }
     }

@@ -68,7 +68,7 @@ void dev_geometry_set_ui_shift(unsigned extra);
  * window belongs to before it reaches it (dev_ui_windows.hpp). */
 void dev_geometry_set_guest_ram(const uint8_t* main_ram);
 /* v0.4.3 (off by default, no caller yet): leave the game's UI pieces inside these rectangles (x0,y0,x1,y1 quads, DS
- * middle-256 coordinates, inclusive) out of the frame, except portrait art (dev_ui::hide_piece). count 0 turns it off.
+ * middle-256 coordinates, inclusive) out of the frame, except portrait art (dev_ui::is_hidden_piece). count 0 turns it off.
  * Note for a production caller: the cards also read the game's windows from the lower screen (JOBS list, dialog
  * text, descriptions), which this would remove too. QA: IVALICE_DEV_HIDE_UI=from-to[,from-to] hides every UI piece
  * but portrait art on those frames (roster-only captures). */
@@ -109,7 +109,7 @@ unsigned dev_geometry_ui_groups(const DevUiGroup** groups);
 int dev_geometry_backdrop_enabled(void);
 /* ws6: nonzero when the list being drawn may be shown 16:9: it has battle/town
  * terrain (polygons at 13.7M .. backdrop depth) or the area map's frame
- * (dev_ui::frame_border on both sides), which shift_ui then moves outward. */
+ * (dev_ui::is_frame_border on both sides), which lay_out_displays then moves outward. */
 unsigned dev_geometry_wide_scene(void);
 /* v0.4: screen cards at least 64 px wide (dialogue boxes, banners) in the list just swapped in. */
 unsigned dev_geometry_stage_cards(void);

@@ -28,11 +28,12 @@ SOURCE_ENDINGS = ('.hpp', '.cpp', '.h', '.c', '.inc')
 
 FUNCTION_START = re.compile(r'^"?([^\s"]+)"?:\s+(?:#|//) @')
 FUNCTION_END = re.compile(r'(?:#|//) -- End function')
+DATA_LABEL = re.compile(r'^\.L(?:\.str|constinit|__const)[\w.$]*:')
 PRIVATE_LABEL = re.compile(r'^(\.L[\w.$]+):')
 FILE_LINE = re.compile(r'^\s*\.file\s+(\d+)\s+"((?:[^"\\]|\\.)*)"(?:\s+"((?:[^"\\]|\\.)*)")?')
 PLACE_LINE = re.compile(r'^\s*\.loc\s+(\d+)\s+(\d+)')
 # Names that the compiler numbers through: the number changes when another function goes.
-NUMBERED = re.compile(r'(\.L[A-Za-z_]+?|GCC_except_table|\$_)\d+')
+NUMBERED = re.compile(r'(\.L[A-Za-z_]+?|GCC_except_table|\$_|,unique,)\d+')
 
 
 def without_comments(text):
@@ -49,8 +50,13 @@ def read_assembly(lines):
     name, code, place, label = None, [], None, None
     for line in lines:
         line = line.rstrip()
+        start = FUNCTION_START.match(line)
+        # Variables and texts look like the start of a function, but they have no end of one.
+        if DATA_LABEL.match(line):
+            start = name = None
+        elif start:
+            name = None
         if name is None:
-            start = FUNCTION_START.match(line)
             private = PRIVATE_LABEL.match(line)
             file_line = FILE_LINE.match(line)
             if start:
@@ -61,7 +67,7 @@ def read_assembly(lines):
                 label = private[1]
                 data[label] = ''
             elif label and re.match(r'\s+\.(?:asci[iz]|string|quad|long|short|byte|zero|p2align)', line):
-                data[label] += line.split('\t', 1)[-1]
+                data[label] += line.split('\t', 1)[-1] + '\n'
             else:
                 label = None
             continue
@@ -87,7 +93,8 @@ def read_assembly(lines):
 def same_text(code, data):
     """The code with the texts and numbers it uses in place of their labels, and without numbered names."""
     joined = '\n'.join(code)
-    joined = re.sub(r'\.L[\w.$]+', lambda match: '{' + data[match[0]] + '}' if data.get(match[0]) else match[0], joined)
+    for _ in range(2):  # the second time for the texts that a table names
+        joined = re.sub(r'\.L[\w.$]+', lambda match: '{' + data[match[0]] + '}' if data.get(match[0]) else match[0], joined)
     return NUMBERED.sub(r'\1', joined)
 
 

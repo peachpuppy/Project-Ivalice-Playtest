@@ -150,30 +150,38 @@ static void test_closing_part() {
     const viewer_parts::Part leaving = read_with_state(0x127);
     CHECK(leaving.closing && leaving.up && !leaving.rest);
 }
+static viewer_law::Assets assets_with_small_font() {
+    viewer_law::Assets assets;
+    assets.font.chars = {0x2603};
+    assets.font.width = {1};
+    assets.font.image.assign(16, 0);
+    return assets;
+}
+// The DS lower screen while the game's list slides. From row 192 on the list is below the screen.
+static viewer_shop_cards::Canvas screen_with_list_at(int y) {
+    viewer_shop_cards::Canvas lower(256 * 192, 0xa24938);
+    if (y < 192) {
+        for (const int x : {12, 240, 245}) {
+            lower[y * 256 + x] = 0xb66141;
+        }
+        for (const int x : {24, 60, 128}) {
+            lower[(y + 6) * 256 + x] = 0x4d1c1c;
+        }
+    }
+    return lower;
+}
 // B: the list slides away, and the card with it. The game keeps the visit for a while longer. In that time the canvas
 // shows only the room, which is no page.
 static void test_only_the_room_is_left() {
     using namespace viewer_shop_cards;
     const Canvas upper(256 * 192);
     const Canvas room(342 * 192, 0x234567);
-    viewer_law::Assets assets;
-    assets.font.chars = {0x2603};
-    assets.font.width = {1};
-    assets.font.image.assign(16, 0);
+    const viewer_law::Assets assets = assets_with_small_font();
     viewer_shop::Tracker merchant;
     merchant.visit = {1, viewer_shop::Mode::buy};
     viewer_shop_list_page::State state;
     const auto show_list_at = [&](int y) {
-        Canvas lower(256 * 192, 0xa24938);
-        if (y < 192) {
-            for (const int x : {12, 240, 245}) {
-                lower[y * 256 + x] = 0xb66141;
-            }
-            for (const int x : {24, 60, 128}) {
-                lower[(y + 6) * 256 + x] = 0x4d1c1c;
-            }
-        }
-        state.update(upper.data(), lower.data(), room.data(), 342, merchant, assets);
+        state.update(upper.data(), screen_with_list_at(y).data(), room.data(), 342, merchant, assets);
     };
     show_list_at(120);
     CHECK(state.visible && !state.is_room_only);
@@ -183,7 +191,123 @@ static void test_only_the_room_is_left() {
     show_list_at(192);
     CHECK(!state.visible && !state.is_room_only);
 }
+// After a loaded state the page begins in the middle of a visit, and the game's list stands in the 16:9 picture. The page
+// must not keep that picture as the shop's room: it asks for the scene without the game's windows and takes that.
+static void test_loaded_state_gets_the_room_without_the_games_list() {
+    using namespace viewer_shop_cards;
+    constexpr uint32_t games_list = 0xa24938;
+    constexpr uint32_t room_colour = 0x234567;
+    constexpr int columns = 342;
+    const Canvas upper(256 * 192);
+    const Canvas picture_with_list(columns * 192, games_list);
+    const Canvas bare_scene(columns * 192, room_colour);
+    const viewer_law::Assets assets = assets_with_small_font();
+    viewer_shop::Tracker merchant;
+    viewer_shop_list_page::State state;
+    const auto show = [&](int list_y, const Canvas& wide, bool is_bare_scene) {
+        state.update(upper.data(), screen_with_list_at(list_y).data(), wide.data(), columns, merchant, assets, nullptr,
+                     is_bare_scene);
+    };
+    const auto shows_room_everywhere = [&] {
+        return std::all_of(state.canvas.begin(), state.canvas.end(),
+                           [](uint32_t pixel) { return pixel == room_colour; });
+    };
+    const auto shows_games_list = [&] {
+        return std::find(state.canvas.begin(), state.canvas.end(), games_list) != state.canvas.end();
+    };
+
+    merchant.visit = {1, viewer_shop::Mode::buy};
+    show(120, picture_with_list, false);
+    CHECK(state.visible && state.needs_bare_scene() && !shows_games_list());
+    show(130, bare_scene, true);
+    CHECK(!state.needs_bare_scene());
+    show(192, picture_with_list, false);
+    CHECK(state.is_room_only && shows_room_everywhere());
+
+    // The player goes to the counter and opens the list again: the first picture of the visit has the room.
+    merchant.visit = {};
+    show(192, bare_scene, false);
+    CHECK(!state.visible && !state.needs_bare_scene());
+    merchant.visit = {2, viewer_shop::Mode::sell};
+    show(192, bare_scene, false);
+    CHECK(!state.needs_bare_scene() && shows_room_everywhere());
+}
+// The scene without the game's windows is wanted from the load on, not only after the first picture with the page.
+static void test_loaded_visit_asks_at_once() {
+    std::vector<uint8_t> memory(viewer_shop::ram_size, 0);
+    const auto write = [&](uint32_t address, uint32_t value) {
+        std::memcpy(memory.data() + address - viewer_shop::ram_base, &value, sizeof(value));
+    };
+    const viewer_law::Assets assets = assets_with_small_font();
+    const viewer_shop_cards::Canvas screen(256 * 192);
+    viewer_shop_list_page::State state;
+    state.prepare_for_loaded_state(nullptr);
+    CHECK(!state.needs_bare_scene());
+    state.prepare_for_loaded_state(memory.data());
+    CHECK(!state.needs_bare_scene());
+
+    const uint32_t list = viewer_shop::ram_base + 0x2000;
+    const uint32_t widget = viewer_shop::ram_base + 0x3000;
+    write(viewer_shop::list_ptr_addr, list);
+    write(viewer_shop::list_widget_ptr_addr, widget);
+    write(widget, viewer_shop::list_widget_class);
+    state.prepare_for_loaded_state(memory.data());
+    CHECK(state.needs_bare_scene());
+    state.update(screen.data(), screen.data(), nullptr, 0, viewer_shop::Tracker{}, assets, memory.data());
+    CHECK(!state.needs_bare_scene());
+}
+
+static void test_sliding_icon_matches_the_room() {
+    namespace shop = viewer_shop_list_page;
+    using viewer_shop_cards::Canvas;
+    constexpr int columns = 342, distance = 28, rows_down = 37;
+    constexpr int dot = 7; // an interior pixel of the selected item
+    constexpr int icon_x = shop::values::icon_x + dot, icon_y = shop::values::name_y + dot;
+    constexpr uint32_t blade = 0x1c3c3c, floor_colour = 0x342c14, temporary_blue = 0x162334;
+    constexpr uint32_t rim = 0x91623e;
+    Canvas upper(256 * 192);
+    upper[4 * 256 + 60] = 0x0082a2;
+    upper[4 * 256 + 200] = 0x00598a;
+    upper[68 * 256 + 20] = 0x00ebdb;
+    upper[70 * 256 + 44] = 0x3028aa;
+    Canvas list = arriving_list_picture(0, true);
+    list[41 * 256 + 110] = 0xff7d4d; // selected first row
+    const Canvas sliding = screen_with_list_at(24 + distance);
+    viewer_shop::Tracker merchant;
+    merchant.visit = {1, viewer_shop::Mode::buy};
+    merchant.detail_ready = true;
+    auto assets = assets_with_small_font();
+
+    // At rest the room behind the corner and icon samples rows 81 and 112. After the slide
+    // both have the floor behind them instead. The room's spare byte must make no difference.
+    for (uint32_t spare : {0u, 0xff000000u}) {
+        Canvas room(columns * 192, floor_colour | spare);
+        for (int row : {81, 112}) {
+            std::fill_n(room.begin() + row * columns, columns, blade | spare);
+        }
+        for (bool late_room : {false, true}) {
+            const uint32_t ink = late_room ? temporary_blue : blade;
+            assets.icons.rgb[1] = ink;
+            list[(viewer_shop::list_icon_y + dot) * 256 + viewer_shop::list_icon_x + dot] = ink;
+            shop::State state;
+            const auto at = [&](int x, int y) {
+                return state.canvas[static_cast<size_t>(y * viewer_clan::width + x)];
+            };
+            state.update(upper.data(), list.data(), room.data(), columns, merchant, assets, nullptr, !late_room);
+            CHECK(state.visible && !state.is_room_only && at(icon_x, icon_y) == ink);
+            state.update(upper.data(), sliding.data(), room.data(), columns, merchant, assets, nullptr, true);
+            CHECK(!state.is_room_only && state.hits.pieces.empty());
+            CHECK(at(icon_x, icon_y + rows_down) == ink);
+            const int top = shop::card.y + rows_down;
+            CHECK(at(shop::card.x + 5, top) == (floor_colour | spare));
+            CHECK(at(shop::card.x + 6, top) == rim);
+        }
+    }
+}
 int main(){
+    test_sliding_icon_matches_the_room();
+    test_loaded_visit_asks_at_once();
+    test_loaded_state_gets_the_room_without_the_games_list();
     test_closing_part();
     test_only_the_room_is_left();
     test_purchase_card_has_the_whole_row();

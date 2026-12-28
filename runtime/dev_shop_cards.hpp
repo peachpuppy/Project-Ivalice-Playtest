@@ -24,7 +24,7 @@ using viewer_clan::card;
 using viewer_clan::rounded;
 using viewer_shop::px;
 using viewer_layout::Rect;
-constexpr int stock_top=36, stock_body=stock_top+26;
+constexpr int stock_top=36;
 
 inline bool lettering(uint32_t v){return v==0x3c1c1c || v==0xdfd7cf;}
 inline bool number(uint32_t v){return v==0xffffe7 || v==0xaaa69e;}
@@ -483,17 +483,9 @@ inline void details(const uint32_t* u,const uint32_t* rows,const uint32_t* l,Can
         y+=compact?13*(1+stacked):24;
     }
 }
-inline int info_left(const uint32_t* l){
-    // The blue page slides in from the right. Its width changes while the
-    // game's Item Info and Help are open, even when no ability is available.
-    for(int x=3;x<240;++x)if(px(l,x,82)==0x2496a6 && px(l,x,148)==0x2496a6 &&
-            px(l,x+4,82)==0x2496a6)return x;
-    return -1;
-}
-constexpr int settled_info_left=113; // where that page comes to rest
-inline bool help_box(const uint32_t* l){
-    return px(l,8,8)==0x963c2c && px(l,245,45)==0x963c2c;
-}
+using viewer_shop::info_left;
+using viewer_shop::settled_info_left;
+using viewer_shop::help_box;
 inline void help_button(const uint32_t* lower,Canvas& c,Layout& hits,bool english=true){
     // The Y control slides independently of the blue card: its first two
     // bright pixels at y=178 lie eight pixels inside the native medallion.

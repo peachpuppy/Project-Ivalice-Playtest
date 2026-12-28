@@ -32,21 +32,69 @@ static void check_ability_arrows(){
     CHECK(end==14 && pixels[2]==3 && pixels[8]==3);
 }
 
+// Two allocated guard rows let a short screen expose an accidental read without leaving the vector.
+static void check_back_button_at_bottom() {
+    using namespace viewer_fitting_cards;
+    Buttons buttons;
+    for (int top : {176, 177, 178}) {
+        Canvas lower(256 * (192 + 2), 0xe7a634);
+        lower[top * 256 + 250] = lower[top * 256 + 251] = 0x652c0c;
+        lower[(top + 1) * 256 + 250] = button_rim;
+        lower[(top + 9) * 256 + 230] = 0;
+        for (int row : {5, 6}) {
+            std::fill_n(lower.begin() + (top + row) * 256 + 231, 10, key_face);
+        }
+        lower[191 * 256 + 250] = 0x7d2c14;
+        lower[192 * 256 + 250] = lower[193 * 256 + 250] = 0xc75d24;
+        buttons.clear();
+        buttons.remember_pictures(lower.data());
+        Canvas card(width * height);
+        buttons.draw_back(card, {});
+        // Top 176 fits exactly. The last two positions must keep that complete picture.
+        CHECK(card[(buttons_y + 13) * width + 354] == 0x7d2c14);
+        CHECK(buttons.key_at(340, 190) == DEV_BUTTON_B);
+    }
+    fitting_resume::Back saved;
+    buttons.remember_back_for_save(saved, 50);
+    Canvas data{1};
+    saved.append(data, 51);
+    CHECK(data.size() == 1);
+    saved.append(data, 50);
+    constexpr size_t edges = sizeof(uint32_t);
+    const size_t bytes = data.size() * edges;
+    CHECK(bytes == edges + 1304);
+    for (uint64_t first : {50u, 51u, 52u}) {
+        fitting_resume::Back loaded;
+        CHECK(loaded.read(data.data(), bytes, edges, 50) == edges);
+        Buttons fresh;
+        fresh.restore_back(loaded, first);
+        CHECK(loaded.loaded == 0);
+        Canvas card(width * height);
+        fresh.draw_back(card, {});
+        CHECK((card[(buttons_y + 13) * width + 354] == 0x7d2c14) == (first <= 51));
+        CHECK(fresh.key_at(340, 190) == DEV_BUTTON_B);
+    }
+    fitting_resume::Back rejected;
+    CHECK(rejected.read(data.data(), bytes - 1, edges, 50) == bytes - 1 && !rejected.loaded);
+    data[1] ^= 1;
+    CHECK(rejected.read(data.data(), bytes, edges, 50) == bytes && !rejected.loaded);
+}
+
 // The X and Y buttons in French and Spanish: from the round key to the word's last letter; English keeps its fixed place.
 static void test_button_picture(){
     using namespace viewer_fitting_cards;
     std::vector<uint32_t> l(256*192,0xe7a634);
     const auto set=[&](int x,int y,uint32_t v){l[static_cast<size_t>(y*256+x)]=v;};
     const viewer_layout::Rect fixed{157,129,96,13};
-    CHECK(button_picture(l.data(),fixed,true).x==157);
+    CHECK(find_button(l.data(),fixed,true).x==157);
     for(int x:{167,178})set(x,134,0);
     set(172,129,0);
     for(int x:{169,176})set(x,134,0xffffef);
     set(173,130,0xffffef);
     for(int x=181;x<=234;x+=4)set(x,135,0xcfe7df);
-    const auto r=button_picture(l.data(),fixed,true);
+    const auto r=find_button(l.data(),fixed,true);
     CHECK(r.x==167 && r.y==129 && r.h==13 && r.x+r.w==234);
-    CHECK(button_picture(l.data(),fixed,false).w==96);
+    CHECK(find_button(l.data(),fixed,false).w==96);
 }
 // The list of the unit's items: the French one stands two rows lower. The rows and the cursor follow
 // the small squares before the items, with the cursor on any row.
@@ -57,7 +105,7 @@ static void test_slot_rows(){
         auto fill=[&](int x,int y,int w,int h,uint32_t v){for(int j=0;j<h;++j)for(int i=0;i<w;++i)lower[(y+j)*256+x+i]=v;};
         for(int i=0;i<6;++i)if(i!=at)fill(135,(i<5?25+16*i:108)+drop,6,6,0x0c0c24);
         fill(133,24+16*at+drop,10,8,0x0c0c24);fill(136,26+16*at+drop,4,4,0xffcf55);
-        CHECK(slot_drop(lower.data())==drop && slot_cursor(lower.data())==at);
+        CHECK(find_slots_drop(lower.data())==drop && find_slot_cursor(lower.data())==at);
     }
 }
 // An element's icon inside a text stands as a picture, with the same width when the text is measured and drawn.
@@ -79,12 +127,12 @@ static void test_slot_buttons(){
     using namespace viewer_fitting_cards;
     for(const bool english:{true,false})for(const int away:{0,5,18,38,65}){
         std::vector<uint32_t> l(256*192,0xe7a634);
-        CHECK(!slot_buttons_sliding(l.data(),english));
+        CHECK(!are_slot_buttons_moving(l.data(),english));
         const int x=(english?157:167)+away;
         for(const int face:{0xffffef,0x7d7d75}){   // usable, and greyed out
             l[134*256+x]=l[134*256+x+11]=l[129*256+x+5]=0;
             l[134*256+x+2]=l[134*256+x+9]=l[130*256+x+6]=static_cast<uint32_t>(face);
-            CHECK(button_key(l.data(),150,239,129)==x && slot_buttons_sliding(l.data(),english)==(away>0));
+            CHECK(find_button_key(l.data(),150,239,129)==x && are_slot_buttons_moving(l.data(),english)==(away>0));
         }
     }
 }
@@ -127,6 +175,54 @@ static viewer_law::Font tallest_letters() {
     font.image[glyph + 1] = 0; // begins on the first row of its cell
     return font;
 }
+// French "Gant de combat (1M) / * Élément ténèbres" is the longest kind of an item: its last letter ends in DS column 201.
+static void check_longest_kind_is_whole() {
+    using namespace viewer_fitting_cards;
+    constexpr int list_total_row = 107, kind_row = list_total_row + 15, last_column = 201;
+    constexpr uint32_t letter = 0xcfe7df;
+    viewer_law::Assets assets;
+    assets.font = tallest_letters();
+    const Canvas upper(256 * 192);
+    const auto page_of = [&](const Canvas& lower) {
+        Canvas page(width * height);
+        Layout touch_places;
+        draw_list_page(page, touch_places, DrawData{&assets},
+                       {Tracker{}, false, 0, upper.data(), lower.data(), list_total_row});
+        return page;
+    };
+    Canvas lower(256 * 192);
+    const Canvas without_kind = page_of(lower);
+    std::fill(lower.begin() + kind_row * 256 + 6, lower.begin() + kind_row * 256 + last_column + 1, letter);
+    const Canvas with_kind = page_of(lower);
+    int letters = 0;
+    for (size_t i = 0; i < with_kind.size(); ++i) {
+        letters += with_kind[i] != without_kind[i] ? 1 : 0;
+    }
+    CHECK(letters == last_column - 6 + 1);
+}
+// The kind of an item has the sign of its element: all of its colours, and nothing of the red ground around it.
+static void check_kind_keeps_the_whole_sign() {
+    using namespace viewer_fitting_cards;
+    constexpr int list_total_row = 107, kind_row = list_total_row + 15;
+    constexpr uint32_t dark_red_of_fire = 0x9e2424, brown_of_earth = 0xa64500, blue_of_water = 0x0075ff;
+    constexpr uint32_t ground = 0x65345d;
+    viewer_law::Assets assets;
+    assets.font = tallest_letters();
+    const Canvas upper(256 * 192);
+    const auto count_on_page = [&](uint32_t colour) {
+        Canvas lower(256 * 192);
+        std::fill_n(lower.begin() + kind_row * 256 + 100, 8, colour);
+        Canvas page(width * height);
+        Layout touch_places;
+        draw_list_page(page, touch_places, DrawData{&assets},
+                       {Tracker{}, false, 0, upper.data(), lower.data(), list_total_row});
+        return std::count_if(page.begin(), page.end(), [&](uint32_t pixel) { return (pixel & 0xffffff) == colour; });
+    };
+    CHECK(count_on_page(dark_red_of_fire) == 8);
+    CHECK(count_on_page(brown_of_earth) == 8);
+    CHECK(count_on_page(blue_of_water) == 8);
+    CHECK(count_on_page(ground) == 0);
+}
 static void check_item_worn_stays_in_the_panel() {
     using namespace viewer_fitting_cards;
     viewer_law::Assets assets;
@@ -143,7 +239,7 @@ static void check_item_worn_stays_in_the_panel() {
         std::snprintf(unit.equipment[0].name, sizeof(unit.equipment[0].name), "%s", item_name);
         Canvas page(width * height);
         Layout touch_places;
-        compare_page(page, touch_places, draw, unit, true, 0, upper.data(), lower.data(), list_total_row);
+        draw_list_page(page, touch_places, draw, {unit, true, 0, upper.data(), lower.data(), list_total_row});
         return page;
     };
     const Canvas without_words = page_with("");
@@ -207,7 +303,7 @@ static void check_cursor_step(viewer_fitting_cards::Canvas lower, viewer_fitting
     CHECK(!next_picture());
     lower[24 * 256 + 137] = 0;
     lower[40 * 256 + 137] = cursor_light;
-    CHECK(slot_cursor(lower.data()) == 1 && next_picture());
+    CHECK(find_slot_cursor(lower.data()) == 1 && next_picture());
     // Not for ever, should the two never agree.
     unit.shown.id = first_item;
     CHECK(!next_picture() && !next_picture() && !next_picture() && next_picture());
@@ -279,7 +375,7 @@ static void check_marks_of_a_master(const viewer_fitting_cards::Canvas& lower, v
         }
         Canvas canvas(width * height, paper);
         Layout hits;
-        slot_page(canvas, hits, DrawData{&assets}, unit, lower.data(), upper.data(), "");
+        draw_slots_page(canvas, hits, DrawData{&assets}, unit, lower.data(), upper.data(), "");
         const auto marked_rows = rows_with(canvas, gold);
         CHECK(marked_rows.size() == mark_count * mark_rows && marked_rows.back() < buttons_y);
     }
@@ -314,16 +410,105 @@ static void check_original_row_is_dark() {
     lower[110 * 256 + 150] = dark_letter;
     CHECK(is_original_row_dark(lower.data(), 0) && is_original_row_dark(lower.data(), 2));
 }
+// The help was left on when the player went from the list to the unit's items: these stand behind it, and not the page
+// before. Its rows are covered on the screen, so the chosen one comes from the memory.
+static void check_items_behind_help() {
+    using namespace viewer_fitting_cards;
+    constexpr uint32_t part = 0x02040000, list = 0x02041000, unit_record = viewer_fitting_room::roster_addr;
+    constexpr int item = 289;
+    std::vector<uint8_t> ram(viewer_shop::ram_size);
+    const auto put = [&](uint32_t address, uint32_t value) {
+        std::memcpy(ram.data() + address - viewer_shop::ram_base, &value, 4);
+    };
+    put(viewer_fitting_room::fitting_room_flag_addr, 1);
+    put(viewer_fitting_room::fitting_room_step_addr, 2);
+    put(viewer_fitting_room::unit_ptr_addr, unit_record);
+    put(viewer_shop::selected_item_addr, item);
+    put(viewer_parts::list_count, 1);
+    put(viewer_parts::list, part);
+    put(part, 0x021367e4);
+    put(part + 0x08, list);
+    put(list, 0x020b31e8);
+    put(list + 0xa0, 6);
+    Tracker unit;
+    unit.unit.ok = true;
+    unit.unit.record = unit_record;
+    unit.unit.equipment = {item, item, 0, 0, 0};
+    unit.shown.ok = true;
+    unit.shown.id = item;
+    viewer_law::Assets assets;
+    assets.font.chars = {0x2603};
+    assets.font.width = {1};
+    assets.font.image.resize(16);
+    const Canvas upper(256 * 192);
+    Canvas lower(256 * 192, 0xb8be83);
+    State state;
+    const auto show = [&] {
+        for (int picture = 0; picture <= viewer_pages::Dissolve::pictures; ++picture) {
+            state.update(upper.data(), lower.data(), nullptr, 0, unit, assets, viewer_shop::IconMemory{}, true,
+                         ram.data());
+        }
+        return state.canvas;
+    };
+    const Canvas page_before = show();
+    CHECK(state.page == Page::opening);
+
+    lower[81 * 256 + 131] = 0x0c0c24;
+    lower[81 * 256 + 132] = 0x34beff;
+    for (int y = 7; y < 65; ++y) {
+        std::fill_n(lower.begin() + y * 256 + 8, 241, 0x247d86);
+    }
+    for (int x = 20; x <= 45; x += 2) {
+        lower[15 * 256 + x] = 0xcfe7df;
+    }
+    const auto left_end_of_row = [](const Canvas& canvas, int row) {
+        return canvas[static_cast<size_t>((75 + 16 * row) * width + 22)];
+    };
+    for (const int chosen : {0, 1}) {
+        put(list + 0xa4, static_cast<uint32_t>(chosen));
+        CHECK(viewer_fitting_slots::read_slot_cursor(viewer_shop::Ram{ram.data()}) == chosen);
+        const Canvas canvas = show();
+        CHECK(state.page == Page::help && !state.key_at(170, 190) && !state.key_at(340, 190));
+        const uint32_t bar = left_end_of_row(canvas, chosen), panel = left_end_of_row(canvas, 1 - chosen);
+        CHECK(bar != panel && panel == left_end_of_row(canvas, 2) && panel != left_end_of_row(page_before, 2));
+    }
+    put(list + 0xa4, 6); // there is no such row
+    CHECK(viewer_fitting_slots::read_slot_cursor(viewer_shop::Ram{ram.data()}) == -1);
+}
+// An item in another place than at the beginning was tried on. The beginning is as long as "Original Equipment" is dark.
+static void check_original_items() {
+    using namespace viewer_fitting_cards;
+    Canvas lower(256 * 192, 0x3c6dd7);
+    Tracker unit;
+    unit.unit.record = 1;
+    unit.unit.equipment = {25, 289, 0, 0, 0};
+    OriginalItems original;
+    original.remember(unit, lower.data());
+    CHECK(!original.is_tried_on(unit, 0)); // not known: as an ordinary name
+    lower[110 * 256 + 150] = viewer_fitting_slots::dark_letter;
+    original.remember(unit, lower.data());
+    lower[110 * 256 + 150] = 0xcfe7df;
+    unit.unit.equipment[0] = 43;
+    original.remember(unit, lower.data());
+    CHECK(original.is_tried_on(unit, 0) && !original.is_tried_on(unit, 1));
+    unit.unit.record = 2;
+    CHECK(!original.is_tried_on(unit, 0));
+}
 int main(){
     test_description_ends_with_a_sentence();
     test_button_picture();
+    check_back_button_at_bottom();
     test_text_icon();
     test_slot_buttons();
     test_slot_rows();
     check_ability_arrows();
     check_item_worn_stays_in_the_panel();
+    check_longest_kind_is_whole();
+    check_kind_keeps_the_whole_sign();
     check_original_row_is_dark();
     check_marks_below_many_lines();
+    check_items_behind_help();
+    check_original_items();
     using namespace viewer_fitting_cards;
     Canvas up(256*192),lo(256*192,0xb8be83);
     Tracker unit;
@@ -348,16 +533,16 @@ int main(){
     // The cursor on the last slot: its bar lies over one of the points that tell the page.
     for (const uint32_t bar : {0x3caee7u, 0x347defu}) {
         set(252, 97, bar);
-        CHECK(slots(lo.data()));
+        CHECK(is_slots_page(lo.data()));
     }
     set(252, 97, 0xe7a655);
-    CHECK(!slots(lo.data()));
+    CHECK(!is_slots_page(lo.data()));
     set(252, 97, 0x3c6dd7);
     // Its abilities' icons come with the upper sheet: the page waits for it, but not for ever, and only once.
     {
         State late;Tracker taught=unit;taught.shown.ability_count=1;Canvas sheet=up;
         const auto next=[&]{late.update(sheet.data(),lo.data(),nullptr,0,taught,assets,icons,true,nullptr);return late.page==Page::slots;};
-        for(unsigned i=0;i<State::page_frames;++i)CHECK(!next());
+        for(unsigned i=0;i<State::max_button_wait;++i)CHECK(!next());
         CHECK(next() && next());
         late.reset();CHECK(!next());
         sheet[46*256+220]=0x000830;sheet[137*256+132]=0x69bafb;sheet[137*256+135]=0x41389a;
@@ -384,14 +569,14 @@ int main(){
     // the last page stays; rows are copied only once both have landed.
     const auto before=state.page;
     for(int y=28;y<38;++y){set(60,y,0x4d1c1c);set(201,y,0x4d1c1c);}
-    unit.active=false;step();CHECK(state.page==before && state.page!=Page::compare && !list_landed(lo.data(),107));
+    unit.active=false;step();CHECK(state.page==before && state.page!=Page::compare && !is_list_in_place(lo.data(),107));
     auto land=[&](int t){
         for(int y=24;y<38;++y){set(60,y,y>=25 && y<35?0x4d1c1c:0x424d54);set(201,y,y>=25 && y<35?0x4d1c1c:0x424d54);}
         set(4,t+6,0x24241c);set(4,t+8,0);set(4,t+9,0x965134);
     };
     for(int y=25;y<35;++y){set(60,y,0x4d1c1c);set(201,y,0x4d1c1c);}
-    step();CHECK(state.page==before && !list_landed(lo.data(),107)); // band home, description panel not yet
-    land(107);CHECK(list_landed(lo.data(),107));
+    step();CHECK(state.page==before && !is_list_in_place(lo.data(),107)); // band home, description panel not yet
+    land(107);CHECK(is_list_in_place(lo.data(),107));
     // The slot page dissolves into the list. No button answers before the list is complete.
     const Canvas slot_page_before = state.canvas;
     const auto changed_from = [&](const Canvas& other) {
@@ -460,6 +645,23 @@ int main(){
                          state.canvas.begin()+(last_y+4)*width+places.name_x+100,0x65716du)==1);
         set(110,sy+7,0x424d54);
     }
+    {   // Under the jobs a long kind goes on in a second line with the sign of the element, but without the red ground.
+        constexpr int kind_y = 141 + 11, sign_x = 90;
+        constexpr uint32_t letter = 0xcfe7df, sign_colour = 0xef2c24, red_ground = 0x924520; // fire
+        const Canvas list_without_kind = lo;
+        for (int y = kind_y + 1; y < kind_y + 13; ++y) {
+            for (int x = 6; x < 180; ++x) {
+                const bool is_word = x < 80 || x >= sign_x + 15;
+                const bool is_sign = x >= sign_x && x < sign_x + 10;
+                set(x, y, is_word && y < kind_y + 11 ? letter : is_sign ? sign_colour : red_ground);
+            }
+        }
+        show_until_still(grid);
+        CHECK(state.page == Page::jobs);
+        CHECK(std::count(state.canvas.begin(), state.canvas.end(), sign_colour) == 10 * 12);
+        CHECK(std::count(state.canvas.begin(), state.canvas.end(), red_ground) == 0);
+        lo = list_without_kind;
+    }
     {   // The purchase window over the list is shown as the Shop's card, with its total, and never copied as list rows.
         constexpr uint32_t window_colour = 0xe7a655, total_colour = 0xffefae, letter_colour = 0x65716d, name_colour = 0xcfe7df;
         const auto list_without_money = lo;
@@ -515,7 +717,7 @@ int main(){
         for (int y = 90; y < 106; ++y) {
             for (int x = 0; x < 256; ++x) set(x, y, window_colour);
         }
-        for (unsigned picture = 0; picture < 2 * State::settle_frames; ++picture) {
+        for (unsigned picture = 0; picture < 2 * State::max_list_wait; ++picture) {
             step();
             CHECK(state.canvas == page_before);
         }
@@ -570,19 +772,19 @@ int main(){
         int other=17-bright;
         std::transform(full_top.begin(),full_top.end(),up.begin(),[&](uint32_t p){return native_fade(p,bright);});
         std::transform(full_lower.begin(),full_lower.end(),lo.begin(),[&](uint32_t p){return native_fade(p,other);});
-        const auto level=roster_light(up.data(),lo.data());
+        const auto level=read_roster_light(up.data(),lo.data());
         CHECK(level.upper==bright && level.lower==other);
         if(other<16){
             set(250,0,0);set(250,1,0);set(230,8,0x202020);
             set(4,4,native_fade(0xaeb67d,other));set(20,4,native_fade(0x929a69,other));
             set(4,34,native_fade(0x869265,other));set(20,84,native_fade(0x718661,other));
-            CHECK(roster_light(up.data(),lo.data()).lower==other);
-            set(4,34,0xffffff);CHECK(roster_light(up.data(),lo.data()).lower==0);
+            CHECK(read_roster_light(up.data(),lo.data()).lower==other);
+            set(4,34,0xffffff);CHECK(read_roster_light(up.data(),lo.data()).lower==0);
         }
     }
     up=full_top;lo=full_lower;
     for(int x=107;x<145;++x)set(x,22,0x75dfd7);
-    CHECK(roster_ready(up.data(),lo.data()) && roster_banner(lo.data()));
+    CHECK(is_roster_at_rest(up.data(),lo.data()) && has_rest_of_message(lo.data()));
     step();CHECK(state.page==Page::jobs && state.hits.pieces.empty());
     for(int x=107;x<145;++x)set(x,22,0xab9572);
     step();
@@ -593,7 +795,7 @@ int main(){
     // Verify both the outline and the adjacent game pixel in every corner.
     // A fade redraw uses the same mask even when it has no active touch map.
     Canvas faded(width*height,0x112233);
-    roster_picture(faded,lo.data());
+    draw_roster_picture(faded,lo.data());
     for(int j:{0,1,2,roster_scene.h-3,roster_scene.h-2,roster_scene.h-1}){
         const int distance=std::min(j,roster_scene.h-1-j);
         const int inset=distance==0?4:(distance==1?2:1);
@@ -660,19 +862,19 @@ int main(){
     worn.ok=true;worn.id=12;worn.stat[viewer_shop::attack]=22;
     trial.ok=true;trial.id=37;trial.stat[viewer_shop::attack]=20;trial.stat[viewer_shop::evasion]=2;
     unit.equipment={worn,trial,{},{},{}};
-    CHECK(equipped_at(unit,-1)==nullptr && equipped_at(unit,5)==nullptr);
-    CHECK(replacement_change(worn,*equipped_at(unit,0),viewer_shop::attack)==0);
-    CHECK(replacement_change(trial,*equipped_at(unit,0),viewer_shop::attack)==-2);
-    CHECK(replacement_change(trial,*equipped_at(unit,0),viewer_shop::evasion)==2);
-    CHECK(replacement_change(trial,*equipped_at(unit,1),viewer_shop::evasion)==0);
-    CHECK(replacement_change(worn,*equipped_at(unit,2),viewer_shop::attack)==22);
-    unit.equipment[0]={};CHECK(equipped_at(unit,0)==nullptr);
+    CHECK(item_worn_in(unit,-1)==nullptr && item_worn_in(unit,5)==nullptr);
+    CHECK(change_of_value(worn,*item_worn_in(unit,0),viewer_shop::attack)==0);
+    CHECK(change_of_value(trial,*item_worn_in(unit,0),viewer_shop::attack)==-2);
+    CHECK(change_of_value(trial,*item_worn_in(unit,0),viewer_shop::evasion)==2);
+    CHECK(change_of_value(trial,*item_worn_in(unit,1),viewer_shop::evasion)==0);
+    CHECK(change_of_value(worn,*item_worn_in(unit,2),viewer_shop::attack)==22);
+    unit.equipment[0]={};CHECK(item_worn_in(unit,0)==nullptr);
     // With no known slot, only a signed value present in the source may draw.
     Canvas fallback(width*height,0x2b3541);
     std::fill(up.begin(),up.end(),0x081828);
-    native_change(fallback,up.data(),4,366,120);
+    copy_change(fallback,up.data(),4,366,120);
     CHECK(std::all_of(fallback.begin(),fallback.end(),[](uint32_t v){return v==0x2b3541;}));
-    top(115,137,0xeb8271);native_change(fallback,up.data(),4,366,120);
+    top(115,137,0xeb8271);copy_change(fallback,up.data(),4,366,120);
     CHECK(fallback[124*width+360]==0xffb188);
     step(false);CHECK(!state.visible && state.canvas.empty());
 
@@ -689,14 +891,14 @@ int main(){
     // A complete sliding Help badge is hit-testable at its native position.
     Layout help_hits;
     Canvas help_card(width*height);
-    CHECK(!info_help(lo.data(),help_card,help_hits));
+    CHECK(!copy_help_button(lo.data(),help_card,help_hits));
     constexpr int help_x=208;
     set(help_x+5,178,0xaeae96);set(help_x+6,178,0xffffef);set(help_x+7,178,0xffffef);
     set(help_x+8,178,0xaeae96);set(help_x+4,177,0);set(help_x+2,182,0xffffef);set(help_x+10,181,0xffffef);
-    CHECK(info_help(lo.data(),help_card,help_hits));
+    CHECK(copy_help_button(lo.data(),help_card,help_hits));
     const auto help_target=viewer_clan::touch(help_hits,width,height,306,185);
     CHECK(help_target.x==help_x+2 && help_target.y==192+178);
-    {   // A list that never shows the landed pattern is still drawn after settle_frames (nothing sticks).
+    {   // A list that never shows the landed pattern is still drawn after max_list_wait (nothing sticks).
         State s2;Canvas l2(256*192,0x424d54),u2(256*192);Tracker t2;
         auto paint=[&](int x,int y,uint32_t v){l2[y*256+x]=v;};
         paint(60,30,0x4d1c1c);
@@ -705,16 +907,16 @@ int main(){
         paint(251,109,0x551400);
         paint(251,114,0x551400);
         unsigned held=0;
-        for(unsigned i=0;i<State::settle_frames+2;++i){s2.update(u2.data(),l2.data(),nullptr,0,t2,assets,icons,true,nullptr);held+=s2.page!=Page::compare;}
-        CHECK(s2.page==Page::compare && held==State::settle_frames);
+        for(unsigned i=0;i<State::max_list_wait+2;++i){s2.update(u2.data(),l2.data(),nullptr,0,t2,assets,icons,true,nullptr);held+=s2.page!=Page::compare;}
+        CHECK(s2.page==Page::compare && held==State::max_list_wait);
     }
     {   // AP gauge: copied only under an ability the game is teaching this job (no stray badge edge).
         Canvas u3(256*192,0x08b2b2);
-        CHECK(!ap_gauge(u3.data(),89));
+        CHECK(!has_gauge(u3.data(),89));
         for(int y=89+18;y<89+21;++y)for(int x=186;x<229;++x)u3[y*256+x]=0x082051; // the job badge's top edge
-        CHECK(!ap_gauge(u3.data(),89));
+        CHECK(!has_gauge(u3.data(),89));
         for(int y=89+13;y<89+21;++y)for(int x=150;x<229;++x)u3[y*256+x]=0x71cb71; // a gauge
-        CHECK(ap_gauge(u3.data(),89));
+        CHECK(has_gauge(u3.data(),89));
     }
     {   // "Select a unit to enter the fitting room." (spare RAM, route p-fit): window 36,16 184x24, opening
         // 4165-4170, words 4172; A at 4320, closing 4324-4328, gone 4329. The settled card in the window
@@ -752,7 +954,7 @@ int main(){
         step4(4096);const Canvas settled=s4.canvas;CHECK(s4.messages.has(node));
         {   // The settled picture is what the old path drew, pixel for pixel.
             Canvas old=page;viewer_clan::Layout unused;
-            viewer_item_cards::Painter{old,unused,&assets}.dialog(l4.data(),{38,18,180,20},viewer_item_cards::Page::help);
+            viewer_item_cards::Painter{old,unused,&assets}.draw_message(l4.data(),{38,18,180,20},viewer_item_cards::Page::help);
             CHECK(settled==old);
         }
         for(int size:{3328,2560,1792,1024,256}){step4(size);const Rect r=extent();CHECK(r.w<last_width || !last_width);last_width=r.w;}

@@ -544,6 +544,12 @@ struct State {
             if((held&2u) && !(held&1u))cancelled=true; // B: the question closes without a change
         }
         if((focused && landed) || (changing_job && list_place.now.is_on_screen)){changing_job=false;prior_choice=-1;cancelled=false;}
+        // A state can start inside the animation, with no earlier confirmation in this window.
+        if (t.restored_job_change && modal.kind == Overlay::none && !focused && !landed) {
+            changing_job = true;
+            accept_declined = false;
+            accept_change = {};
+        }
         if(prior_choice==0 && !cancelled && modal.kind==Overlay::none && !focused && !landed){
             if(!changing_job){accept_declined=false;accept_change={};}
             changing_job=true;

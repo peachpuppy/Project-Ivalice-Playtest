@@ -25,11 +25,11 @@ constexpr int page_width = viewer_clan::width;
 constexpr int page_height = viewer_clan::height;
 constexpr int screen_width = 256;
 constexpr int screen_height = 192;
-constexpr uint32_t list_ground = 0xa24d38;
+constexpr uint32_t list_background = 0xa24d38;
 constexpr uint32_t heading_letter = 0xffefcd;
 constexpr uint32_t letter = 0xdfd7cf;
 constexpr uint32_t letter_on_page = 0xffefcd;
-constexpr uint32_t window_ground = 0x963c2c;
+constexpr uint32_t window_background = 0x963c2c;
 constexpr uint32_t paper_letter = 0x573023;
 constexpr uint32_t marked_row = 0xff7d4d;
 
@@ -40,7 +40,7 @@ constexpr uint32_t ring = 0xffbe3c;
 
 // A picture of the game's lower screen and the page that is drawn from it.
 struct Bazaar {
-    std::vector<uint32_t> screen = std::vector<uint32_t>(screen_width * screen_height, list_ground);
+    std::vector<uint32_t> screen = std::vector<uint32_t>(screen_width * screen_height, list_background);
     std::vector<uint32_t> page = std::vector<uint32_t>(page_width * page_height);
     viewer_clan::Layout hits;
     viewer_law::Assets assets;
@@ -52,14 +52,13 @@ struct Bazaar {
         return page[static_cast<size_t>(y * page_width + x)];
     }
     void draw_list(bool recipes, int header_y, Rect question = {}) {
-        int selected = -1;
         viewer_bazaar::Painter painter{page, hits, &assets};
-        painter.shell();
-        painter.rows(screen.data(), header_y, recipes, question, selected);
+        viewer_bazaar::draw_empty_card(painter);
+        viewer_bazaar::draw_list(painter, {screen.data(), recipes, header_y, question});
     }
     void draw_question(Rect window, int cursor) {
         viewer_bazaar::Painter painter{page, hits, &assets};
-        painter.question(screen.data(), window, cursor);
+        viewer_bazaar::draw_question(painter, screen.data(), window, cursor);
     }
 };
 
@@ -121,7 +120,7 @@ void test_heading_of_the_recipes_is_the_games_word() {
         bazaar.assets.words.language = item.language;
         std::string(item.word).copy(bazaar.assets.words.text[viewer_words::bazaar], viewer_words::Store::cap - 1);
         bazaar.assets.words.known[viewer_words::bazaar] = true;
-        bazaar.draw_list(true, viewer_bazaar::recipes_y);
+        bazaar.draw_list(true, viewer_bazaar::recipes_header_y);
 
         const std::vector<bool> letters = letters_in(bazaar, heading);
         CHECK(std::count(letters.begin(), letters.end(), true) > 10);
@@ -139,7 +138,7 @@ void put_question(Bazaar& bazaar) {
     constexpr int first_line = 72;
     for (int y = question_window.y; y < question_window.y + question_window.h; ++y) {
         for (int x = question_window.x; x < question_window.x + question_window.w; ++x) {
-            bazaar.put(x, y, window_ground);
+            bazaar.put(x, y, window_background);
         }
     }
     for (int line = 0; line < 3; ++line) {
@@ -245,7 +244,7 @@ bool is_drawn(const Bazaar& bazaar, const std::vector<MarkPixel>& mark, int shif
 // Every row of a list shows its mark whole, also the ring around a chosen material, and nothing of it in another row.
 void test_marks_of_the_lists_are_whole() {
     constexpr int square_x = 11;
-    constexpr int first_material = viewer_bazaar::materials_y + 12;
+    constexpr int first_material = viewer_bazaar::materials_header_y + 12;
     Bazaar bazaar;
     std::vector<MarkPixel> chosen_with_cursor, chosen, usual;
     put_ring(chosen_with_cursor, first_material);
@@ -263,7 +262,7 @@ void test_marks_of_the_lists_are_whole() {
             bazaar.put(pixel.x, pixel.y, pixel.colour);
         }
     }
-    bazaar.draw_list(false, viewer_bazaar::materials_y);
+    bazaar.draw_list(false, viewer_bazaar::materials_header_y);
 
     constexpr int shift_x = 6;
     constexpr int first_row_y = 69, row_step = 18;
@@ -318,15 +317,15 @@ std::vector<int> gaps_on_page(const Bazaar& bazaar, int left, int right, int y) 
 void test_long_recipe_name_keeps_its_spaces() {
     constexpr int words[] = {26, 12, 29, 36};
     constexpr int space = 3;
-    constexpr int first_recipe = viewer_bazaar::recipes_y + 25;
+    constexpr int first_recipe = viewer_bazaar::recipes_header_y + 25;
     constexpr int row_of_letters = 8;
     constexpr int first_row_y = 73, name_x = 37, grades_x = 144;
-    constexpr uint32_t grades_ground = 0x8e4534;
+    constexpr uint32_t grades_background = 0x8e4534;
     constexpr int ds_grades_x = 164, ds_grades_end = 232;
     Bazaar bazaar;
     for (int y = first_recipe; y < first_recipe + 16; ++y) {
         for (int column = ds_grades_x; column < ds_grades_end; ++column) {
-            bazaar.put(column, y, grades_ground);
+            bazaar.put(column, y, grades_background);
         }
     }
     int x = 36;
@@ -336,7 +335,7 @@ void test_long_recipe_name_keeps_its_spaces() {
         }
         x += width + space;
     }
-    bazaar.draw_list(true, viewer_bazaar::recipes_y);
+    bazaar.draw_list(true, viewer_bazaar::recipes_header_y);
 
     CHECK(gaps_on_page(bazaar, name_x, grades_x, first_row_y + row_of_letters) == std::vector<int>({1, 1, 1}));
     int letters = 0;
@@ -350,7 +349,7 @@ void test_long_recipe_name_keeps_its_spaces() {
 // A picture of a material ends on the first row of the next line. It is whole, and that row is not in the next row too.
 void test_pictures_of_the_materials_are_whole() {
     constexpr uint32_t bottle = 0x4575ff;
-    constexpr int first_material = viewer_bazaar::materials_y + 12;
+    constexpr int first_material = viewer_bazaar::materials_header_y + 12;
     constexpr int ds_picture_x = 20, picture_x = 26, first_row_y = 69;
     Bazaar bazaar;
     for (int y = 1; y <= 16; ++y) {
@@ -358,7 +357,7 @@ void test_pictures_of_the_materials_are_whole() {
             bazaar.put(ds_picture_x + x, first_material + y, bottle);
         }
     }
-    bazaar.draw_list(false, viewer_bazaar::materials_y);
+    bazaar.draw_list(false, viewer_bazaar::materials_header_y);
 
     CHECK(rows_with(bazaar, picture_x, first_row_y + 1, bottle) == 16);
     CHECK(std::count(bazaar.page.begin(), bazaar.page.end(), bottle) == 16 * 16);
@@ -373,7 +372,7 @@ void test_question_leaves_no_dots_under_a_picture() {
     for (int x = question_window.x; x < question_window.x + question_window.w; ++x) {
         bazaar.put(x, question_window.y + 1, window_edge);
     }
-    bazaar.draw_list(false, viewer_bazaar::materials_y, question_window);
+    bazaar.draw_list(false, viewer_bazaar::materials_header_y, question_window);
 
     for (int x = 13; x < 142; ++x) {
         CHECK(bazaar.dot(x, last_picture_row) != window_edge);

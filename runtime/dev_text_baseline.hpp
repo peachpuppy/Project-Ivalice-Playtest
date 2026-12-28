@@ -1,7 +1,7 @@
 #pragma once
 // The row that a line of the game's text stands on, read from the DS picture. The game sets its lines 13 to 15 rows
 // apart, so a card that joins the words of two DS lines into one line of its own must put them on the same row.
-// Used by the Item List's description (dev_item_cards.hpp).
+// Used by the Item List's description (dev_item_list_description.hpp).
 #include "dev_picture_limits.hpp"
 
 #include <cstdint>

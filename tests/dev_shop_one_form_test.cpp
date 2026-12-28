@@ -144,6 +144,80 @@ void test_item_info_fades() {
     CHECK(shop.show(item_page(), shop_list()) == list);
 }
 
+// A fresh list has the live item rows but no room to put behind the card until the next picture.
+void test_first_list_border() {
+    const Canvas top = item_page();
+    const Canvas lower = shop_list();
+    constexpr uint64_t frame = 70;
+    for (const auto mode : {viewer_shop::Mode::buy, viewer_shop::Mode::sell}) {
+        Shop live(mode);
+        live.merchant.item.id = 12;
+        live.merchant.stock_info_open = false;
+        live.show_until_still(top, lower);
+        live.state.update(top.data(), lower.data(), live.room.data(), 342, live.merchant, live.assets,
+                          nullptr, true, frame);
+        auto& stock = shop_resume::stock;
+        Canvas scene{1};
+        stock.append(scene, frame);
+        constexpr auto edges = sizeof(uint32_t);
+        const auto bytes = scene.size() * edges;
+        CHECK(scene.size() == 4 + shop_resume::border_pixels);
+        for (const uint64_t first : {frame, frame + 1}) {
+            Shop fresh(mode);
+            fresh.state.reset();
+            fresh.merchant = live.merchant;
+            CHECK(stock.read(scene.data(), bytes, edges, frame) == edges);
+            fresh.state.update(top.data(), lower.data(), nullptr, 0, fresh.merchant, fresh.assets,
+                               nullptr, false, first);
+            CHECK(fresh.state.canvas == live.state.canvas);
+            CHECK(fresh.state.hits.pieces.size() == live.state.hits.pieces.size());
+            CHECK(fresh.state.needs_bare_scene());
+        }
+        CHECK(stock.read(scene.data(), bytes - 1, edges, frame) == bytes - 1);
+        CHECK(stock.read(scene.data(), bytes + 1, edges, frame) == bytes + 1);
+    }
+}
+
+// Loading directly on Item Info has no stock list on either screen.
+void test_item_info_restores_its_list() {
+    Shop shop;
+    shop.merchant.item.id = 12;
+    const Canvas top = item_page();
+    const Canvas lower = info_with_mark(0);
+    shop.show_until_still(top, lower);
+    auto draw = [&](Shop& view, uint64_t frame) {
+        view.state.update(top.data(), lower.data(), view.room.data(), 342, view.merchant, view.assets,
+                          nullptr, true, frame);
+    };
+    constexpr uint64_t frame = 60;
+    draw(shop, frame);
+    Canvas sides{1};
+    auto& stock = shop_resume::stock;
+    stock.append(sides, frame);
+    CHECK(sides.size() == 4 + shop_resume::pixels + shop_resume::border_pixels);
+    constexpr auto edges = sizeof(uint32_t);
+    const auto size = sides.size() * edges;
+    for (uint64_t first : {frame, frame + 1}) {
+        Shop loaded;
+        loaded.state.reset();
+        loaded.merchant.item.id = shop.merchant.item.id;
+        CHECK(stock.read(sides.data(), size, edges, frame) == edges);
+        loaded.state.update(top.data(), lower.data(), nullptr, 0, loaded.merchant, loaded.assets,
+                            nullptr, false, first);
+        CHECK(loaded.state.canvas == shop.state.canvas);
+        CHECK(loaded.state.hits.pieces.size() == shop.state.hits.pieces.size());
+    }
+    for (int mismatch : {0, 1, 2}) {
+        CHECK(stock.read(sides.data(), size, edges, frame) == edges);
+        Canvas rejected;
+        stock.take(rejected, shop.room, mismatch == 0 ? 13 : 12,
+                   static_cast<uint32_t>(mismatch == 1 ? viewer_shop::Mode::buy : viewer_shop::Mode::sell),
+                   mismatch == 2 ? frame + 2 : frame);
+        CHECK(rejected.empty() && !stock.loaded);
+    }
+    CHECK(stock.read(sides.data(), size - 1, edges, frame) == size - 1);
+}
+
 // Whatever the order of L and R, the list that comes back is the page of now.
 void test_the_list_comes_back_as_it_is_now() {
     const Canvas jobs = jobs_with_a_marked_one();
@@ -343,6 +417,8 @@ int main() {
     test_l_changes_only_the_right_part();
     test_r_changes_only_the_left_part();
     test_item_info_fades();
+    test_first_list_border();
+    test_item_info_restores_its_list();
     test_the_list_comes_back_as_it_is_now();
     test_the_page_stays_while_the_game_shows_none();
     test_the_chosen_row_is_marked();

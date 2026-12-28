@@ -1,4 +1,5 @@
 // A window's frame never stands at two places (dev_ui_whole_frame.hpp). Authored cards only, no game data.
+#include "dev_ui_shift.hpp"
 #include "dev_ui_whole_frame.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -24,9 +25,9 @@ constexpr int depth_step = 4096;
 
 Card card(int left, int top, int right, int bottom, uint32_t palette, int depth, bool clear = false) {
     Card made{left, top, right, bottom};
-    made.tex = static_cast<uint32_t>(depth / depth_step) << 16 | palette;
-    made.z = depth;
-    made.clear = clear;
+    made.texture = static_cast<uint32_t>(depth / depth_step) << 16 | palette;
+    made.depth = depth;
+    made.see_through = clear;
     return made;
 }
 
@@ -36,7 +37,7 @@ constexpr int first_frame_piece = 5;
 // frame's ends touch the screen's edge, its middle lies behind the heading.
 std::vector<Card> list_coming_in() {
     Card heading = card(6, 130, 249, 139, 0, 437760);
-    heading.tex = 0;
+    heading.texture = 0;
     return {
         heading,
         card(6, 144, 11, 159, row_palette, 394752),
@@ -83,7 +84,7 @@ void a_footer_that_touches_the_frame_keeps_its_place() {
         card(-43, 175, 48, 190, footer_palette, 366080),
     };
     Result result{};
-    result.root = {0, 1, 1, 1};
+    result.group = {0, 1, 1, 1};
     result.dx = {0, -side, -side, -side};
     keep_whole(cards, result);
     CHECK(result.dx[0] == 0);
@@ -100,7 +101,7 @@ void a_frame_outside_the_screen_goes_to_its_edge() {
         card(-34, 137, -7, 191, frame_palette, 562688),
     };
     Result result{};
-    result.root = {0, 1};
+    result.group = {0, 1};
     result.dx = {-side, 0};
     result.bar = {false, true};
     keep_whole(cards, result);

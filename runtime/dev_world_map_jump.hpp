@@ -6,7 +6,7 @@
 // (dev_geometry.cpp, once per picture). The game keeps the big map behind every area map, so the check goes on while
 // one of them opens or closes. Pure logic (tests/dev_world_map_jump_test.cpp).
 #include "dev_ui_jump.hpp"
-#include "dev_ui_shift.hpp"
+#include "dev_map_dial.hpp"
 
 namespace dev_ui_jump {
 
@@ -23,7 +23,7 @@ constexpr std::array<const char*, landmark_count> landmark_names{"world_map", "d
 using Landmarks = std::array<Landmark, landmark_count>; // in the order of their names
 
 // The dial's ring and the letters of the region's name, by their place on the DS. This is on purpose not the rule that
-// moves them (dev_ui::world_dial_piece): when that rule missed the dial, the check that used it was blind as well.
+// moves them (dev_ui::is_world_dial_piece): when that rule missed the dial, the check that used it was blind as well.
 inline bool is_in_front_of_the_map(int32_t depth) {
     constexpr int32_t behind_the_cards = 3500000;
     return depth >= behind_the_cards && depth < dev_ui::world_map_depth_min;

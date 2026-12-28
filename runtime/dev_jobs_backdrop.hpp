@@ -19,10 +19,6 @@ struct Floor {
     std::array<uint8_t,192> row_pattern{};
     std::array<uint32_t,192> row_light{},row_dark{};
     bool at(int x,int y) const{return light[static_cast<size_t>(row_pattern[static_cast<size_t>(y)]*32+x%32)];}
-    bool is(const uint32_t* wide,int stride,int x,int y) const{
-        const uint32_t p=wide[static_cast<size_t>(y)*stride+x]&0xffffffu;
-        return p==(at(x,y)?row_light:row_dark)[static_cast<size_t>(y)];
-    }
 };
 inline Floor floor_of(const uint32_t* wide,int stride){
     Floor f;

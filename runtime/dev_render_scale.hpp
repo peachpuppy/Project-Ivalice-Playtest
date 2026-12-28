@@ -41,7 +41,7 @@ namespace detail {
 // melonDS SoftRenderer buffer geometry (GPU3D_Soft.h): border columns at both sides, 192 + 2 rows.
 constexpr int ScanlineWidth = picture_width::scanline, FirstPixelOffset = ScanlineWidth + 1, Rows = 192;
 constexpr int MaxWidth = picture_width::widest_one_screen; // the widest tile
-// Explicit instantiation may name private members (the same technique as dev_geometry.cpp's
+// Explicit instantiation may name private members (the same technique as dev_geometry_renderer.hpp's
 // DevRowsAccess); the renderer class is used as it is. Each tag declares a fixed-signature
 // friend that the instantiation below defines, so the private types are never named here.
 struct Ops {

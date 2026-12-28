@@ -2,6 +2,7 @@
 // outside of the picture, drawn several times, in long columns, and more of them than there is room for. Whatever comes
 // in, each picture must be finished, and quickly. (v0.4.7 ended by itself over one piece without height.)
 // Authored pieces only, no game data. The numbers come from a fixed start, so each run tests the same pictures.
+#include "dev_ui_bar_ends.hpp"
 #include "dev_ui_glide.hpp"
 #include "dev_ui_height_readout.hpp"
 #include "dev_ui_panel_pair.hpp"
@@ -47,9 +48,9 @@ Card good_piece(Dice& dice) {
     piece.y0 = dice.between(0, 23) * tile;
     piece.x1 = piece.x0 + dice.between(1, dice.one_in(6) ? 32 : 5) * tile - 1;
     piece.y1 = piece.y0 + dice.between(1, 5) * tile - 1;
-    piece.tex = static_cast<uint32_t>(dice.between(0, 4)); // 0: no picture on it
-    piece.clear = dice.one_in(3);
-    piece.z = 60000 + dice.up_to(3) * 8192;
+    piece.texture = static_cast<uint32_t>(dice.between(0, 4)); // 0: no picture on it
+    piece.see_through = dice.one_in(3);
+    piece.depth = 60000 + dice.up_to(3) * 8192;
     return piece;
 }
 
@@ -83,8 +84,8 @@ void add_doubled_column(std::vector<Card>& pieces, Dice& dice) {
     const int copies = dice.between(1, 3);
     const int rows_high = dice.between(1, 8);
     Card tile = good_piece(dice);
-    tile.tex = 1;
-    tile.clear = false;
+    tile.texture = 1;
+    tile.see_through = false;
     tile.x1 = tile.x0 + 63;
     for (int top = 0; top < 192; top += rows_high) {
         tile.y0 = top;
@@ -92,8 +93,8 @@ void add_doubled_column(std::vector<Card>& pieces, Dice& dice) {
         pieces.insert(pieces.end(), static_cast<size_t>(copies), tile);
     }
     Card bar{0, 40, 255, 90};
-    bar.tex = 9;
-    bar.z = tile.z;
+    bar.texture = 9;
+    bar.depth = tile.depth;
     pieces.push_back(bar);
 }
 
@@ -122,15 +123,15 @@ std::array<dev_ui::Window, dev_ui::max_windows> bad_windows(Dice& dice) {
     return windows;
 }
 
-// The same calls in the same order as shift_ui() in dev_geometry.cpp.
-void lay_out(const std::vector<Card>& pieces, Dice& dice, dev_ui::Memory& last_picture) {
+// The same calls in the same order as lay_out_displays() in dev_geometry.cpp.
+void lay_out(const std::vector<Card>& pieces, Dice& dice, dev_ui::LastPicture& last_picture) {
     static dev_ui::Result result;
     const auto windows = bad_windows(dice);
     const int window_count = dice.up_to(dev_ui::max_windows);
     const Card* cards = pieces.data();
     const int count = static_cast<int>(pieces.size());
     const auto readout = dev_ui::find_covered_readout(cards, count, windows.data(), window_count);
-    dev_ui::plan(cards, count, side_columns, result, last_picture.card.data(), last_picture.n, &readout);
+    dev_ui::plan(cards, count, side_columns, result, last_picture.cards.data(), last_picture.count, &readout);
     dev_ui::place_windows(cards, count, side_columns, result, windows.data(), window_count);
     dev_ui::keep_centred_cards(cards, count, result);
     dev_ui::keep_panel_pairs_together(cards, count, result);
@@ -144,7 +145,7 @@ void lay_out(const std::vector<Card>& pieces, Dice& dice, dev_ui::Memory& last_p
 int main() {
     using Clock = std::chrono::steady_clock;
     Dice dice(20261223);
-    static dev_ui::Memory last_picture;
+    static dev_ui::LastPicture last_picture;
     for (int picture = 0; picture < pictures; ++picture) {
         const std::vector<Card> pieces = bad_picture(dice);
         const auto start = Clock::now();

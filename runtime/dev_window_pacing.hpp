@@ -37,8 +37,34 @@ struct Pacer {
     uint64_t fast_origin_frame=0;
     bool fast_rebase=true;
 
-    void press(){if(mode!=Mode::fast_forward)fast_rebase=true;mode=Mode::fast_forward;}
-    void release(){if(mode==Mode::fast_forward)mode=Mode::resume;}
+    // A trigger release (including a disconnect) must leave a held Tab in control, and vice versa.
+    bool tab_held = false;
+    bool trigger_held = false;
+
+    void update_fast_forward() {
+        if (tab_held || trigger_held) {
+            if (mode != Mode::fast_forward) fast_rebase = true;
+            mode = Mode::fast_forward;
+        } else if (mode == Mode::fast_forward) {
+            mode = Mode::resume;
+        }
+    }
+    void press() {
+        tab_held = true;
+        update_fast_forward();
+    }
+    void release() {
+        tab_held = false;
+        update_fast_forward();
+    }
+    void set_trigger(bool held) {
+        trigger_held = held;
+        update_fast_forward();
+    }
+    void clear_holds() {
+        trigger_held = false;
+        release();
+    }
     // Restoring guest time invalidates the old deadline. A held fast-forward
     // key remains in control and its eventual release also starts a new timeline.
     void snapshot_loaded(){fast_rebase=true;if(mode!=Mode::fast_forward)mode=Mode::resume;}

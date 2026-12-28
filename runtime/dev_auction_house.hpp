@@ -45,7 +45,6 @@ constexpr Rect panel{261,1,115,213};
 // end at 373: ink stops at 371, so every piece keeps 2 px of its bar or band and 3 px of panel before the border (lead's
 // check, Dec 12: the third coin count ended at 373, 1 px from the edge).
 constexpr int panel_right=371;
-constexpr int border_x=375;
 constexpr int row_top=50,row_step=40;               // panel rows (canvas)
 constexpr int page_row=55,page_step=32;             // the DS page's rows (upper screen)
 

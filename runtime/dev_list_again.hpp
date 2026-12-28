@@ -4,7 +4,7 @@
 // When the game asks for no new list (loading, a scene that is being set up), the DS shows the last one again. That list
 // is the one the 16:9 presentation has already moved: moved once more, everything at an edge stood another side width
 // further out, and the area map's frame was no longer known, so the whole map moved too (area map, frames 2148 to 2155).
-// It is drawn again when a texture or a 3D setting changes meanwhile. The memory of the moved windows (dev_ui::Moved)
+// It is drawn again when a texture or a 3D setting changes meanwhile. The memory of the moved windows (dev_ui::RememberedCard)
 // then held places that were never on the screen, and the next real picture started from those.
 // So the places are kept as the game gave them, together with that memory, and put back before such a picture is laid out.
 #include "dev_text_relay.hpp"

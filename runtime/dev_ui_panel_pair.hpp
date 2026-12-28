@@ -7,7 +7,8 @@
 //
 // A pair that goes apart evenly is meant to: in an attack's preview the attacker goes to the left edge and the target to
 // the right one.
-#include "dev_ui_shift.hpp"
+#include "dev_ui_card.hpp"
+#include "dev_ui_footers.hpp"
 
 #include <algorithm>
 #include <array>
@@ -27,7 +28,7 @@ struct Panel {
 };
 
 inline bool stand_side_by_side(const Card& left, const Card& right) {
-    const bool same_picture = ((left.tex ^ right.tex) & 0xffffu) == 0;
+    const bool same_picture = ((left.texture ^ right.texture) & 0xffffu) == 0;
     const bool same_size = left.y0 == right.y0 && left.y1 == right.y1 && left.x1 - left.x0 == right.x1 - right.x0;
     const int gap = right.x0 - left.x1 - 1;
     const bool is_centred = std::abs(left.x0 + right.x1 - 255) <= centre_margin;
@@ -40,12 +41,12 @@ inline int find_panels(const Card* cards, int count, const Result& result, std::
     for (int k = 0; k < count; ++k) {
         const Card& piece = cards[k];
         const size_t index = static_cast<size_t>(k);
-        if (!piece.tex || piece.pointer || result.bar[index] || piece.y1 - piece.y0 + 1 < least_panel_rows) {
+        if (!piece.texture || piece.pointer || result.bar[index] || piece.y1 - piece.y0 + 1 < least_panel_rows) {
             continue;
         }
         const Card box = with_its_side_pieces(cards, count, piece);
         if (box.x1 - box.x0 + 1 >= least_panel_columns) {
-            panels[static_cast<size_t>(found++)] = {box, result.root[index], result.dx[index]};
+            panels[static_cast<size_t>(found++)] = {box, result.group[index], result.dx[index]};
         }
     }
     return found;
@@ -54,7 +55,7 @@ inline int find_panels(const Card* cards, int count, const Result& result, std::
 inline void take_back_move(int group, int count, Result& result) {
     for (int k = 0; k < count; ++k) {
         const size_t index = static_cast<size_t>(k);
-        if (!result.bar[index] && result.root[index] == group) {
+        if (!result.bar[index] && result.group[index] == group) {
             result.dx[index] = 0;
         }
     }

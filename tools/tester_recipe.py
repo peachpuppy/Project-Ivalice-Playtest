@@ -258,10 +258,15 @@ def deterministic_tar(files):
 def read_tar(data):
     files = {}
     with tarfile.open(fileobj=io.BytesIO(data), mode='r:xz') as tar:
-        for member in tar.getmembers():
-            if not member.isfile() or '/' in member.name or '\\' in member.name or member.name.startswith('.'):
-                raise ValueError('unexpected recipe archive member: ' + member.name)
-            files[member.name] = tar.extractfile(member).read()
+        # Listing every member up front would rewind the XZ stream to read the first file.
+        for member in tar:
+            name = member.name
+            if (not member.isfile() or not name or name.startswith('.') or name.endswith((' ', '.'))
+                    or re.search(r'[<>:"/\\|?*\x00-\x1f]', name)):
+                raise ValueError('unexpected recipe archive member: ' + name)
+            if name in files:
+                raise ValueError('duplicate recipe archive member: ' + name)
+            files[name] = tar.extractfile(member).read()
     return files
 
 

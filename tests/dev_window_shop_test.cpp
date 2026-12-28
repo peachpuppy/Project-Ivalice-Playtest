@@ -59,6 +59,32 @@ static void build_ram(){
 static std::vector<uint32_t> screen(uint32_t c){return std::vector<uint32_t>(256*192,c);}
 static void put(std::vector<uint32_t>& s,int x,int y,uint32_t c){s[static_cast<size_t>(y)*256+x]=c;}
 
+// A loaded shop can have the descriptions earlier in memory than the names.
+// The first description is short enough to pass the old length check.
+static void check_ability_labels(const std::vector<uint32_t>& upper, const std::vector<uint32_t>& lower) {
+    constexpr uint32_t descriptions = 0x02200000;
+    constexpr uint32_t names = 0x02320000;
+    group(descriptions, ability_name_count, {{1, "Touch a target"}, {101, "Cast a gust of wind"}});
+    for (int row = 0; row < ability_name_count; ++row) {
+        w16(descriptions + 10 + 10 * row, 1);
+    }
+    Tracker fresh;
+    fresh.update(upper.data(), lower.data(), ram.data());
+    CHECK(fresh.ability_names == names);
+    CHECK(std::strcmp(fresh.item.ability_name[0].data(), "Back Draft") == 0);
+
+    // If the name list arrives later, refresh the same item without moving the cursor.
+    w16(names, 0);
+    Tracker waiting;
+    waiting.update(upper.data(), lower.data(), ram.data());
+    CHECK(!waiting.ability_names && waiting.item.ok && !waiting.item.ability_name[0][0]);
+    w16(names, ability_name_count);
+    waiting.scan_wait = 0;
+    waiting.update(upper.data(), lower.data(), ram.data());
+    CHECK(std::strcmp(waiting.item.ability_name[0].data(), "Back Draft") == 0);
+    w16(descriptions, 0);
+}
+
 static void check_ability_arrows(){
     // An authored list: the 53 letters, then up and down arrows (3 UTF-8 bytes each) and an accent.
     std::vector<uint8_t> mem(ram_size,0);
@@ -83,40 +109,6 @@ static void check_ability_arrows(){
 
 int main(){
     check_ability_arrows();
-    // ---- layout: list at the left, panel at the right, whole-pixel grid ----
-    {
-        const Layout L=layout(1280,720);
-        CHECK(L.ok());
-        // v0.4 (owner): the play screen keeps its size (fills the height: no black bands); the panel
-        // beside it, as tall, is one grid step finer so the Unit Info page fits in two columns.
-        CHECK(L.main.x==14 && L.main.y==(720-L.main.h)/2 && L.panel.y==L.main.y && L.main.h>=640);
-        CHECK(L.main.w*192==L.main.h*256 || std::abs(L.main.w*192-L.main.h*256)<256); // 4:3, not stretched
-        CHECK(L.panel.x>=L.main.x+L.main.w);
-        CHECK(L.panel.x+L.panel.w<=1280);
-        CHECK(L.k==2 && L.panel.w==L.pw*L.k && L.panel.h==L.ph*L.k);
-        CHECK(L.pw==192 && L.ph==320 && L.pw>=panel_two_column_w);
-        const Layout B=layout(1920,1080);
-        CHECK(B.ok() && B.k==3 && B.pw>=panel_two_column_w && B.panel.x+B.panel.w<=1920);
-        // Any window size: the same 320-high page, scaled to the play screen's height (no empty space).
-        for(const auto& wh:{std::pair<int,int>{1616,909},{1920,1080},{1366,768},{2560,1440}}){
-            const Layout M=layout(wh.first,wh.second);
-            CHECK(M.ok() && M.ph==panel_page_h && M.pw>=panel_two_column_w && M.panel.h==M.main.h && M.panel.x+M.panel.w<=wh.first);
-        }
-        const Layout U=layout(3440,1440); // ultrawide
-        CHECK(U.ok() && U.pw>=panel_two_column_w && U.panel.x+U.panel.w<=3440);
-        const Layout C=layout(1280,800); // 16:10
-        CHECK(C.ok() && C.main.x+C.main.w<C.panel.x);
-        const Layout tiny=layout(320,240);
-        CHECK(!tiny.ok() && tiny.main.w>0); // no panel: the play view fits the window
-        // ---- clicks: the shifted list keeps the DS touch points; the panel is not touch ----
-        viewer_layout::Plan p;p.main=L.main;
-        const viewer_layout::Point first=viewer_layout::to_stacked(p,L.main.x+(L.main.w*40+L.main.w/2)/256,L.main.y+(L.main.h*48+L.main.h/2)/192);
-        CHECK(first.x==40 && first.y==192+48);
-        const viewer_layout::Point corner=viewer_layout::to_stacked(p,L.main.x+L.main.w-1,L.main.y+L.main.h-1);
-        CHECK(corner.x==255 && corner.y==383);
-        CHECK(viewer_layout::to_stacked(p,L.panel.x+5,L.panel.y+5).x<0);
-        CHECK(in_panel(L,L.panel.x+5,L.panel.y+5) && !in_panel(L,L.main.x+5,L.main.y+5));
-    }
     // ---- page signatures ----
     {
         auto lower=screen(0x752c24);
@@ -198,6 +190,7 @@ int main(){
         build_ram();
         Tracker t;
         w32(selected_item_addr,30);
+        check_ability_labels(upper, lower);
         t.update(upper.data(),lower.data(),nullptr);         // no RAM view: active, nothing shown
         CHECK(t.active && !t.item.ok);
         t.update(upper.data(),lower.data(),ram.data());
@@ -245,9 +238,21 @@ int main(){
         w16(item_table_addr+40*5,6);
         t.update(upper.data(),lower.data(),ram.data());
         CHECK(t.item.ok && t.item.id==14 && t.item.ability_count==0 && t.item.element==0);
-        // A moved name table is found again.
+        // Inventory couldn't find the names and scheduled a later search.
+        // A load into the shop must find the new table on the first picture.
         group(0x02310000,1,{});w16(0x02310000,0);
+        Tracker inventory;
+        inventory.update(upper.data(), unit_items.data(), ram.data());
+        CHECK(inventory.unit_list && inventory.scan_wait && !inventory.item_names);
         group(0x02338000,item_name_count,{{14,"Dagger"}});
+        inventory.update(upper.data(), unit_items.data(), ram.data());
+        CHECK(!inventory.item_names && inventory.scan_wait == Tracker::scan_frames - 1);
+        inventory.leave();
+        inventory.update(upper.data(), lower.data(), ram.data());
+        CHECK(!inventory.unit_list && inventory.item_names == 0x02338000u);
+        CHECK(std::strcmp(inventory.item.name, "Dagger") == 0);
+
+        // Ordinary tracking still finds the moved table when its timer expires.
         t.scan_wait=0;t.shown_id=-1;
         t.update(upper.data(),lower.data(),ram.data());
         CHECK(t.item_names==0x02338000u && std::strcmp(t.item.name,"Dagger")==0);
@@ -266,6 +271,25 @@ int main(){
         merchant.update(upper.data(),lower.data(),ram.data());
         CHECK(merchant.item.ok && merchant.item.id==14);
         CHECK(!merchant.player_left);
+        {
+            // A loaded state begins on Item Info: its values are there without the list having been on the screen.
+            Tracker loaded;
+            loaded.update(upper.data(), info.data(), ram.data());
+            CHECK(loaded.detail_ready && loaded.item.ok && loaded.item.id == 14);
+
+            auto help = screen(0x963c2c);
+            Tracker popup;
+            popup.update(upper.data(), help.data(), ram.data());
+            CHECK(!popup.detail_ready && !popup.item.ok);
+
+            // The Help message hides the header but leaves the panel edge visible.
+            put(help, 113, 82, 0x2496a6);
+            put(help, 113, 148, 0x2496a6);
+            put(help, 117, 82, 0x2496a6);
+            Tracker restored;
+            restored.update(upper.data(), help.data(), ram.data());
+            CHECK(restored.detail_ready && restored.item.ok && restored.item.id == 14);
+        }
         w32(widget+0x78,0x107);      // the list makes room for Item Info
         merchant.update(other.data(),other.data(),ram.data());
         CHECK(!merchant.player_left);
@@ -309,10 +333,6 @@ int main(){
         for(const Glyph& g:glyphs){const int w=glyph_w(&g);
             for(int j=0;j<glyph_rows && g.row[j];++j)CHECK(static_cast<int>(std::strlen(g.row[j]))==w);}
         CHECK(text_w("Attack")>20 && glyph('%')==glyph('?'));
-        // v0.4: ability types (owner: keep the original screens' icons).
-        CHECK(ability_kind(371)==a_ability && ability_kind(821)==a_ability && ability_kind(822)==r_ability &&
-              ability_kind(829)==r_ability && ability_kind(850)==r_ability && ability_kind(851)==p_ability &&
-              ability_kind(867)==p_ability);
     }
     // ---- v0.4: the game's item icons (an authored sheet and palettes here) ----
     {

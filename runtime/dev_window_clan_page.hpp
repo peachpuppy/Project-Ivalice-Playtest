@@ -1,5 +1,6 @@
 #pragma once
 #include "dev_window_clan.hpp"
+#include "dev_video_resume.hpp"
 #include <cstdlib>
 
 // The clan page on the area map (owner, Dec 21: "Yes, build it"). The DS shows the clan sheet on its top screen
@@ -12,9 +13,9 @@
 // the clan sheet. One of them missing: nothing is drawn. The game takes the panel away for the Main Menu, the System
 // menu and story lines on the map, so the strip leaves with it; under the town menu (Pub / Shop) the panel stays.
 //
-// On the big world map (owner, Dec 22: "Yes on big map") there is no panel at the right edge: the same strip and button
-// hang under the game's X Main Menu tag there. Proof is that tag on the DS lower screen and the game's world map in memory
-// (viewer_page_memory::world_map). While the one map turns into the other they slide out at the one place and in at the
+// On the big world map (owner, Dec 22: "Yes on big map") there is no panel at the right edge: the same strip
+// hangs under the game's X Main Menu tag there, and the button stands at the bottom right. Proof is that tag on the DS
+// lower screen and the game's world map in memory (viewer_page_memory::world_map). While the one map turns into the other they slide out at the one place and in at the
 // other: the panel leaves for a walk on the area map in the same way, so its first pictures do not tell which it will be.
 namespace viewer_clan_page {
 using viewer_clan::width;using viewer_clan::height;using viewer_clan::DrawData;
@@ -41,9 +42,16 @@ inline int button_y(int ds_top){
     const int y=std::min(button_home_y,strip_y(ds_top)-2-button_h);
     return y<button_min_y?-1:y;
 }
-inline Rect button_at(int y){return y<0?Rect{}:Rect{edge_right-button_w,y,button_w,button_h};}
 // Where the strip and the button stand: the top rows of the two (-1: none). two_lines: the date over the Gil.
-struct Place {int strip=-1,button=-1;bool two_lines=false;};
+struct Place {
+    int strip = -1;
+    int button = -1;
+    bool two_lines = false;
+    int button_right = edge_right; // the first column to the right of the button
+};
+inline Rect button_at(const Place& place) {
+    return place.button < 0 ? Rect{} : Rect{place.button_right - button_w, place.button, button_w, button_h};
+}
 inline Place area_place(int ds_top){return {strip_y(ds_top),button_y(ds_top),false};}
 // The X Main Menu tag at the DS lower screen's top right corner: the bare row over the label, the one under it, its lower
 // edge and the black line below, whole at its right end. Every row between can hold letters: the Spanish label ends in an
@@ -55,20 +63,28 @@ inline bool menu_tag(const uint32_t* lower,int light){
         for(int x=240;x<256;++x)if(!viewer_hud::close_to(lower[y*256+x],lit(colour,light),12))return false;
     return true;
 }
-// Under the Main Menu tag, clear of the big world map's land (its rows 20-54 end at column 224, 55-113 at 324). In one line
-// a long date with 9,999,999 Gil reached column 187 and hid the player's hand there; in two lines it stops at 272.
+// On the big world map the strip hangs under the Main Menu tag. In one line a long date with 9,999,999 Gil reached column
+// 187 and hid the player's hand there; in two lines it stops at 272.
 constexpr int strip_two_h=31;
-constexpr Place world_place{20,57,true};
+// The button stands at the bottom right, one column beside the box with the region's description (columns 51 to 332; owner,
+// 2026-12-24: "B: bottom right"). It keeps that place without the box and under the Main Menu. Under the date it covered
+// the land in the far east. Its lower rim ends two rows above the edge of the picture.
+constexpr int world_button = 157;
+constexpr int world_button_right = 380;
+constexpr Place world_place{20, world_button, true, world_button_right};
+constexpr Place world_menu_place{-1, world_button, false, world_button_right};
 // The other pages with the clan sheet on the DS upper screen (owner, Dec 22: "Yes, build it"). The page is the same; the
 // button stands at the bottom right, over the Pub's Gil bar (its first row is 201). `key`: no free room for a button,
-// J and L3 only. dev_window_clan_spots.hpp tells which page is on screen.
-enum class Spot {none,area,world,menu,key};
+// J and L3 only. dev_window_clan_spots.hpp tells which page is on screen. `world_menu`: the Main Menu over the big world map.
+enum class Spot {none,area,world,menu,key,world_menu};
+constexpr bool is_map(Spot spot) { return spot == Spot::area || spot == Spot::world; }
 constexpr Place menu_place{-1,142,false};
 inline Place place_of(Spot s,int panel_top){
     switch(s){
         case Spot::area:return area_place(panel_top);
         case Spot::world:return world_place;
         case Spot::menu:return menu_place;
+        case Spot::world_menu:return world_menu_place;
         default:return {};
     }
 }
@@ -116,8 +132,7 @@ inline void draw_strip(const uint32_t* upper,Canvas& c,const Strip& s,int shade_
         if(gil_ink(v) || v==0xc3d392u)c[static_cast<size_t>(top+y)*width+left+x-s.gil.x0]=v;
     }
 }
-inline void draw_button(const uint32_t* upper,Canvas& c,int y){
-    const Rect r=button_at(y);
+inline void draw_button(const uint32_t* upper,Canvas& c,const Rect& r){
     if(!r.w)return;
     viewer_clan::rounded(c,r.x,r.y+2,r.w,r.h,5,0x795637);
     paper_plate(c,r,5);
@@ -258,7 +273,8 @@ public:
     // On its way out, during a fade and before its first picture the game has them.
     bool blocks()const{return open && page && !leaving_ && light_==light_full;}
 
-    void update(const Input& in){
+    void update(const Input& in, uint64_t frame = 0) {
+        const uint32_t restored = video_resume::map_strip.take(frame);
         const Spot spot=in.panel_top>=0?Spot::area:in.spot;  // the location panel is there only on the area map
         const bool map=in.allowed && spot!=Spot::none && (!shown || spot==spot_); // another page: out here first, then in there
         const bool sheet=in.upper && viewer_hud::clan_upper(in.upper);
@@ -283,12 +299,27 @@ public:
             panel_=spot==Spot::area?panel_row(in.panel_top):height;
         }
         light_=in.light;
+        const uint32_t strip = spot == Spot::area ? video_resume::area_strip :
+                               spot == Spot::world ? video_resume::world_strip : 0;
+        if (want && !shown && strip && restored == strip) shown = slide_frames;
         if(want){if(shown<slide_frames)++shown;}
         else{open=false;shown-=std::min(shown,leave_step);page-=std::min(page,leave_step);}
         if(open && page<slide_frames)++page;
         else if(want && !open && page)--page;
         if(!shown){reset();return;}
+        if (frame && strip && want && shown == slide_frames && !open && !page && in.light == light_full) {
+            video_resume::map_strip.remember(strip, frame);
+        }
         draw(in.data,in.pad);
+    }
+    // Where the button is in this picture. The open page hides it on most pages; on the big world map it stands a little
+    // further out than the page, so there it slides away while the page comes in, and back again after it.
+    Rect button_place() const {
+        Rect button = button_at(at_);
+        const bool under_page = button.x + button.w <= page_rect.x + page_rect.w &&
+                                button.y + button.h <= page_rect.y + page_rect.h;
+        button.x += slide_offset(button.x, under_page ? shown : shown - std::min(shown, page));
+        return button;
     }
     Rect page_place()const{Rect r=page_rect;r.x+=slide_offset(r.x,page);return r;}
     // A click in card pixels. The page and the button take it; the strip leaves it to the area map under it, but not to the
@@ -300,9 +331,8 @@ public:
         if(blocks())return Hit::block;
         Rect s=strip_;s.x+=slide_offset(s.x,shown);
         if(spot_==Spot::world && s.w && s.contains(cx,cy))return Hit::block;
-        Rect b=button_at(at_.button);
+        const Rect b=button_place();
         if(!b.w)return Hit::none;
-        b.x+=slide_offset(b.x,shown);
         return b.contains(cx,cy)?leaving_?Hit::block:Hit::toggle:Hit::none;
     }
 
@@ -326,10 +356,11 @@ private:
         const uint32_t* s=sheet_.data();
         const size_t size=static_cast<size_t>(width)*height;
         canvas.assign(size,clear);
-        if(page<slide_frames){ // in place, the page covers the button; the strip stays under its lower part
+        if(page<slide_frames){ // in place, the page has taken the button's room; the strip stays under its lower part
             layer_.assign(size,clear);
-            draw_button(s,layer_,at_.button);
-            lay(slide_offset(edge_right-button_w,shown));
+            const Rect home=button_at(at_);
+            draw_button(s,layer_,home);
+            lay(button_place().x-home.x);
         }
         const Strip strip=strip_layout(s,at_);strip_=strip.box;
         if(strip.box.w){

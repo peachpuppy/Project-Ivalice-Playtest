@@ -10,6 +10,7 @@
 #include "dev_page_under_message.hpp"
 #include "dev_shop_arriving_list.hpp"
 #include "dev_shop_cards.hpp"
+#include "dev_shop_resume.hpp"
 #include "dev_shop_list_page.hpp"
 
 namespace viewer_shop_list_page {
@@ -28,21 +29,35 @@ public:
             y < buttons_y + button_height;
     }
 
+    // The page began in the middle of a visit, as after a loaded state, so the shop was never seen without the game's
+    // list. The window then has the scene drawn without the game's windows, until update() has got it.
+    bool needs_bare_scene() const { return is_visit_loaded || (visible && !has_room); }
+
     void reset() { *this = {}; }
 
+    // A state was just loaded. Asking for that scene now gives it to the first picture already.
+    void prepare_for_loaded_state(const uint8_t* ram) {
+        is_visit_loaded = viewer_shop::merchant_visit({ram}, 0, true).list != 0;
+    }
+
+    // `is_bare_scene`: `wide` was drawn without the game's windows.
     void update(Screen upper, Screen lower, Screen wide, int stride, const viewer_shop::Tracker& shop,
-                const viewer_law::Assets& assets, const uint8_t* ram = nullptr) {
+                const viewer_law::Assets& assets, const uint8_t* ram = nullptr, bool is_bare_scene = false,
+                uint64_t frame = 0) {
+        is_visit_loaded = false;
         if (!upper || !lower || !assets.font.ok() || shop.unit_list || !shop.visit.list) {
             if (visible) {
                 reset();
             }
+            was_outside_visit = !shop.visit.list;
             return;
         }
         change.begin_picture(canvas);
         disable_touch();
         messages.clear();
         help.follow({ram});
-        update_page(upper, under_message.follow(lower, {ram}), wide, stride, shop, DrawData{&assets});
+        update_page(upper, under_message.follow(lower, {ram}), wide, stride, is_bare_scene, shop,
+                    DrawData{&assets}, frame);
         messages.add(under_message.names());
         if (change.end_picture(page_kind, canvas)) {
             disable_touch();
@@ -64,11 +79,14 @@ private:
         confirm_width = 0;
     }
 
-    void update_page(Screen upper, Screen lower, Screen wide, int stride, const viewer_shop::Tracker& shop,
-                     const DrawData& draw) {
+    void update_page(Screen upper, Screen lower, Screen wide, int stride, bool is_bare_scene,
+                     const viewer_shop::Tracker& shop, const DrawData& draw, uint64_t frame) {
         is_room_only = false;
         if (shop.visit.list != visit.list || shop.visit.mode != visit.mode) {
             begin_visit(lower, wide, stride, shop);
+        }
+        if (!has_room && is_bare_scene && wide) {
+            take_room(wide, stride);
         }
         money.observe(lower);
         const int info_x = viewer_shop_cards::info_left(lower);
@@ -83,9 +101,17 @@ private:
         if (!is_card_in_place) {
             draw_sliding_card(lower, draw);
         } else if (has_info && info_x <= viewer_shop_cards::settled_info_left) {
+            const uint32_t mode = static_cast<uint32_t>(shop.visit.mode);
+            const uint32_t id = shop.detail_ready && shop.item.ok ? static_cast<uint32_t>(shop.item.id) : 0;
+            if (frame && list_screen.empty()) {
+                shop_resume::stock.take(list_screen, room, id, mode, frame);
+                if (!list_screen.empty()) money.observe(list_screen.data());
+                has_whole_strip = !list_screen.empty() && viewer_shop_cards::category_offset(list_screen.data()) == 0;
+            }
             show_item_info(upper, lower, shop, draw);
+            if (frame) shop_resume::stock.remember(&list_screen, room, id, mode, frame);
         } else if (has_list) {
-            show_list(upper, lower, shop, draw);
+            show_list(upper, lower, shop, draw, frame);
         } else if (is_between_pages) {
             draw_list_page(upper, nullptr, shop, draw);
             disable_touch();
@@ -110,12 +136,42 @@ private:
         arriving.clear();
         text_wait.forget();
         page.clear();
-        background.assign(static_cast<size_t>(viewer_clan::width * viewer_clan::height), 0x162334);
-        if (!viewer_shop::buy_list(lower) && !viewer_shop::item_info(lower)) {
-            copy_room(wide && stride >= 256 ? wide : lower, wide && stride >= 256 ? stride : 256);
+        if (!has_room) {
+            constexpr uint32_t night_blue = 0x162334;
+            background.assign(static_cast<size_t>(viewer_clan::width * viewer_clan::height), night_blue);
+            room = background;
         }
+        if (was_outside_visit) { // so the game's list is not on the screen yet
+            const bool has_wide = wide && stride >= 256;
+            take_room(has_wide ? wide : lower, has_wide ? stride : 256);
+        }
+        was_outside_visit = false;
+    }
+
+    // Every saved page starts with the same opaque card. Its colours can match the shop behind it.
+    static void copy_card(const Canvas& source, Canvas& destination, int rows_down) {
+        constexpr int width = viewer_clan::width;
+        const int rows = std::min(card.h, viewer_clan::height - card.y - rows_down);
+        for (int row = 0; row < rows; ++row) {
+            const int inset = viewer_clan::rounded_inset(row, card.h, viewer_clan::card_outer_radius);
+            const int start = (card.y + row) * width + card.x + inset;
+            std::copy_n(source.begin() + start, card.w - 2 * inset, destination.begin() + start + rows_down * width);
+        }
+    }
+
+    void take_room(Screen scene, int scene_columns) {
+        copy_room(scene, scene_columns);
         room = background;
         viewer_shop_cards::frame_room(room, background, 0);
+        Canvas refreshed;
+        for (Canvas* const kept : {&page, &arrived_page}) {
+            if (!kept->empty()) {
+                refreshed = room;
+                copy_card(*kept, refreshed, 0);
+                kept->swap(refreshed);
+            }
+        }
+        has_room = true;
     }
 
     // The scene as high as the window, in its own proportions.
@@ -142,8 +198,15 @@ private:
         keep_page(item_info_page);
     }
 
-    void show_list(Screen upper, Screen lower, const viewer_shop::Tracker& shop, const DrawData& draw) {
+    void show_list(Screen upper, Screen lower, const viewer_shop::Tracker& shop, const DrawData& draw, uint64_t frame) {
         const bool has_box = viewer_shop_cards::quantity(lower);
+        if (frame && !has_box && shop.detail_ready && shop.item.ok) {
+            auto& stock = shop_resume::stock;
+            const auto mode = static_cast<uint32_t>(shop.visit.mode);
+            const auto id = static_cast<uint32_t>(shop.item.id);
+            if (has_room) stock.remember(nullptr, room, id, mode, frame);
+            else if (stock.list.empty()) stock.take(list_screen, room, id, mode, frame);
+        }
         if (has_box && list_screen.empty()) {
             list_screen.assign(lower, lower + ds_pixels); // a saved state can begin with the box open
         }
@@ -351,14 +414,7 @@ private:
         if (list_screen.empty()) {
             draw_arriving_page(lower, list_y - ds_list_y, draw);
         }
-        for (int y = 0; y + rows_down < viewer_clan::height; ++y) {
-            for (int x = 0; x < viewer_clan::width; ++x) {
-                const size_t place = static_cast<size_t>(y * viewer_clan::width + x);
-                if (page[place] != room[place]) {
-                    canvas[place + static_cast<size_t>(rows_down * viewer_clan::width)] = page[place];
-                }
-            }
-        }
+        copy_card(page, canvas, rows_down);
     }
 
     // The first time there is no complete list yet: only the rows that can be seen so far.
@@ -411,6 +467,9 @@ private:
     int arrived_light = full_arrived_light;
     PageKind page_kind = sliding_card;
     bool is_card_in_place = false;
+    bool was_outside_visit = false; // in the last picture the player was at the counter
+    bool has_room = false;
+    bool is_visit_loaded = false; // and update() has not seen it yet
     bool has_whole_strip = false;
     Canvas background; // the shop's room
     Canvas room;       // the same behind the card at rest

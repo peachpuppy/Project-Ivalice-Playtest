@@ -29,7 +29,6 @@ namespace viewer_page_memory {
 using viewer_hud::Page;
 constexpr uint32_t ram_base=0x02000000u,ram_size=0x400000u;
 constexpr uint32_t scene_addr=viewer_hud::battle_phase_addr; // 0x0212EE24
-constexpr uint32_t widget_list_addr=viewer_parts::list,widget_count_addr=viewer_parts::list_count;
 constexpr unsigned widget_max=viewer_parts::places;
 
 // Widget classes (first word of a widget object).

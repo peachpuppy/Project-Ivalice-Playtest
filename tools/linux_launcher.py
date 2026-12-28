@@ -21,6 +21,7 @@ import fcntl
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import traceback
@@ -30,6 +31,7 @@ import play
 
 NOT_BUILT = 'The game has not been built yet.\n\nOpen a terminal in this folder and run ./setup.sh first:\n%s'
 INTERRUPTED = 130  # Ctrl+C, the shells' usual code for it
+MAX_LOG_BYTES = 128 * 1024 * 1024
 LOG_NAMES = ['last-session.txt'] + ['last-session-%d.txt' % n for n in range(2, 10)]
 
 
@@ -46,6 +48,11 @@ def open_log(folders):
                 break  # not writable (or not a plain file): the next folder
             try:
                 fcntl.flock(number, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                # Check the locked descriptor before clearing any previous text.
+                info = os.fstat(number)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size >= MAX_LOG_BYTES:
+                    os.close(number)
+                    break  # leave unexpected files alone and try the fallback folder
                 os.ftruncate(number, 0)
                 os.write(number, b'Project Ivalice: text of the last session\n')
                 return number, path
@@ -104,8 +111,7 @@ def message(code, saves, log, why=''):
                 'file there and name the copy current.bin.\n\n%s' % (saves / 'review', details))
     if code == play.BLOCKED_EXIT:
         return ('Project Ivalice could not write to your save folder:\n%s%s\n\n'
-                'Your main save was not changed. Any progress you saved in the last session is still kept with '
-                'the game and will be picked up when you start the game again.\n\n'
+                'Keep the game folder. After fixing the problem, start the game again to check for recoverable saves.\n\n'
                 'First check that the disk is not full and that you are allowed to change files in that '
                 'folder.\n\n%s' % (saves, said, details))
     if code == play.KEPT_EXIT:
@@ -113,10 +119,13 @@ def message(code, saves, log, why=''):
                 'Please say what happened when you report the problem.' % details)
     if code == play.DAMAGED_EXIT:
         return ('Your save file is damaged or is not a game save, so the game was not started. The file was not '
-                'changed.\n\nCopies of earlier saves are in:\n%s\n\n'
-                'To use one, rename the damaged current.bin in the "saves" folder, copy the newest backup there '
-                'and name the copy current.bin.\n\n%s' % (saves / 'backups', details))
-    return ('The game session ended with an error (code %d). Your save was not changed.%s\n\n%s\n\n'
+                'changed.\n\nCheck for a backup here:\n%s\n\n'
+                'If you find one, rename the damaged current.bin in the "saves" folder, '
+                'copy the newest backup there and name the copy current.bin.\n'
+                'If no backup exists, keep the damaged file. Check any original export.\n\n%s'
+                % (saves / 'backups', details))
+    return ('The game session ended with an error (code %d). '
+            'Check your progress before restoring a backup.%s\n\n%s\n\n'
             'Please say what happened when you report the problem.' % (code, said, details))
 
 

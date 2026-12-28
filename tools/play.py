@@ -27,23 +27,27 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
-from ffta2_save_commit import holds_no_save, only_uncommitted_changes
+from ffta2_save_commit import holds_no_save, is_interrupted_first_save, only_uncommitted_changes
 
 HERE = Path(__file__).resolve().parent
 RUNNER = HERE / 'run_dev_boot.py'
 KEEP_BACKUPS = 20
 KEEP_RUNS = 5
 SAVE_BYTES = 65536
+# Older launchers sometimes kept a blank chip instead of leaving the profile empty.
+EMPTY_STARTS = (None, hashlib.sha256(bytes(SAVE_BYTES)).hexdigest(), hashlib.sha256(b'\xff' * SAVE_BYTES).hexdigest())
 # Exit codes that the Windows launcher (tools/launcher/ivalice_launcher.c) explains in its message box.
 REVIEW_EXIT = 3   # this session's save was put in the review folder
 BLOCKED_EXIT = 4  # the save folder could not be written; the progress waits for the next start
 KEPT_EXIT = 5     # the game program reported an error, but this session's save was kept as usual
 DAMAGED_EXIT = 6  # current.bin is not a complete game save; the game was not started
-RECOVERED_NOTICE = ("Your last session didn't close normally. "
-                    "The save it made was kept (the older one is in backups).")
+RECOVERED_NOTICE = "Recovered your save after an unexpected close."
+RECOVERED_PREFIX = 'Recovered progress from '
 # Shown when a dead session's save could not simply be taken over because newer progress exists.
 REVIEW_NOTICE = ("A session that didn't close normally had other progress. "
                  "It was put in the review folder next to your save; your current save was not changed.")
+MIXED_NOTICE = ("Recovered your save after an unexpected close. "
+                "Other progress is in the review folder next to your save.")
 
 # Native speed-ups of build 966; every one is checked against the reference
 # interpreter (same instruction counts, screens and save bytes).
@@ -67,8 +71,9 @@ WIDESCREEN = {
 CONTROLS = ('Arrows: D-pad | Z or A: DS A (confirm) | X or B: DS B (back)\n'
             'S: DS X | Y: DS Y | Enter: Start | Shift: Select | Q / W: L / R\n'
             'A connected gamepad also works.\n'
-            'F5: save state | F8: load state (also in the State menu; they never change your in-game save)\n'
-            'Hold Tab: fast-forward | Hold Esc (1.5 s) or close the window: end the session\n'
+            'F5: save state | F8: load state (also in the State menu on Windows)\n'
+            'Save states never change your in-game save.\n'
+            'Hold Tab or an unassigned R2/RT: fast-forward | Hold Esc (1.5 s) or close the window to quit\n'
             'Always save in the game before closing; only the game\'s own save is kept.')
 
 # Written once to the user folder (controls.ini) and passed to the game as
@@ -97,14 +102,14 @@ DEFAULT_CONTROLS_INI = """\
 #   Shift, Ctrl, Insert, Delete, Home, End, PageUp, PageDown, Num0-Num9,
 #   Comma, Period, Slash, Semicolon, Quote, LeftBracket, RightBracket,
 #   Minus, Equals, Backslash, Backquote
-# Save states (keyboard only; the game window's State menu also works):
+# Save states (keyboard only, also in the State menu on Windows):
 #   SaveState = F5
 #   LoadState = F8
 # Remove the '#' and change the key to rebind; "none" turns the key off.
 # Loading a state never changes your in-game save.
 #
 #   Kept for the game window (cannot be used here): Esc (hold to quit),
-#   Tab (fast-forward), I (top screen), J (objective panel), F2, F11,
+#   Tab (fast-forward), I (both DS screens), J (objective panel or clan page), F2, F11,
 #   F10 and Alt.
 #
 # Gamepad buttons, by position (Xbox and PlayStation names both work):
@@ -112,7 +117,9 @@ DEFAULT_CONTROLS_INI = """\
 #   L1 / LB             R1 / RB             L2 / LT          R2 / RT
 #   Start / Options / Menu         Select / Back / Create / Share / View
 #   DUp DDown DLeft DRight  (the D-pad; the left stick always moves it too)
-#   Kept for the game window: L3 (objective panel) and R3 (top screen).
+#   L3 and R3 are reserved. In Widescreen, L3 works like J and R3 like I.
+#   L2 is unused by default. Hold R2 to fast-forward unless you assign it
+#   to a DS button. Tab still works after you reassign R2.
 #
 # Example: confirm on Space as well, and use the triggers for L and R:
 #   A = Z, A, Space
@@ -188,17 +195,38 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def has_save_file(path):
+    """Only a missing file is safe to treat as absent. is_file() can hide access and disk errors."""
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        raise OSError('Expected a regular file at ' + str(path))
+    return True
+
+
 def backup_files(folder):
     """The launcher's own save copies in this folder, oldest first."""
     pattern = re.compile(r'save-\d{8}-\d{6}(?:-\d{6})?\.bin', re.ASCII)
-    return sorted((p for p in folder.iterdir() if pattern.fullmatch(p.name)
-                   and not p.is_symlink() and p.is_file() and p.stat().st_size == SAVE_BYTES),
-                  key=lambda p: (p.name[:20], len(p.name), p.name))
+    copies = []
+    for path in folder.iterdir():
+        if not pattern.fullmatch(path.name):
+            continue
+        # A hidden entry could make a copy due for rotation look safe to keep in backups alone.
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_size == SAVE_BYTES:
+            copies.append(path)
+    return sorted(copies, key=lambda path: (path.name[:20], len(path.name), path.name))
 
 
 def prune(folder, keep, protect=None):
     """Remove the oldest copies, but never `protect` (the one just written, whatever the clock says)."""
-    items = backup_files(folder)
+    try:
+        items = backup_files(folder)
+    except OSError:
+        # Publication already succeeded. Leave all copies for the next save if the list is uncertain.
+        return
     for old in [p for p in items if p != protect][:max(0, len(items) - keep)]:
         try:
             old.unlink()
@@ -237,6 +265,8 @@ def commit_decision(start, current, output, closing=True):
         return 'invalid'
     if holds_no_save(output):
         return 'no_save'
+    if start in EMPTY_STARTS and is_interrupted_first_save(output):
+        return 'interrupted'
     if closing and current is not None and (blank(current) or holds_no_save(current)):
         return 'interrupted' if only_uncommitted_changes(current, output) else 'promote'
     if current is None:
@@ -286,12 +316,26 @@ def preserve_copy(folder, data, prefix):
 
 
 def copy_of(folder, data):
-    """A save copy in this folder with exactly these bytes, or None."""
+    """Only a review copy is safe if review and backups lead to the same folder."""
     if folder.is_dir():
-        for path in sorted(folder.glob('*.bin')):
-            if path.is_file() and path.stat().st_size == len(data) and path.read_bytes() == data:
+        for path in sorted(folder.glob('review-*.bin')):
+            # A link to a rotating backup can lose its target during this same recovery.
+            info = path.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_size == len(data) and path.read_bytes() == data:
                 return path
     return None
+
+
+def has_retained_backup(saves, data):
+    """Only count a copy that will survive this recovery's possible backup rotation."""
+    folder = saves / 'backups'
+    if not folder.is_dir():
+        return False
+    # We can still find a session to promote later in the scan. Reserve one slot
+    # for the current save, even if the system clock puts that copy first.
+    history = backup_files(folder)
+    first = max(0, len(history) + 1 - KEEP_BACKUPS)
+    return any(path.read_bytes() == data for path in history[first:])
 
 
 def keep_for_review(saves, data):
@@ -299,16 +343,33 @@ def keep_for_review(saves, data):
     return copy_of(saves / 'review', data) or preserve_copy(saves / 'review', data, 'review-')
 
 
+def backup_before_replace(backups, prior):
+    """Reuse a copy made by an earlier failed attempt to replace current.bin."""
+    made = backup_files(backups)
+    if made and made[-1].read_bytes() == prior:
+        return made[-1]
+    # After a clock rollback, check only the newest copy at or before now.
+    # A restored save matching older history still needs a fresh backup.
+    now = 'save-' + time.strftime('%Y%m%d-%H%M%S')
+    if made and made[-1].name[:20] > now:
+        candidate = next((path for path in reversed(made) if path.name[:20] <= now), None)
+        if candidate is not None:
+            try:
+                if candidate.read_bytes() == prior:
+                    return candidate
+            except OSError:
+                pass  # An unreadable older backup cannot stand in for a fresh copy.
+    return preserve_copy(backups, prior, 'save-')
+
+
 def replace_current(saves, current, data):
     """Publish exactly the bytes that passed validation, preserving the prior save."""
     backups = saves / 'backups'
     backups.mkdir(parents=True, exist_ok=True)
     kept = None
-    if current.is_file():
+    if has_save_file(current):
         prior = current.read_bytes()
-        made = backup_files(backups)
-        # A replacement that failed before (locked file, full disk) already made this copy.
-        kept = made[-1] if made and made[-1].read_bytes() == prior else preserve_copy(backups, prior, 'save-')
+        kept = backup_before_replace(backups, prior)
         if os.name == 'nt' and not os.access(current, os.W_OK):
             os.chmod(current, stat.S_IREAD | stat.S_IWRITE)  # e.g. copied from a read-only medium
     tmp = saves / ('.saving-' + uuid.uuid4().hex)
@@ -319,7 +380,7 @@ def replace_current(saves, current, data):
             os.fsync(f.fileno())
         os.replace(tmp, current)
     finally:
-        tmp.unlink(missing_ok=True)
+        discard(tmp)
     prune(backups, KEEP_BACKUPS, protect=kept)
 
 
@@ -329,6 +390,17 @@ def replace_current(saves, current, data):
 # process tree killed, power loss).
 def marker_path(package, out):
     return package / ('session-' + out.name[len('run-'):] + '.json')
+
+
+def can_prune_run(package, run):
+    """Keep the run if its recovery marker exists or cannot be inspected."""
+    try:
+        marker_path(package, run).lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def profile_key(current):
@@ -404,7 +476,7 @@ def lock_environment(env, held):
 def session_open(marker, data):
     """True while any program of that session is still running."""
     lock = marker.with_suffix('.lock')
-    if not lock.is_file():
+    if not has_save_file(lock):
         return still_running(data.get('pid'))  # written by v0.4.6 or an earlier test version
     held = hold_session(lock)
     if held is None:
@@ -434,12 +506,19 @@ def still_running(pid):
     return True
 
 
+def previous_save_note(before):
+    """An older launcher may have left a blank chip with no progress to restore."""
+    if before is None or blank(before) or holds_no_save(before):
+        return ''
+    return ' The previous save is in backups/.'
+
+
 def recover(package, saves, current, apply=True):
     """Handle every session that ended without finish(). The newest one that started from the
     save that is still current and holds a different, complete save becomes the current save.
     Other new progress of this save folder goes to review/. Returns a message, or None."""
-    baseline = current.read_bytes() if current.is_file() else None
-    now = hashlib.sha256(baseline).hexdigest() if baseline is not None else None
+    baseline = current.read_bytes() if has_save_file(current) else None
+    pending = None
     messages = []
     for path in sorted(package.glob('session-*.json'), reverse=True):
         try:
@@ -463,15 +542,17 @@ def recover(package, saves, current, apply=True):
         if produced.is_symlink():
             continue
         save = None
-        if produced.is_file():
+        if has_save_file(produced):
             try:
                 save = produced.read_bytes()
             except PermissionError:
                 continue  # on Windows the game still has this file open: that window is still running
         decision = commit_decision(source, baseline, save, closing=False)
+        if pending is not None and decision in ('promote', 'conflict'):
+            decision = 'unchanged' if save == pending[1] else 'conflict'
         if decision == 'conflict' and not_finished(run, source, save):
             decision = 'interrupted'
-        if decision == 'conflict' and copy_of(saves / 'backups', save):
+        if decision == 'conflict' and has_retained_backup(saves, save):
             decision = 'unchanged'  # it was the current save before, and is still in backups/
         if decision == 'conflict':
             # The current save moved on without this session. Never replace it, but never
@@ -482,21 +563,25 @@ def recover(package, saves, current, apply=True):
                 continue
             kept = keep_for_review(saves, save)
             retire(path)
-            messages.append('A session that did not close normally (%s) had other progress. Your current save '
-                            'was not replaced. Separate copy in the review folder: %s' % (run.name, kept))
+            messages.append('A session that did not close normally (%s) had other progress. '
+                            'Separate copy in the review folder: %s' % (run.name, kept))
             continue
         if decision != 'promote':
             if apply:
                 retire(path)  # nothing new was saved in that session
             continue
+        # Compare every session with the same starting save. Publish only after the older
+        # records are handled, so even a retry cannot chain an older result onto this one.
+        pending = path, save, run.name
+    if pending is not None:
+        path, save, name = pending
         if not apply:
-            messages.append('A session that did not close normally (%s) has newer progress; it will be kept.' % run.name)
+            messages.append('A session that did not close normally (%s) has newer progress; it will be kept.' % name)
         else:
             replace_current(saves, current, save)
             retire(path)
-            messages.append('Your last session (%s) did not close normally; the progress it saved was kept '
-                            '(the save before it is in backups/).' % run.name)
-        baseline, now = save, hashlib.sha256(save).hexdigest()  # older sessions compare with this one
+            message = RECOVERED_PREFIX + name + ' after an unexpected close.'
+            messages.append(message + previous_save_note(baseline))
     return '\n'.join(messages) or None
 
 
@@ -506,7 +591,8 @@ def retire(marker):
     if not staged.is_symlink():
         discard(staged)
     try:
-        marker.unlink()
+        # Another launcher can recover this session between releasing the lock and closing.
+        marker.unlink(missing_ok=True)
     except OSError:
         # Its save is safe already. Empty the record, or it could undo a backup restored later.
         marker.write_text('{}', encoding='utf-8')
@@ -522,9 +608,9 @@ def discard(path):
 
 
 def not_finished(run, source, save):
-    """True when a dead session's save is only a write the game never completed."""
+    """True when a session's save is only a write the game never completed."""
     begin = run / 'save-source.bin'
-    if source is None or begin.is_symlink() or not begin.is_file():
+    if source is None or begin.is_symlink() or not has_save_file(begin):
         return False
     data = begin.read_bytes()
     return hashlib.sha256(data).hexdigest() == source and only_uncommitted_changes(data, save)
@@ -545,13 +631,14 @@ def plan(args):
     command = [sys.executable, '-B', str(RUNNER), '--exe', str(exe), '--out', str(out),
                '--player-session', '--window', '--window-audio', '--save-scratch',
                '--native-index', 'direct', '--private-root', str(package.parent), '--no-retention']
-    if current.is_file():
+    if has_save_file(current):
         if current.stat().st_size != SAVE_BYTES:
             raise DamagedSave(
                 'Your save file is damaged or is not a game save (%d bytes instead of %d):\n%s\n'
-                'It was not changed. Copies of earlier saves are in this folder:\n%s\n'
-                'To use one, rename the damaged file, copy the newest backup next to it and name that copy '
-                'current.bin.' % (current.stat().st_size, SAVE_BYTES, current, saves / 'backups'))
+                'It was not changed. Check for a backup here:\n%s\n'
+                'If you find one, rename the damaged file, copy the newest backup next to it and name that copy '
+                'current.bin.\nIf no backup exists, keep the damaged file. Check any original export.'
+                % (current.stat().st_size, SAVE_BYTES, current, saves / 'backups'))
         # The runner reads saves only from inside the build folder, so each session gets a copy there.
         command += ['--save-source', str(package / ('save-in-' + stamp + '.bin'))]
     env = dict(os.environ, **SPEED)
@@ -572,16 +659,21 @@ def plan(args):
 def describe(p, version):
     print('Project Ivalice playtest build (%s)' % version)
     print('Game: ' + str(p['exe']))
-    print('Save: ' + (str(p['current']) if p['current'].is_file() else 'none yet - a new game starts'))
+    print('Save: ' + (str(p['current']) if '--save-source' in p['command'] else 'none yet - a new game starts'))
     print('Controls: ' + str(p['controls']) + ('' if p['controls'].is_file() else ' (written on the first run)'))
     print('\n' + CONTROLS + '\n')
 
 
 def finish(p, code):
     produced = p['out'] / 'save-memory.bin'
-    before = p['current'].read_bytes() if p['current'].is_file() else None
-    out = produced.read_bytes() if produced.is_file() else None
+    before = p['current'].read_bytes() if has_save_file(p['current']) else None
+    out = produced.read_bytes() if has_save_file(produced) else None
     decision = commit_decision(p['start_digest'], before, out)
+    # A different window may have changed the main save. Only the verified starting
+    # copy can tell us whether this window finished writing its own progress.
+    filling_empty = decision == 'promote' and (before is None or blank(before) or holds_no_save(before))
+    if (decision == 'conflict' or filling_empty) and not_finished(p['out'], p['start_digest'], out):
+        decision = 'interrupted'
     if code:
         print('The game program ended with an error (code %s).' % code)
     if decision == 'conflict':
@@ -592,9 +684,12 @@ def finish(p, code):
     if decision == 'promote':
         # The save started from the current one and is complete: keep it even after an error.
         replace_current(p['saves'], p['current'], out)
-        print('Saved progress kept for next time (previous save is in backups/).')
+        print('Saved progress kept for next time.' + previous_save_note(before))
         return KEPT_EXIT if code else 0
-    print('Your save was not changed (%s).' % decision)
+    if decision == 'interrupted' and before is None:
+        print('The save was interrupted. No main save was created.')
+    else:
+        print('Your save was not changed (%s).' % decision)
     return 1 if code in (REVIEW_EXIT, BLOCKED_EXIT, KEPT_EXIT, DAMAGED_EXIT) else code
 
 
@@ -613,8 +708,8 @@ def wait_for_game(lock):
 def blocked(saves, error):
     """The save folder refused a write (read-only file, full disk, permissions)."""
     print('Could not write to the save folder %s (%s).\n'
-          'Your main save was not changed. Any progress you saved in the last session is still kept with the game '
-          'and will be picked up when you start the game again. First check that the disk is not full and that '
+          'Keep the game folder. After fixing the problem, start the game again to check for recoverable saves. '
+          'First check that the disk is not full and that '
           'you are allowed to change files in the save folder.' % (saves, error), file=sys.stderr)
     return BLOCKED_EXIT
 
@@ -654,7 +749,11 @@ def main(argv=None):
         p['env'].pop('IVALICE_DEV_START_NOTICE', None)
         if recovered and not args.check:
             # Also shown for a few seconds in the game window, like "State saved".
-            p['env']['IVALICE_DEV_START_NOTICE'] = REVIEW_NOTICE if 'review folder' in recovered else RECOVERED_NOTICE
+            notice = RECOVERED_NOTICE
+            if 'review folder' in recovered:
+                kept = any(line.startswith(RECOVERED_PREFIX) for line in recovered.splitlines())
+                notice = MIXED_NOTICE if kept else REVIEW_NOTICE
+            p['env']['IVALICE_DEV_START_NOTICE'] = notice
     except DamagedSave as error:
         print(str(error), file=sys.stderr)
         return DAMAGED_EXIT
@@ -675,7 +774,7 @@ def main(argv=None):
                            if re.fullmatch(r'run-[0-9]{8}-[0-9]{6}(?:-[a-f0-9]{32})?', old.name)
                            and old.is_dir() and not old.is_symlink()
                            and old.resolve().parent == p['package'].resolve()
-                           and not marker_path(p['package'], old).exists())
+                           and can_prune_run(p['package'], old))
     for old in finished_runs[:max(0, len(finished_runs) - KEEP_RUNS)]:
         try:
             shutil.rmtree(old)
@@ -686,7 +785,7 @@ def main(argv=None):
     held = None
     try:
         with save_transaction(p['saves']):
-            exists = p['current'].is_file()
+            exists = has_save_file(p['current'])
             if exists != ('--save-source' in p['command']):
                 print('The save changed during startup. Please launch again.')
                 return 1

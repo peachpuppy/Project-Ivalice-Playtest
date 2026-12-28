@@ -4,6 +4,7 @@
 #include "dev_clan_menu_list.hpp"
 #include "dev_clan_quest_text.hpp"
 #include "dev_page_dissolve.hpp"
+#include "dev_territory_resume.hpp"
 
 // The DS slides whole windows across its parchment. Half of a departing list
 // and the empty sheet underneath are never new pages. Keep the last complete
@@ -67,6 +68,16 @@ struct State {
     Layout hits;
     bool native_pair = false; // a page or a message that we do not know: both DS screens, through the page guard
 
+    // Only a load breaks the link to the previous frame. Keep the paper saved from Clan Home.
+    void forget_readings_after_load() {
+        list.reset();
+        laws.reset();
+        quest_text.reset();
+        on_paper.reset();
+        numbers.reset();
+        home_stands = false;
+    }
+
     void reset(){
         visible=false;
         hits.pieces.clear();
@@ -87,12 +98,13 @@ struct State {
     }
 
     void update(const uint32_t* upper, const uint32_t* lower, const uint32_t* wide, int stride, bool clan_open,
-                const uint32_t* parchment, const DrawData& window_data, viewer_clan_list::Ram ram = {}) {
+                const uint32_t* parchment, const DrawData& window_data, viewer_clan_list::Ram ram = {},
+                uint64_t frame = 0) {
         // While two pages share the picture, `beside_canvas` has the finished page, which is all that follow() knows.
         if (change.is_running()) {
             canvas.swap(beside_canvas);
         }
-        follow(upper, lower, wide, stride, clan_open, parchment, window_data, ram);
+        follow(upper, lower, wide, stride, clan_open, parchment, window_data, ram, frame);
         if (!visible || is_dimmed()) {
             change.stop();
         }
@@ -106,7 +118,8 @@ struct State {
 
 private:
     void follow(const uint32_t* upper,const uint32_t* lower,const uint32_t*,int,
-                bool clan_open,const uint32_t* parchment,const DrawData& window_data,viewer_clan_list::Ram ram={}){
+                bool clan_open, const uint32_t* parchment, const DrawData& window_data,
+                viewer_clan_list::Ram ram, uint64_t frame) {
         if(!upper || !lower){reset();return;}
         native_pair = false;
         list.step(viewer_clan_list::read(ram));
@@ -126,6 +139,8 @@ private:
         const bool clan_upper=viewer_hud::clan_upper(upper);
         // The window hands the Clan Menu's parchment to the System menu when the lower screen fades
         // out, so Territory (reached through black) keeps its own copy of that sheet.
+        const bool territory = clan_upper && territory_page(lower);
+        if (territory) territory_resume::paper.restore(sheet, frame);
         if(parchment && sheet.empty())sheet.assign(parchment,parchment+256*192);
         const uint32_t* territory_paper=parchment?parchment:sheet.empty()?nullptr:sheet.data();
         if (quest_text.now.open && clan_upper) {
@@ -140,7 +155,7 @@ private:
         // v0.4.3 (audit #28): Territory has its own 16:9 layout. The game reaches it through a
         // fade to black, which ends the Clan Menu's ownership of quest pages (d7d464c), so the
         // page and the Clan upper screen alone identify it.
-        const bool territory=clan_upper && territory_page(lower);
+        if (territory) territory_resume::paper.remember(sheet, frame);
         if(next!=Page::other || territory){
             turn_to(territory?territory_page_number:static_cast<int>(next));
             // Report composes from the live board each frame. Its native Help

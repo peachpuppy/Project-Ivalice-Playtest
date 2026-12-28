@@ -1,7 +1,7 @@
 #pragma once
 /* Widescreen System menu > Config page (v0.4.0, owner request 2026-12-01). Pure
  * layout rules (no melonDS types), unit-tested in tests/dev_ui_system_test.cpp;
- * dev_geometry.cpp (restyle_config) applies them to the polygon list after the
+ * dev_geometry_config_page.hpp applies them to the polygon list after the
  * edge move. Presentation only: the game's own pieces, texts and colours.
  *
  * The DS Config page (966-47 polygon dump, System Menu > Config, frame 2700):

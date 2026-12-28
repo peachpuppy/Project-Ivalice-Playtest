@@ -118,9 +118,10 @@ inline void rounded(std::vector<uint32_t>& c,int x,int y,int w,int h,int radius,
         band(c,x+inset,y+r,w-2*inset,1,color);
     }
 }
+constexpr int card_outer_radius = 6;
 constexpr int card_inner_radius=4;
 inline void card(std::vector<uint32_t>& c,int x,int y,int w,int h){
-    rounded(c,x,y,w,h,6,0x91623e);
+    rounded(c,x,y,w,h,card_outer_radius,0x91623e);
     rounded(c,x+1,y+1,w-2,h-2,5,0xf2d394);
     rounded(c,x+2,y+2,w-4,h-4,card_inner_radius,0xe8cc90);
 }
@@ -370,7 +371,13 @@ inline void compose(const uint32_t* upper,const uint32_t* lower,std::vector<uint
     Layout& hits=mapped?*mapped:local;
     hits.pieces.clear();
     const Page p=page(upper,lower,data);
-    paper(p==Page::home?lower:home_lower,upper,canvas);
+    const bool is_territory = p == Page::other && territory_page(lower);
+    if (is_territory && !home_lower) {
+        // A state loaded directly into Territory has no Clan Home sheet to draw behind the map.
+        system_paper(nullptr, canvas);
+    } else {
+        paper(p == Page::home ? lower : home_lower, upper, canvas);
+    }
     if(p!=Page::other)shell(canvas);
     switch(p){
         case Page::home:home_ledger(upper,lower,canvas,data,hits);break;
@@ -378,7 +385,9 @@ inline void compose(const uint32_t* upper,const uint32_t* lower,std::vector<uint
         case Page::quest_list:draw_quests(upper,lower,canvas,hits,data);break;
         case Page::ledger:draw_ledger(upper,lower,canvas,hits,data);break;
         case Page::other:
-            if(territory_page(lower))draw_territory(upper,lower,canvas,hits,data);
+            if (is_territory) {
+                draw_territory(upper, lower, canvas, hits, data);
+            }
             break;
     }
     for(const Piece& q:hits.pieces)if(q.paint)copy(lower,q,canvas);

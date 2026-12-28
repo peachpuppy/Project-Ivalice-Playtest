@@ -1,7 +1,7 @@
 // A text layout made before the game uploaded the letters (runtime/dev_text_relay.hpp): story 27, frame 6578, the first
 // picture of the "Aldanna Highroad" panel. Cell places from the polygon dump of that frame, blanks from the DS text.
 #include "dev_text_relay.hpp"
-#include "dev_ui_shift.hpp"
+#include "dev_area_map_panel.hpp"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -32,7 +32,7 @@ struct Page {
             p[i].XTop=p[i].XBottom=ds[i][0]+extra;p[i].YTop=ds[i][1];p[i].YBottom=ds[i][1]+16;list.push_back(&p[i]);
         }
     }
-    // What restyle_area_map does with the letters in texture memory: blanks from them, then the flow.
+    // What lay_out_area_map does with the letters in texture memory: blanks from them, then the flow.
     void lay(const std::string (&memory)[3]){
         std::vector<dev_ui::PanelGlyph> g;std::string all;
         for(int r=0;r<3;++r){std::string row=memory[r];row.resize(cells[r].size(),'x');all+=row;}

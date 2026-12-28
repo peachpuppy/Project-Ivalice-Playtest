@@ -12,6 +12,8 @@ usage: build_game_portable.py --package DIR --upstream DIR --toolchain DIR --bui
 
 The plan lists every compiler and linker step exported from the reviewed developer build
 (tools/export_build_plan.py). Re-running skips objects whose command and inputs did not change.
+Fresh installs publish the player and receipt together. On direct rebuilds the two renames
+are separate. If interrupted between them, rerun before relying on the receipt.
 """
 import argparse
 import concurrent.futures
@@ -20,8 +22,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -57,7 +61,7 @@ def dependencies(text):
         elif c == '$' and text[i + 1:i + 2] == '$':
             name += '$'
             i += 1
-        elif c.isspace():
+        elif c in ' \t\r\n':  # Unicode spaces are literal characters in a makefile path.
             if name:
                 names.append(name)
             name = ''
@@ -90,7 +94,11 @@ def is_current(stamp, out, key, generated, known):
         return generated
     try:
         old = json.loads(text)
-        return old['key'] == key and all(file_hash(name, known) == value for name, value in old['files'].items())
+        files = old['files']
+        if old['key'] != key or not files:
+            return False
+        # A missing or unreadable dependency has no digest. Two failed reads are not a match.
+        return all(value is not None and file_hash(name, known) == value for name, value in files.items())
     except (ValueError, KeyError, TypeError, AttributeError):
         return False
 
@@ -105,6 +113,51 @@ def check_wide_columns(plan):
                          'same version as runtime/.')
 
 
+def player_hash(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def existing_output(folder):
+    """Reject links and Windows junctions before writing into an existing output directory."""
+    try:
+        info = folder.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise SystemExit('Expected a direct output directory at ' + str(folder))
+    return True
+
+
+def install_player(exe, final, record, rebuilding):
+    """Never let the launcher see a partial executable, even if the disk fills during the copy."""
+    # Stage next to the destination so publishing is a rename, not another copy.
+    with tempfile.TemporaryDirectory(dir=final.parent, prefix='.install-') as scratch:
+        staged = Path(scratch) / 'ready'
+        staged.mkdir()
+        player = staged / exe.name
+        receipt = staged / 'build-portable.json'
+        shutil.copy2(exe, player)
+        if player_hash(player) != record['executable_sha256']:
+            raise OSError('The copied game program differs from the linked file.')
+        receipt.write_text(json.dumps(record, indent=1) + '\n', encoding='utf-8')
+        if existing_output(final) != rebuilding:
+            raise SystemExit('The player output folder changed during the build. Check the folder before retrying.')
+        if not rebuilding:
+            staged.rename(final)  # Normal Setup publishes both files together.
+        else:
+            # A direct developer rebuild can already have a working player here.
+            player.replace(final / player.name)
+            try:
+                receipt.replace(final / receipt.name)
+            except OSError as exc:
+                raise SystemExit('The rebuilt player was installed, but build-portable.json could not be '
+                                 'updated. Rerun the build before relying on the receipt: ' + str(exc)) from exc
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--package', type=Path, required=True)
@@ -114,16 +167,20 @@ def main(argv=None):
     ap.add_argument('--plan', type=Path, default=DEFAULT_PLAN)
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 2)
     a = ap.parse_args(argv)
-    plan = json.loads(a.plan.read_text(encoding='utf-8'))
+    plan_bytes = a.plan.read_bytes()
+    plan = json.loads(plan_bytes.decode('utf-8'))
     if plan.get('format') != 1:
         raise SystemExit('unsupported build plan format')
     check_wide_columns(plan)
+    package = a.package.resolve()
+    final = package / 'native-build-01'
+    rebuilding = existing_output(final)
     build = a.build.resolve()
     build.mkdir(parents=True, exist_ok=True)
     temp = build / 'tmp'  # the compiler and linker need a writable temp folder of their own
     temp.mkdir(exist_ok=True)
     ENV.update(TMP=str(temp), TEMP=str(temp))
-    roots = {'repo': REPO, 'package': a.package.resolve(), 'upstream': a.upstream.resolve(),
+    roots = {'repo': REPO, 'package': package, 'upstream': a.upstream.resolve(),
              'toolchain': a.toolchain.resolve(), 'build': build}
 
     def fill(text):
@@ -220,14 +277,11 @@ def main(argv=None):
     if r.returncode:
         raise SystemExit('link failed:\n' + r.stdout[-3000:] + r.stderr[-3000:])
     exe = build / plan['target']
-    final = a.package.resolve() / 'native-build-01'
-    final.mkdir(exist_ok=True)
-    shutil.copy2(exe, final / plan['target'])
     record = {'status': 'BUILT_PORTABLE_NOT_RUN', 'toolchain': plan['toolchain'],
-              'plan_sha256': hashlib.sha256(a.plan.read_bytes()).hexdigest(),
-              'executable_sha256': hashlib.sha256(exe.read_bytes()).hexdigest(),
+              'plan_sha256': hashlib.sha256(plan_bytes).hexdigest(),
+              'executable_sha256': player_hash(exe),
               'seconds': round(time.time() - started)}
-    (final / 'build-portable.json').write_text(json.dumps(record, indent=1) + '\n')
+    install_player(exe, final, record, rebuilding)
     say('built', final / plan['target'], 'in', record['seconds'], 's')
     return 0
 

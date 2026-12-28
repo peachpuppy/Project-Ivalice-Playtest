@@ -1,14 +1,20 @@
 """The portable build keeps an object file only when its command, source and headers are unchanged.
 Authored files and a stand-in compiler; no game data and no real toolchain."""
 import contextlib
+import errno
+import hashlib
 import importlib.util
 import io
 import json
+import ntpath
 import os
-from pathlib import Path
+import stat
+from pathlib import Path, PureWindowsPath
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('build_game_portable', ROOT / 'tools' / 'build_game_portable.py')
@@ -32,7 +38,7 @@ def text(path):
 out.write_text(text(src))
 name = lambda p: p.as_posix().replace(' ', '\\ ')
 if '-MF' in args:
-    Path(args[args.index('-MF') + 1]).write_text('obj: ' + ' \\\n  '.join(map(name, read)) + '\n')
+    Path(args[args.index('-MF') + 1]).write_text('obj: ' + ' \\\n  '.join(map(name, read)) + '\n', encoding='utf-8')
 with open(args[args.index('--calls') + 1], 'a') as log:
     log.write(src.name + '\n')
 '''
@@ -71,15 +77,167 @@ class Rebuild(unittest.TestCase):
         BUILD.REPO = self.top / 'repo'
         self.addCleanup(setattr, BUILD, 'REPO', old)
 
-    def build(self):
+    def build(self, package=None):
         """-> (files compiled, text of the finished program)"""
+        package = package or self.top / 'package'
         calls = self.top / 'calls.txt'
         calls.write_text('')
         with contextlib.redirect_stdout(io.StringIO()):
-            BUILD.main(['--package', str(self.top / 'package'), '--upstream', str(self.top / 'upstream'), '--toolchain',
+            BUILD.main(['--package', str(package), '--upstream', str(self.top / 'upstream'), '--toolchain',
                         str(self.top / 'toolchain'), '--build', str(self.top / 'build'), '--plan', str(self.top / 'plan.json'),
                         '--jobs', '2'])
-        return sorted(calls.read_text().split()), (self.top / 'package/native-build-01/game.exe').read_text()
+        return sorted(calls.read_text().split()), (package / 'native-build-01/game.exe').read_text()
+
+    def test_copy_failure_does_not_publish_a_partial_player(self):
+        final = self.top / 'package/native-build-01'
+
+        def disk_full(source, destination):
+            Path(destination).write_bytes(b'x')
+            raise OSError(errno.ENOSPC, 'Simulated full disk')
+
+        with patch.object(BUILD.shutil, 'copy2', disk_full), self.assertRaises(OSError):
+            self.build()
+        self.assertFalse((final / 'game.exe').exists())
+        self.assertFalse((final / 'build-portable.json').exists())
+        self.assertEqual(self.build()[1], 'A 1 2 B BANK ')
+
+    def test_interrupted_rebuild_keeps_previous_player_and_receipt(self):
+        self.build()
+        final = self.top / 'package/native-build-01'
+        before = {item.name: item.read_bytes() for item in final.iterdir()}
+        (self.top / 'repo/runtime/b.cpp').write_text('C ')
+
+        def interrupt(source, destination):
+            Path(destination).write_bytes(b'partial')
+            raise KeyboardInterrupt
+
+        with patch.object(BUILD.shutil, 'copy2', interrupt), self.assertRaises(KeyboardInterrupt):
+            self.build()
+        self.assertEqual({item.name: item.read_bytes() for item in final.iterdir()}, before)
+        self.assertEqual(self.build()[1], 'A 1 2 C BANK ')
+
+    def test_incomplete_copy_cannot_receive_a_good_receipt(self):
+        def partial(source, destination):
+            Path(destination).write_bytes(b'partial')
+
+        with patch.object(BUILD.shutil, 'copy2', partial), self.assertRaises(OSError):
+            self.build()
+        self.assertFalse((self.top / 'package/native-build-01/game.exe').exists())
+
+    def test_receipt_write_failure_leaves_no_discoverable_player(self):
+        write_text = Path.write_text
+
+        def disk_full(path, *args, **kwargs):
+            if path.name == 'build-portable.json':
+                raise OSError(errno.ENOSPC, 'Simulated full disk writing receipt')
+            return write_text(path, *args, **kwargs)
+
+        with patch.object(Path, 'write_text', disk_full), self.assertRaises(OSError):
+            self.build()
+        self.assertFalse((self.top / 'package/native-build-01/game.exe').exists())
+
+    def test_install_path_with_spaces_and_non_ascii(self):
+        package = self.top / 'install [2] \u0141\u00e9'
+        package.mkdir()
+        (package / 'bank.c').write_text('BANK ')
+        self.assertEqual(self.build(package)[1], 'A 1 2 B BANK ')
+        final = package / 'native-build-01'
+        player = (final / 'game.exe').read_bytes()
+        receipt = json.loads((final / 'build-portable.json').read_text())
+        self.assertEqual(receipt['executable_sha256'], hashlib.sha256(player).hexdigest())
+
+    def test_redirected_output_rejected_before_compile(self):
+        final = self.top / 'package/native-build-01'
+        final.mkdir()
+        original = Path.lstat
+
+        def junction(path, *args, **kwargs):
+            if path == final:
+                return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, 'lstat', junction), self.assertRaisesRegex(SystemExit, 'direct output directory'):
+            self.build()
+        self.assertFalse(list(final.iterdir()))
+        self.assertEqual((self.top / 'calls.txt').read_text(), '')
+
+    def test_unexpected_output_created_during_copy_is_left_alone(self):
+        final = self.top / 'package/native-build-01'
+        original = BUILD.shutil.copy2
+
+        def another_install(source, destination):
+            final.mkdir()
+            (final / 'game.exe').write_bytes(b'other')
+            return original(source, destination)
+
+        with patch.object(BUILD.shutil, 'copy2', another_install), self.assertRaisesRegex(SystemExit, 'folder changed'):
+            self.build()
+        self.assertEqual((final / 'game.exe').read_bytes(), b'other')
+        self.assertFalse((final / 'build-portable.json').exists())
+
+    def test_locked_rebuild_receipt_reports_the_installed_player(self):
+        self.build()
+        final = self.top / 'package/native-build-01'
+        previous = (final / 'build-portable.json').read_bytes()
+        (self.top / 'repo/runtime/b.cpp').write_text('C ')
+        replace = Path.replace
+
+        def locked(src, dst):
+            if dst == final / 'build-portable.json':
+                raise PermissionError('Simulated locked receipt')
+            return replace(src, dst)
+
+        with patch.object(Path, 'replace', locked), self.assertRaisesRegex(SystemExit, 'player was installed'):
+            self.build()
+        self.assertEqual((final / 'game.exe').read_text(), 'A 1 2 C BANK ')
+        self.assertEqual((final / 'build-portable.json').read_bytes(), previous)
+        self.build()
+        updated = json.loads((final / 'build-portable.json').read_text())
+        self.assertEqual(updated['executable_sha256'], hashlib.sha256((final / 'game.exe').read_bytes()).hexdigest())
+
+    def test_receipt_identifies_the_plan_used_at_startup(self):
+        plan = self.top / 'plan.json'
+        used = hashlib.sha256(plan.read_bytes()).hexdigest()
+        run = BUILD.run
+
+        def changed(*args, **kwargs):
+            if 'link' in args[0]:
+                plan.write_text('{}')
+            return run(*args, **kwargs)
+
+        with patch.object(BUILD, 'run', changed):
+            self.build()
+        self.assertEqual(plan.read_text(), '{}')
+        receipt = json.loads((self.top / 'package/native-build-01/build-portable.json').read_text())
+        self.assertEqual(receipt['plan_sha256'], used)
+
+    def test_header_under_unicode_spaces_still_invalidates_its_object(self):
+        repo = self.top / 'source\u00a0tree\u3000copy'
+        (repo / 'runtime').mkdir(parents=True)
+        for name in ('a.cpp', 'b.cpp', 'one.hpp', 'two.hpp'):
+            (repo / 'runtime' / name).write_text(self.files['repo/runtime/' + name])
+        BUILD.REPO = repo
+        self.assertEqual(self.build()[1], 'A 1 2 B BANK ')
+        self.assertEqual(self.build()[0], [])
+        (repo / 'runtime/two.hpp').write_text('3')
+        self.assertEqual(self.build(), (['a.cpp'], 'A 1 3 B BANK '))
+        self.assertEqual(self.build()[0], [])
+
+    def test_incomplete_header_records_are_not_cache_hits(self):
+        self.build()
+        stamps = self.top / 'build/stamps'
+        for path in stamps.glob('*.txt'):
+            stamp = json.loads(path.read_text())
+            if any(name.endswith('two.hpp') for name in stamp['files']):
+                break
+        else:
+            self.fail('no recorded header for a.cpp')
+        for files in ({str(self.top / 'missing.hpp'): None}, {}):
+            with self.subTest(files=files):
+                stamp['files'] = files
+                path.write_text(json.dumps(stamp))
+                self.assertEqual(self.build()[0], ['a.cpp'])
+                self.assertEqual(self.build()[0], [])
 
     def test_header_change_reaches_the_program(self):
         self.assertEqual(self.build(), (['a.cpp', 'b.cpp', 'bank.c'], 'A 1 2 B BANK '))
@@ -136,6 +294,24 @@ class Rebuild(unittest.TestCase):
 
     def test_this_source_and_its_plan_belong_together(self):
         BUILD.check_wide_columns(json.loads((ROOT / 'release/build-plan-966.json').read_text(encoding='utf-8')))
+
+    def test_windows_geometry_uses_the_renderer_headers(self):
+        """Windows treats the runner's gpu3d.h as a match for GPU3D.h, even when the case differs."""
+        plan = json.loads((ROOT / 'release/build-plan-966.json').read_text(encoding='utf-8'))
+        jobs = [job for job in plan['compile'] if Path(job['out']).parent.name == 'dev_geometry_backend']
+        self.assertIn('{repo}/runtime/dev_geometry.cpp', [job['src'] for job in jobs])
+
+        # Reproduce the conflicting names without an upstream checkout or a case-insensitive filesystem.
+        renderer = PureWindowsPath('{upstream}/runner/vendor/melonds')
+        staged = PureWindowsPath('{build}/dev-soft3d-header')
+        runner = PureWindowsPath('{upstream}/runner/src')
+        headers = {runner / 'gpu3d.h', renderer / 'GPU3D.h', renderer / 'GPU3D_Soft.h', staged / 'GPU3D_Soft.h'}
+        for job in jobs:
+            folders = [PureWindowsPath(ntpath.normpath(arg[2:])) for arg in job['argv'] if arg.startswith('-I')]
+            for expected in (renderer / 'GPU3D.h', staged / 'GPU3D_Soft.h'):
+                with self.subTest(source=job['src'], header=expected.name):
+                    candidates = (folder / expected.name for folder in folders)
+                    self.assertEqual(next((path for path in candidates if path in headers), None), expected)
 
 
 if __name__ == '__main__':

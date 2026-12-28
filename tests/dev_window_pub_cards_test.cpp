@@ -1053,13 +1053,13 @@ int main(){
             Screen with_arrows=settled;fill(with_arrows,3,7,10,9,0xffffef);fill(with_arrows,237,7,10,9,0xffffef);
             State u;
             for(int visit=0;visit<2;++visit){
-                int before=0;
+                bool before=false;
                 for(const int up:{-24,-15,-11,-10,-9,-8,-7,-3,0}){
                     const int distance=-up*5,low=(distance*9+2)/5+std::min(distance,11);
                     at_once(u,up?moved(with_arrows,up,distance):with_arrows,way(distance));
                     const auto dot=[&](int x,int y){return y<height?at(u.canvas,x,y):clear;};
                     const bool word=dot(45,42+low)==0xdfd7cf,left=dot(19,40+low)==0xffffef,right=dot(207,40+low)==0xffffef;
-                    CHECK(word==(up>=-10) && left==word && right==word && word>=before);before=word;
+                    CHECK(word==(up>=-10) && left==word && right==word && (!before || word));before=word;
                     // Whole from the second visit on; the very first time its rows above the DS screen are missing.
                     if(word)CHECK((dot(19,36+low)==0xffffef)==(visit || up>=-7) && (dot(207,36+low)==0xffffef)==(visit || up>=-7));
                 }

@@ -1,5 +1,9 @@
 // The scroll bar beside the list of Set Abilities and beside the choices for a reaction or passive ability: the game's
 // own, with both arrows. Authored pixels only. Their places are measured on the DS in English, French and Spanish.
+#if defined(_MSC_VER) && !defined(__clang__)
+// MSVC 14.52 crashes optimizing this test translation unit in Release builds.
+#pragma optimize("", off)
+#endif
 #include "dev_ability_pages.hpp"
 
 #include <algorithm>

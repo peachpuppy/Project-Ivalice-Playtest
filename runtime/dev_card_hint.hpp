@@ -124,17 +124,17 @@ void stick_click(const Paint& paint) {
 template<class Fill>
 void draw(Action action, Rect box, Fill fill, const Words& words = {}) {
     if (box.w <= 0 || box.h <= 0) return;
-    const int width = plate_width(action, words);
+    const int whole_width = plate_width(action, words);
     const auto paint = [&](int x, int y, int w, int h, uint32_t colour) {
-        const int left = x * box.w / width;
+        const int left = x * box.w / whole_width;
         const int top = y * box.h / plate_height;
-        const int right = (x + w) * box.w / width;
+        const int right = (x + w) * box.w / whole_width;
         const int bottom = (y + h) * box.h / plate_height;
         fill(Rect{box.x + left, box.y + top, right - left, bottom - top}, colour);
     };
-    capsule(paint, 0, 0, width, plate_height, border);
-    capsule(paint, 1, 1, width - 2, plate_height - 2, highlight);
-    capsule(paint, 2, 2, width - 4, plate_height - 4, amber);
+    capsule(paint, 0, 0, whole_width, plate_height, border);
+    capsule(paint, 1, 1, whole_width - 2, plate_height - 2, highlight);
+    capsule(paint, 2, 2, whole_width - 4, plate_height - 4, amber);
     stick_click(paint);
     const char* label = action == Action::clan ? "Clan" : action == Action::judge ? words.judge : words.close;
     word(paint, stick_width + 2, label);

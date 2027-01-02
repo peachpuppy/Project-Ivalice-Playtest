@@ -60,22 +60,22 @@ inline viewer_hud::Sprite cut_ring_figure(const viewer_strip::Unit& unit) {
 }
 
 // A small figure at the acting unit's size: every pixel doubled, as the DS draws it in the ring.
-inline viewer_hud::Sprite draw_big(const viewer_hud::Sprite& small) {
+inline viewer_hud::Sprite draw_big(const viewer_hud::Sprite& figure) {
     viewer_hud::Sprite big;
     big.left = viewer_hud::reach_actor;
     big.w = actor_w + 2 * big.left;
-    big.whole = small.whole;
+    big.whole = figure.whole;
     big.h = actor_h;
     big.ground = actor_ground;
     big.ox0 = big.w;
     big.oy0 = big.h;
     for (int y = 0; y < big.h; ++y) {
         for (int x = 0; x < big.w; ++x) {
-            const int from_x = (x - big.left + 1000) / 2 - 500 + small.left; // + 1000: so that it is never negative
+            const int from_x = (x - big.left + 1000) / 2 - 500 + figure.left; // + 1000: so that it is never negative
             const int from_y =
                 small_ground + (y >= actor_ground ? (y - actor_ground) / 2 : -((actor_ground - y + 1) / 2));
-            const bool is_inside = from_x >= 0 && from_x < small.w && from_y >= 0 && from_y < small.h;
-            const uint32_t pixel = is_inside ? small.get(from_x, from_y) : 0u;
+            const bool is_inside = from_x >= 0 && from_x < figure.w && from_y >= 0 && from_y < figure.h;
+            const uint32_t pixel = is_inside ? figure.get(from_x, from_y) : 0u;
             if (!pixel) {
                 continue;
             }

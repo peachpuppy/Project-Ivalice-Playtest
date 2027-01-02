@@ -4,6 +4,7 @@
 #include "dev_window_shop.hpp"
 #include <array>
 #include <cstdint>
+#include <optional>
 
 namespace viewer_fitting_room {
 
@@ -61,11 +62,16 @@ struct PageDigits {
     }
 
     static Glyph cell(const uint32_t* screen, int row, int column) {
+        return cell(screen, row, cell_right - cell_w * column, ink);
+    }
+
+    // `right`: the last column of the cell.
+    static Glyph cell(const uint32_t* screen, int row, int right, uint32_t colour) {
         Glyph shape{};
-        const int left = cell_right - cell_w * (column + 1) + 1;
+        const int left = right - cell_w + 1;
         for (int y = 0; y < glyph_h; ++y) {
             for (int x = 0; x < cell_w; ++x) {
-                if ((viewer_shop::px(screen, left + x, row_y[row] + y) & 0xffffffu) == ink) {
+                if ((viewer_shop::px(screen, left + x, row_y[row] + y) & 0xffffffu) == colour) {
                     shape[y] |= static_cast<uint8_t>(1u << x);
                 }
             }
@@ -103,13 +109,7 @@ struct PageDigits {
             if (empty(shape)) {
                 break;
             }
-            int digit = -1;
-            for (int candidate = 0; candidate < 10; ++candidate) {
-                if (known[candidate] && glyph[candidate] == shape) {
-                    digit = candidate;
-                    break;
-                }
-            }
+            const int digit = digit_of(shape);
             if (digit < 0) {
                 return -1;
             }
@@ -133,6 +133,45 @@ struct PageDigits {
             }
         }
         return value;
+    }
+
+    // What the page writes beside the value while an item is tried on: "+28" or "-4", each sign in a colour of its own.
+    // 0: nothing is written there. No value: it cannot be read, as long as one of its digits is not known.
+    std::optional<int> read_change(const uint32_t* screen, int row) const {
+        constexpr uint32_t gain = 0x28d3e3, loss = 0xeb8271;
+        constexpr int right = 119;
+        // As the game draws them, five columns wide.
+        constexpr Glyph plus{0, 0x08, 0x08, 0x3e, 0x08, 0x08, 0, 0};
+        constexpr Glyph minus{0, 0, 0, 0x3e, 0, 0, 0, 0};
+        for (const uint32_t colour : {gain, loss}) {
+            const Glyph& sign = colour == gain ? plus : minus;
+            int value = 0, place = 1;
+            for (int column = 0; column <= cells; ++column, place *= 10) {
+                const Glyph shape = cell(screen, row, right - cell_w * column, colour);
+                if (empty(shape) && !column) {
+                    break; // the other colour
+                }
+                const int digit = digit_of(shape);
+                if (digit < 0) { // the sign, which stands before at least one digit
+                    return column && shape == sign ? std::optional(colour == gain ? value : -value) : std::nullopt;
+                }
+                value += digit * place;
+            }
+            if (place > 1) {
+                return std::nullopt;
+            }
+        }
+        return 0;
+    }
+
+    // -1: this is no digit, or one whose shape is not known.
+    int digit_of(const Glyph& shape) const {
+        for (int digit = 0; digit < 10; ++digit) {
+            if (known[digit] && glyph[digit] == shape) {
+                return digit;
+            }
+        }
+        return -1;
     }
 
     // False, and nothing learned: the rows do not agree with each other or with what is known.

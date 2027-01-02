@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 static unsigned checks;
 #define CHECK(x) do{++checks;if(!(x)){std::fprintf(stderr,"geometry check failed line%d\n",__LINE__);std::exit(1);}}while(0)
 // No game memory here, so the terrain preview finds no map.
@@ -69,7 +70,7 @@ static void check_raster_timing() {
     dev_video_shutdown();
 }
 
-// A rectangle hides only a fully enclosed display. Frame ranges can hide the display after the rectangle is cleared.
+// The test pictures leave out the display in front, and keep the world behind it.
 static void check_hidden_ui() {
     constexpr uint64_t ticks_per_line = 2130;
     constexpr uint64_t lines_per_picture = 263;
@@ -79,9 +80,6 @@ static void check_hidden_ui() {
     constexpr int16_t display_depth = -3072;
     constexpr int16_t second_display_depth = -3200; // change the polygon so the renderer cannot reuse the last frame
     constexpr int16_t world_depth = 0;
-    // The triangle extends from x=64 to the start of column 192, and from y=48 to the start of row 144.
-    constexpr int exact_box[] = {64, 48, 191, 143};
-    constexpr int short_box[] = {64, 48, 190, 143};
 
     setup();
     uint64_t first_line = 0;
@@ -91,16 +89,12 @@ static void check_hidden_ui() {
         first_line += lines_per_picture;
         return dev_geometry_line(96)[128];
     };
-    dev_geometry_set_hidden_ui(short_box, 1);
-    CHECK(centre_pixel(display_depth) == red_pixel);
-    dev_geometry_set_hidden_ui(exact_box, 1);
-    CHECK(centre_pixel(world_depth) == red_pixel);
-    CHECK((centre_pixel(display_depth) >> 24) == 0);
-    dev_geometry_set_hidden_ui(nullptr, 0);
-    CHECK(centre_pixel(second_display_depth) == red_pixel);
+    for (const int16_t depth : {display_depth, second_display_depth, display_depth, second_display_depth}) {
+        CHECK(centre_pixel(depth) == red_pixel);
+    }
 
     // check_dev_geometry.py asks for pictures 5 and 7 only.
-    CHECK((centre_pixel(display_depth) >> 24) == 0);
+    CHECK(centre_pixel(world_depth) == red_pixel);
     CHECK(centre_pixel(second_display_depth) == red_pixel);
     CHECK((centre_pixel(display_depth) >> 24) == 0);
     dev_video_shutdown();

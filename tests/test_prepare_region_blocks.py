@@ -47,6 +47,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import prepare_region_blocks as tool  # noqa: E402
+import region_code  # noqa: E402
 
 BASE = 0x02000000
 
@@ -586,6 +587,13 @@ class RegionBlocks(unittest.TestCase):
         tool.main(['--package', str(self.src), '--out', str(self.out), '--counts', str(self.counts), '--coverage', '1.0', *extra])
         return json.loads((self.out / 'region-bank.json').read_text())
 
+    def test_several_processes_write_the_same_package(self):
+        self.derive('--fill-holes', '--tight2')
+        alone = {path.name: path.read_bytes() for path in self.out.iterdir()}
+        shutil.rmtree(self.out)
+        self.derive('--fill-holes', '--tight2', '--jobs', '3')
+        self.assertEqual({path.name: path.read_bytes() for path in self.out.iterdir()}, alone)
+
     def test_dispatch_filter_preserves_variants_and_shared_bytes(self):
         table = self.src / 'test_dispatch.c'
         table.write_text("""static const uint8_t g_validation_one_bytes[] = {
@@ -718,51 +726,6 @@ static const NdsStaticValidation g_validation_two = {0x02000010u, 4u, g_validati
         self.assertEqual(receipt['regions'], 3)              # 6 authored rows -> 3 + 3, plus the copy pair
         self.assertEqual(receipt['rows'], 8)
 
-    def test_merge_banks_one_region(self):
-        """--merge-banks: the authored loop and the copy-bank pair 0x2C bytes later form one region;
-        each row keeps the function (and so the validation) of its own bank."""
-        receipt = self.derive('--merge-banks')
-        self.assertEqual(receipt['regions'], 1)
-        self.assertEqual(receipt['rows'], 8)
-        self.assertEqual(receipt['codegen'], 'plain+merge')
-        rows = (self.out / 'regions_cpu0_rows.c').read_text()
-        self.assertIn('{0x02000000u, 0u, regions_cpu0_0, 0},', rows)
-        self.assertIn('{0x02000044u, 0u, regions_cpu0_0, 0},', rows)
-        self.assertIn('    authored_cpu0_dev_200000c_arm,', rows)
-        self.assertIn('    copy_cpu0_7_dev_2000044_arm,', rows)
-        code = (self.out / 'regions_cpu0_00.c').read_text()
-        self.assertIn('authored_cpu0+copy_cpu0_7 arm 0x02000000..0x02000044, 8 instructions', code)
-        self.assertIn('case 0x02000040u: goto L_02000040;', code)
-        self.assertNotIn('regions_cpu0_1', rows + code)
-        # Same copied statements as the default regions, only in one function.
-        out2 = self.tmp / 'startup-derived-2'
-        tool.main(['--package', str(self.src), '--out', str(out2), '--counts', str(self.counts), '--coverage', '1.0'])
-        default = (out2 / 'regions_cpu0_00.c').read_text()
-        skip = ('D_', 'case ', 'default: ivalice_block_leave', 'switch (g_cpu.R[15]')
-        body = lambda text: sorted(l for l in text.splitlines() if l.startswith('    ') and l != '    }' and not any(k in l for k in skip))
-        self.assertEqual(body(code), body(default))
-
-    def test_merge_banks_snapshot_split(self):
-        """--merge-banks starts a new region where a bank's memory snapshot (.bin at the .toml
-        load address) shows other bytes than a row of the region was translated from."""
-        def snapshot(bad_offset):
-            image = bytearray(0x48)
-            for _, off, *_ in PROGRAM:
-                image[off:off + 4] = bytes([off, 0x10, 0xA0, 0xE3])
-            if bad_offset is not None:
-                image[bad_offset] ^= 0xFF
-            (self.src / 'copy_cpu0_7.bin').write_bytes(bytes(image))
-            (self.src / 'copy_cpu0_7.toml').write_text('[program]\nload_address=%d\nsize=%d\n' % (BASE, len(image)))
-        snapshot(None)
-        self.assertEqual(self.derive('--merge-banks')['regions'], 1)    # snapshot agrees: one region
-        shutil.rmtree(self.out)
-        snapshot(0x08)
-        receipt = self.derive('--merge-banks')                          # authored row 0x08 disagrees
-        self.assertEqual(receipt['regions'], 2)
-        rows = (self.out / 'regions_cpu0_rows.c').read_text()
-        self.assertIn('{0x02000014u, 0u, regions_cpu0_0, 0},', rows)
-        self.assertIn('{0x02000040u, 0u, regions_cpu0_1, 0},', rows)
-
     def hole_program(self):
         """PROGRAM with the loop's 0x08 row translated into the copy bank: by default it is a hole."""
         program = [('copy_cpu0_7',) + x[1:] if x[1] == 0x08 else x for x in PROGRAM]
@@ -789,51 +752,29 @@ static const NdsStaticValidation g_validation_two = {0x02000010u, 4u, g_validati
         self.assertNotIn('{0x02000040u,', rows)                   # outside the span: not added
         code = (self.out / 'regions_cpu0_00.c').read_text()
         self.assertIn('authored_cpu0+copy_cpu0_7 arm 0x02000000..0x02000014', code)
-        with self.assertRaises(SystemExit):
-            tool.main(['--package', str(self.src), '--out', str(self.tmp / 'x'), '--counts', str(self.counts),
-                       '--fill-holes', '--merge-banks'])
+
+    def test_fill_holes_only_where_the_banks_agree(self):
+        """A row stays out when the memory snapshot of the region's bank (.bin at the .toml load address) has other
+        bytes there: the two banks then belong to different overlays and are never loaded together."""
+        self.hole_program()
+        image = bytearray(0x48)
+        for _, offset, *_ in PROGRAM:
+            image[offset:offset + 4] = bytes([offset, 0x10, 0xA0, 0xE3])
+        (self.src / 'authored_cpu0.toml').write_text('[program]\nload_address=%d\nsize=%d\n' % (BASE, len(image)))
+        (self.src / 'authored_cpu0.bin').write_bytes(image)
+        filled = self.derive('--fill-holes')
+        self.assertGreater(filled['filled_instructions'], 0)
+        shutil.rmtree(self.out)
+        image[0x08] ^= 0xFF
+        (self.src / 'authored_cpu0.bin').write_bytes(image)
+        receipt = self.derive('--fill-holes')
+        self.assertEqual(receipt['filled_instructions'], 0)
+        self.assertEqual(receipt['rows'], filled['rows'] - 1)
 
     def test_fill_holes_execution_matches(self):
         program = self.hole_program()
         self.run_execution(['--fill-holes'], '(g_cpu.R[15] < 0x02000040u ? regions_cpu0_0 : 0)',
                            ['void regions_cpu0_0(void);'], program)
-
-    def test_join_branches(self):
-        """--join-branches: the copy-bank pair at 0x40 is a separate region by default (bank) and
-        far region; bx lr is not a constant branch, so nothing joins; with the pair's branch target
-        pointing into the loop region they join (one region, same rows)."""
-        default = self.derive()
-        shutil.rmtree(self.out)
-        same = self.derive('--join-branches', '4096')
-        self.assertEqual((same['regions'], same['rows'], same['joined_regions']), (default['regions'], default['rows'], 0))
-        shutil.rmtree(self.out)
-        program = [x if x[1] != 0x44 else (x[0], x[1], 'b 0x02000000', [], [(None, const(BASE))]) for x in PROGRAM]
-        self.counts.write_text('\n'.join(write_bank(self.src, program)) + '\n')
-        default = self.derive()
-        shutil.rmtree(self.out)
-        joined = self.derive('--join-branches', '4096')
-        self.assertEqual(default['regions'], 2)
-        self.assertEqual((joined['regions'], joined['rows'], joined['joined_regions']), (1, default['rows'], 1))
-        self.assertEqual(joined['covered_instructions'], default['covered_instructions'])
-        code = (self.out / 'regions_cpu0_00.c').read_text()
-        self.assertIn('authored_cpu0+copy_cpu0_7 arm 0x02000000..0x02000044', code)
-        self.assertIn('goto L_02000000;', code[code.index('L_02000044: {'):])   # the join's branch is now direct
-        shutil.rmtree(self.out)
-        self.assertEqual(self.derive('--join-branches', '16')['regions'], 2)      # too far apart
-        with self.assertRaises(SystemExit):
-            tool.main(['--package', str(self.src), '--out', str(self.tmp / 'x'), '--counts', str(self.counts),
-                       '--join-branches', '64', '--merge-banks'])
-
-    def test_join_branches_execution_matches(self):
-        program = [x if x[1] != 0x44 else (x[0], x[1], 'b 0x02000000', [], [(None, const(BASE))]) for x in PROGRAM]
-        self.counts.write_text('\n'.join(write_bank(self.src, program)) + '\n')
-        self.run_execution(['--join-branches', '4096'], 'regions_cpu0_0', ['void regions_cpu0_0(void);'], program,
-                           'r0=5 r1=30 r2=30 r3=7')   # bx lr -> 0x40, then b 0x02000000 runs the loop again
-
-    def test_merge_banks_execution_matches(self):
-        """A merged region (bx lr lands on the copy-bank row inside the same region) retires
-        the same trace and ends in the same state as per-instruction code."""
-        self.run_execution(['--merge-banks'], 'regions_cpu0_0', ['void regions_cpu0_0(void);'])
 
     def test_execution_matches_per_instruction(self):
         self.run_execution([], '(g_cpu.R[15] < 0x02000040u ? regions_cpu0_0 : regions_cpu0_1)',
@@ -884,11 +825,11 @@ static const NdsStaticValidation g_validation_two = {0x02000010u, 4u, g_validati
         self.assertIn('        if (runtime_unwinding() && !ivalice_lean_continue()) return;\n        goto L_02000004;', code)
         bx = code[code.index('L_02000014: {'):]
         self.assertIn('if (runtime_unwinding() && !ivalice_block_continue()) return;\n    goto D_0;', bx[:bx.index('}')])
-        plain = tool.lean_safe(['    g_cpu.cpsr |= CPSR_T_BIT;', '    x = bus_read_u32(a); /* call(1) */'])
+        plain = region_code.lean_safe(['    g_cpu.cpsr |= CPSR_T_BIT;', '    x = bus_read_u32(a); /* call(1) */'])
         self.assertTrue(plain)
-        self.assertFalse(tool.lean_safe(['    g_cpu.cpsr = (g_cpu.cpsr & ~0x000000FFu) | (_v & 0x000000FFu);']))
-        self.assertFalse(tool.lean_safe(['    runtime_msr_cpsr(_v, 9u);']))
-        self.assertFalse(tool.lean_safe(['    runtime_coproc_write(15u, 0u, 7u, 0u, 4u, 0u);']))
+        self.assertFalse(region_code.lean_safe(['    g_cpu.cpsr = (g_cpu.cpsr & ~0x000000FFu) | (_v & 0x000000FFu);']))
+        self.assertFalse(region_code.lean_safe(['    runtime_msr_cpsr(_v, 9u);']))
+        self.assertFalse(region_code.lean_safe(['    runtime_coproc_write(15u, 0u, 7u, 0u, 4u, 0u);']))
 
     def compile_run(self, stub, harness, shard_edit=None, name='run'):
         """Build the harness with the derived region shard and the per-instruction banks; stdout.
@@ -904,9 +845,9 @@ static const NdsStaticValidation g_validation_two = {0x02000010u, 4u, g_validati
             assert edited != original, 'mutation did not apply'
             shard.write_text(edited)
         (work / 'runtime_arm.h').write_text(stub)
-        shutil.copy(tool.LEAN_HEADER, work / 'dev_region_lean.h')
+        shutil.copy(region_code.LEAN_HEADER, work / 'dev_region_lean.h')
         for header in ('dev_native_slice.h', 'dev_block_watch.h'):   # pure runtime headers (--tight4 model)
-            shutil.copy(tool.LEAN_HEADER.parent / header, work / header)
+            shutil.copy(region_code.LEAN_HEADER.parent / header, work / header)
         funcs, cases = [], []
         for bank, off, *_ in PROGRAM:
             funcs.append('void %s_dev_%x_arm(void);' % (bank, BASE + off))
@@ -942,10 +883,10 @@ static const NdsStaticValidation g_validation_two = {0x02000010u, 4u, g_validati
                       'ivalice_bus_read32(0x04000100u);', body)
         self.assertIn('    g_cpu.R[5] += ivalice_dev_mem_cycles(0x02100000u, 4u, 0u) + ivalice_dev_refill_cycles(0x02000008u);', body)
         self.assertIn('    bus_write_u32_slow(0x04000000u, g_cpu.R[2]);', body)   # stores: the call bus_write_u32 ends in
-        for call in tool.TIGHT2_CALLS:                                          # no original call is left
+        for call in region_code.TIGHT2_CALLS:                                          # no original call is left
             self.assertNotRegex(body, r'\b%s\(' % call)
-        self.assertEqual(tool.tight2_rewrite('    /* bus_read_u32(x) */', {}), '    /* bus_read_u32(x) */')
-        self.assertEqual(tool.tight2_rewrite('    y = bus_read_u32_slow(x);', {}), '    y = bus_read_u32_slow(x);')
+        self.assertEqual(region_code.tight2_rewrite('    /* bus_read_u32(x) */', {}), '    /* bus_read_u32(x) */')
+        self.assertEqual(region_code.tight2_rewrite('    y = bus_read_u32_slow(x);', {}), '    y = bus_read_u32_slow(x);')
 
     def test_tight2_execution_matches(self):
         if find_compiler() is None:
@@ -1014,13 +955,13 @@ static const NdsStaticValidation g_validation_two = {0x02000010u, 4u, g_validati
         tool.main(['--package', str(self.src), '--out', str(other), '--counts', str(self.counts), '--coverage', '1.0', '--tight2'])
         t2 = (other / 'regions_cpu0_00.c').read_text()
         t2 = t2[t2.index('void regions_cpu0_0(void)'):]
-        for old, new in tool.FLAG_CALLS.items():
+        for old, new in region_code.FLAG_CALLS.items():
             body = body.replace(new + '(', old + '(')
         body = re.sub(r'else \{ const uint64_t _cold = ivalice_cold_pre\((0x[0-9A-F]{8}u), (NDS_ARM9_CODE_K\(0x[0-9A-F]{8}u, [01]\))\); '
                       r'if \(_cold >> 32\) return; (_code_[0-9A-F]{8}) = \(uint32_t\)_cold; \}',
                       lambda m: 'else { if (runtime_should_yield()) return; ++g_insn_count[g_nds_active]; if (g_insn_hook_armed) '
                                 'runtime_insn_slow(); %s = nds_code_numc(%s, %s); }' % (m.group(3), m.group(1), m.group(2)), body)
-        body = body.replace(tool.COLD_CONTINUE_NEW, tool.COLD_CONTINUE_OLD)
+        body = body.replace(region_code.COLD_CONTINUE_NEW, region_code.COLD_CONTINUE_OLD)
         self.assertEqual(body, t2)
         with self.assertRaises(SystemExit):
             tool.main(['--package', str(self.src), '--out', str(self.tmp / 'x'), '--counts', str(self.counts), '--cold'])
@@ -1073,9 +1014,9 @@ static const NdsStaticValidation g_validation_two = {0x02000010u, 4u, g_validati
         self.assertNotIn('ivalice_bus_write16(', body)
         # The rewrite itself: one store only, comments untouched.
         counts = {}
-        self.assertEqual(tool.tight4_rewrite(['    /* bus_write_u32_slow(a, v) */', '    bus_write_u8_slow(a, v);'], counts),
+        self.assertEqual(region_code.tight4_rewrite(['    /* bus_write_u32_slow(a, v) */', '    bus_write_u8_slow(a, v);'], counts),
                          ['    /* bus_write_u32_slow(a, v) */', '    ivalice_bus_write8(a, v);'])
-        self.assertEqual(tool.tight4_rewrite(['    bus_write_u32_slow(a, v); bus_write_u32_slow(b, w);'], counts),
+        self.assertEqual(region_code.tight4_rewrite(['    bus_write_u32_slow(a, v); bus_write_u32_slow(b, w);'], counts),
                          ['    bus_write_u32_slow(a, v); bus_write_u32_slow(b, w);'])
         self.assertEqual(counts, {'bus_write_u8_slow': 1, 'kept': 2})
         # tight2 shards of the same bank equal the tight4 text with the calls restored.
@@ -1167,7 +1108,7 @@ static const NdsStaticValidation g_validation_two = {0x02000010u, 4u, g_validati
         self.assertIn('    runtime_tick(1u);\n    if (runtime_unwinding() && !ivalice_block_continue()) return;\n    goto D_0;',
                       bx[:bx.index('\n    }')])
         # A prologue of another shape keeps the lean form.
-        self.assertIsNone(tool.tight_prologue(['    g_cpu.R[15] = 0x02000000u;', '    ++g_insn_count[g_nds_active];'], BASE, 0))
+        self.assertIsNone(region_code.tight_prologue(['    g_cpu.R[15] = 0x02000000u;', '    ++g_insn_count[g_nds_active];'], BASE, 0))
 
     def test_tight_execution_matches(self):
         if find_compiler() is None:
@@ -1200,7 +1141,7 @@ static const NdsStaticValidation g_validation_two = {0x02000010u, 4u, g_validati
         work = self.tmp / 'run'
         work.mkdir()
         (work / 'runtime_arm.h').write_text(LEAN_STUB)
-        shutil.copy(tool.LEAN_HEADER, work / 'dev_region_lean.h')
+        shutil.copy(region_code.LEAN_HEADER, work / 'dev_region_lean.h')
         funcs, cases = [], []
         for bank, off, *_ in PROGRAM:
             funcs.append('void %s_dev_%x_arm(void);' % (bank, BASE + off))

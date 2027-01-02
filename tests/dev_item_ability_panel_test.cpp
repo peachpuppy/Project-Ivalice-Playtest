@@ -121,8 +121,30 @@ void test_nothing_leaves_the_panel() {
                 const uint32_t below = card[static_cast<size_t>(rim_y * viewer_clan::width + x)];
                 CHECK(below != panel::tag_brown && below != panel::text_gold && below != panel::marked_brown);
             }
-            CHECK(count_colour(card, meter_ground) == 3 * 64 * 5);
+            CHECK(count_colour(card, gauge_rim) == 3 * (2 * 62 + 2 * 6));
         }
+    }
+}
+
+// On the DS the plate of the job covers the lower right part of the gauge. Ours is whole, with a fill of one length, on
+// the panel and on the page of Item Info alone.
+void test_gauges_are_whole() {
+    const viewer_law::Assets assets = wide_letters();
+    for (const int fill : {0, 1, 2, 24, 25, 26, 45, 61, 62}) {
+        const Canvas screen = item_info({{{45}, 30, fill}}, 0);
+        const int fill_pixels = 5 * fill + std::max(fill - 2, 0);
+        viewer_clan::Layout hits;
+        const auto check_gauge = [&](const Canvas& card) {
+            CHECK(count_colour(card, gauge_rim) == 2 * 62 + 2 * 6);
+            CHECK(count_colour(card, gauge_fill) == fill_pixels);
+            CHECK(count_colour(card, gauge_ground) == 62 * 6 - fill_pixels);
+            CHECK(count_colour(card, plate_rim) == 0 && count_colour(card, job_plate) == 0);
+        };
+        check_gauge(draw_panel("W", screen, hits));
+        Canvas page(static_cast<size_t>(viewer_clan::width * viewer_clan::height), untouched);
+        viewer_item_cards::Painter(page, hits, &assets).draw_abilities(screen.data(), {});
+        check_gauge(page);
+        CHECK(count_colour(page, 0x2496a6) == 0 && count_colour(page, 0x2cefb6) == 0);
     }
 }
 
@@ -210,6 +232,7 @@ int main() {
     test_reads_the_abilities_and_the_marked_one();
     test_long_name_takes_two_lines_and_job_moves_beside_it();
     test_item_name_breaks_at_space_and_hyphen();
+    test_gauges_are_whole();
     test_nothing_leaves_the_panel();
     test_mark_of_the_first_ability_leaves_the_word_whole();
     test_click_reaches_the_row();

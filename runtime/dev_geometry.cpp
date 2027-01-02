@@ -40,11 +40,16 @@
 #include "dev_world_map_scene.hpp"
 #include "dev_wide_clip.hpp"
 #include "dev_render_scale.hpp"
+#include "dev_top_rows.hpp"
 #include "dev_scene_room.hpp"
+#include "dev_page_resume.hpp"
 #include "dev_roster_floor.hpp"
 #include "dev_race_pages.hpp"
+#include "dev_field_check.hpp"
+#include "dev_fine_picture.hpp"
 
 #include <memory>
+#include <optional>
 #include <array>
 #include <vector>
 #include <algorithm>
@@ -68,6 +73,7 @@ using dev_geometry::backdrop_ids;
 using dev_geometry::backdrop_mode;
 using dev_geometry::backdrop_refused;
 using dev_geometry::backdrop_widened;
+using dev_geometry::background_strips;
 using dev_geometry::band_undo;
 using dev_geometry::card_of;
 using dev_geometry::config_frames;
@@ -277,14 +283,40 @@ void Semaphore_Post(Semaphore* semaphore, int count) {
 }
 }
 
+// The first rows of the picture being drawn, with the map pieces at the upper edge in step (dev_top_edge.hpp).
+static top_edge::TopRows top_rows;
+
+// The picture without the game's windows, for a battle's Unit Info.
+static dev_geometry::FieldRows field_rows;
+static dev_geometry::FieldCheck field_check;
+
+// The sharper picture for the window, when the player has asked for one.
+static dev_geometry::FinePicture fine_picture;
+
+// All are drawn beside the picture itself and read its pieces and textures.
+static void wait_for_extra_drawings() {
+    top_rows.wait();
+    field_rows.wait();
+    fine_picture.wait();
+}
+
+static void forget_extra_drawings() {
+    top_rows.forget();
+    field_rows.forget();
+    field_check.forget();
+    fine_picture.forget();
+}
+
 extern "C" int dev_geometry_enabled() {
     return 1;
 }
 
 extern "C" void dev_geometry_reset() {
+    forget_extra_drawings();
     machine.reset();
     terrain_preview.reset();
     spell_wings.reset();
+    background_strips.reset();
     list_again.reset();
     geometry_resume::shifted = false;
     geometry_resume::pending = 0;
@@ -318,7 +350,9 @@ extern "C" void dev_geometry_shutdown() {
         rows_report();
         early_report();
         presented_report();
+        field_check.report();
     }
+    forget_extra_drawings();
     machine.reset();
     irq_level = 0;
     fifo_stalled = false;
@@ -814,6 +848,10 @@ extern "C" void dev_geometry_backdrop_report() {
     if (backdrop_mode > 0) {
         std::fprintf(stderr, "DEV_WIDE_BACKDROP widened=%llu refused=%llu\n", backdrop_widened, backdrop_refused);
     }
+    if (background_strips.sky_pictures || background_strips.cloud_pictures || background_strips.other_pictures) {
+        std::fprintf(stderr, "DEV_WIDE_BACKGROUND sky=%llu clouds=%llu other=%llu\n", background_strips.sky_pictures,
+                     background_strips.cloud_pictures, background_strips.other_pictures);
+    }
     if (parchment_frames) {
         std::fprintf(stderr, "DEV_WIDE_MENU_FILL frames=%u\n", parchment_frames);
     }
@@ -884,14 +922,12 @@ extern "C" void dev_geometry_set_guest_ram(const uint8_t* main_ram) {
     guest_ram = main_ram;
 }
 
-extern "C" void dev_geometry_set_hidden_ui(const int* rects, int count) {
-    dev_geometry::set_hidden_ui(rects, count);
-}
-
 extern "C" void dev_geometry_set_presented_ui(int request) {
     const int mode = scene_room::mode_of(request);
-    presented_ui_mode = (mode >= 1 && mode <= 3) || mode == dev_bare_scene_mode ? mode : 0;
+    const bool is_known = (mode >= 1 && mode <= 3) || mode == dev_bare_scene_mode || mode == dev_battle_unit_mode;
+    presented_ui_mode = is_known ? mode : 0;
     presented_room = mode == 1 ? scene_room::room_of(request) : scene_room::Room{};
+    geometry_resume::page_request = scene_room::pack(presented_ui_mode, presented_room);
 }
 
 extern "C" int dev_geometry_presented_mode(void) {
@@ -974,6 +1010,11 @@ static void lay_out_normal_picture(melonDS::GPU3D& gpu, bool swapped) {
     find_full_picture(gpu, machine->GPU);
     update_title(gpu);
     widen_backdrop(gpu, spell_wings);
+    if (is_backdrop_wanted()) {
+        background_strips.install(gpu, guest_ram, swapped, [](const melonDS::Polygon& layer, int side) {
+            return spell_wings.enabled() && dev_wide_effect::SpellWings::is_layer(layer, side);
+        });
+    }
     menu_seen = false;
     menu_backdrop_count = 0;
     // The menu backdrop is stretched every frame (like the battle backdrop) so the
@@ -1005,10 +1046,43 @@ static void render_extra_pictures(melonDS::GPU3D& gpu) {
         presented_valid = false;
         presented_rows_mode = 0;
         has_rows_under_help = false;
+        field_rows.forget();
         return;
     }
-    render_presentation(gpu, machine->GPU);
+    render_presentation(gpu, machine->GPU, field_rows);
     render_page_under_help(gpu, machine->GPU);
+}
+
+// The list for the sharper picture: the same pieces as in the DS-sized one that the window shows.
+static void take_fine_picture(melonDS::GPU3D& gpu) {
+    const int mode = presented_rows_mode;
+    const bool has_other_list = mode == dev_full_picture_mode || mode == dev_bare_scene_mode;
+    if (!fine_picture.is_wanted() || is_scene_drawn() || has_other_list || gpu.GetRenderWidth() != normal_width) {
+        fine_picture.drop_unfinished();
+        return;
+    }
+    std::optional<dev_geometry::ListWithoutWindows> shown_list;
+    if (field_rows.has_picture(normal_width)) {
+        shown_list.emplace(gpu);
+    }
+    fine_picture.take(machine->GPU, normal_width);
+}
+
+// Call it right after the picture itself has been started: the texture memory is then the one that belongs to it.
+static void start_extra_drawings(const melonDS::GPU3D& gpu) {
+    field_rows.start(machine->GPU);
+    fine_picture.start(machine->GPU);
+    field_check.start(machine->GPU, field_rows.has_picture(gpu.GetRenderWidth()));
+    const bool is_ordinary_picture = !is_scene_drawn() && !full_picture_print && presented_rows_mode == 0;
+    if (normal_width > 256u && is_ordinary_picture && gpu.RenderingEnabled && !gpu.AbortFrame) {
+        top_rows.start(machine->GPU, gpu.GetRenderWidth());
+    } else {
+        top_rows.forget();
+    }
+}
+
+extern "C" const uint32_t* dev_geometry_top_rows_in_step(unsigned width, unsigned* rows) {
+    return top_rows.finish(width, rows);
 }
 
 // Temporary pieces belong to one picture. Restore the game's list before VBlank can reuse it.
@@ -1021,6 +1095,7 @@ static void swap_and_lay_out_picture(melonDS::GPU3D& gpu) {
         added_piece_count = 0;
     }
     band_undo.restore();
+    background_strips.restore(gpu);
     terrain_preview.restore(gpu);
 
     // VBlank consumes the flush request. Keep the swap and display flags from before the call.
@@ -1044,27 +1119,49 @@ static void swap_and_lay_out_picture(melonDS::GPU3D& gpu) {
     }
 }
 
+// A state is saved after line 192 has started the next picture. The game's rows of it are in the state, but not the
+// second drawing behind our page. So after a load that picture is drawn again at line 215, with its page.
+static bool lacks_loaded_page;
+
+static bool must_redraw_loaded_page() {
+    const bool must_redraw = lacks_loaded_page && presented_ui_mode;
+    lacks_loaded_page = false;
+    if (must_redraw) {
+        presented_frame_room = presented_room;
+    }
+    return must_redraw;
+}
+
 static void begin_vblank(melonDS::GPU3D& gpu) {
+    wait_for_extra_drawings();
+    field_check.finish(machine->GPU);
     if (waits_at_vblank()) {
         gpu.VCount144(machine->GPU);
     }
     rows_check();
+    fine_picture.finish(dev_geometry_wide_line);
+    fine_picture.read_request();
     presented_frame_room = presented_room;
+    lacks_loaded_page = false;
     swap_and_lay_out_picture(gpu);
     if (early_3d_start()) {
         render_extra_pictures(gpu);
+        take_fine_picture(gpu);
         render_3d_frame(gpu, machine->GPU);
+        start_extra_drawings(gpu);
         early_started = true;
         ++early_frames;
     } else {
         presented_valid = false;
         presented_rows_mode = 0;
+        field_rows.forget();
     }
 }
 
 // A remap can change the generation without changing the texture or palette bytes.
 static bool keep_early_picture(melonDS::GPU3D& gpu) {
     early_started = false;
+    const bool needs_page = must_redraw_loaded_page();
     const uint64_t generation = nds_vram_texture_generation();
     bool can_keep = machine->GPU.FrozenTextureViews ||
                     (generation == texture_generation && generation == palette_generation);
@@ -1074,7 +1171,7 @@ static bool keep_early_picture(melonDS::GPU3D& gpu) {
         can_keep = true;
         ++early_same;
     }
-    if (can_keep) {
+    if (can_keep && !needs_page) {
         ++early_kept;
         constexpr int check_mode = 2; // IVALICE_DEV_3D_START=check in early_3d_start()
         if (early_3d_start() == check_mode) {
@@ -1082,7 +1179,10 @@ static bool keep_early_picture(melonDS::GPU3D& gpu) {
         }
         return true;
     }
+    field_rows.forget(); // ends soon: nobody will see these
+    fine_picture.drop_unfinished();
     gpu.VCount144(machine->GPU); // let the early frame finish before replacing it
+    top_rows.wait();
     ++early_rerendered;
     return false;
 }
@@ -1101,7 +1201,9 @@ static void render_at_line_215(melonDS::GPU3D& gpu) {
         }
     }
     render_extra_pictures(gpu);
+    take_fine_picture(gpu);
     render_3d_frame(gpu, machine->GPU);
+    start_extra_drawings(gpu);
 }
 
 extern "C" void dev_geometry_raster(unsigned y) {
@@ -1121,6 +1223,49 @@ extern "C" void dev_geometry_raster(unsigned y) {
     }
 }
 
+// Equipment Help keeps a clean roster while the renderer catches up. Locate its selection
+// crystal on the restored list, before the window moves any pieces.
+static void restore_help_crystal(const melonDS::GPU3D& gpu, int side_columns) {
+    auto& background = job_resume::transition.background;
+    if (background.under_help.empty()) {
+        return;
+    }
+    constexpr unsigned lower_screen = 1;
+    const auto* lower = dev_video_presented_screen(lower_screen);
+    for (unsigned i = 0; i < gpu.RenderNumPolygons; ++i) {
+        const auto* piece = gpu.RenderPolygonRAM[i];
+        if (piece && !piece->Degenerate && piece->NumVertices &&
+            dev_geometry::nearest_depth(*piece) < dev_geometry::ui_layer_depth) {
+            background.observe_pointer(card_of(piece, side_columns), piece->TexParam, lower);
+        }
+    }
+}
+
+std::vector<uint32_t> dev_geometry_save_cards() {
+    const dev_ui::LastPicture* before = list_again.memory_before();
+    if (!before || before->count <= 0) {
+        return {};
+    }
+    constexpr size_t card_words = page_resume::words_in<dev_ui::RememberedCard>;
+    std::vector<uint32_t> words(static_cast<size_t>(before->count) * card_words);
+    std::memcpy(words.data(), before->cards.data(), words.size() * sizeof(uint32_t));
+    return words;
+}
+
+static void load_cards(const std::vector<uint32_t>& words) {
+    constexpr size_t card_words = page_resume::words_in<dev_ui::RememberedCard>;
+    static_assert(card_words * sizeof(uint32_t) == sizeof(dev_ui::RememberedCard));
+    static_assert(std::is_trivially_copyable_v<dev_ui::RememberedCard>);
+    const size_t count = words.size() / card_words;
+    if (words.size() % card_words != 0 || count > last_picture.cards.size()) {
+        return;
+    }
+    if (count) {
+        std::memcpy(static_cast<void*>(last_picture.cards.data()), words.data(), words.size() * sizeof(uint32_t));
+    }
+    last_picture.count = static_cast<int>(count);
+}
+
 // A texture change can replace the finished rows at line 215. The saved list has the game's
 // coordinates, so remember them before placing it again, just as for a picture without a swap.
 static void restore_hud() {
@@ -1133,10 +1278,16 @@ static void restore_hud() {
     const unsigned extra = (normal_width - 256u) / 2u;
     forget_layout();
     const bool shifted = (flags & geometry_resume::placed) != 0;
-    // The saved polygon list has its original edges. The Jobs floor needs its side tiles
+    // The saved polygon list has its original edges. The Jobs floor and the scene behind a page need their side tiles
     // again even though this picture has no shifted battle controls.
-    if (shifted || job_resume::transition.has_roster_picture()) {
+    lacks_loaded_page = dev_video_restored_request() != 0;
+    const bool has_floor = dev_video_restored_floor().any() || job_resume::transition.has_roster_picture();
+    if (shifted || lacks_loaded_page || has_floor) {
         auto& gpu = device();
+        if (shifted) {
+            load_cards(geometry_resume::cards);
+        }
+        restore_help_crystal(gpu, static_cast<int>(extra));
         list_again.swapped(gpu.RenderPolygonRAM.data(), gpu.RenderNumPolygons, false, gpu.RenderingEnabled,
                            last_picture);
         ui_shift = shifted ? extra : 0u;
@@ -1147,8 +1298,14 @@ static void restore_hud() {
 }
 
 extern "C" void dev_geometry_snapshot(DevSnap* snap) {
+    wait_for_extra_drawings();
     save_or_load_device(snap);
     if (!dev_snap_saving(snap)) {
+        forget_extra_drawings();
+        presented_valid = false; // it shows the scene before the load
+        presented_rows_mode = 0;
+        lacks_loaded_page = false;
+        floor_pieces = dev_video_restored_floor(); // stays until a picture is drawn: the game may stand still
         restore_hud();
     }
 }
@@ -1225,11 +1382,18 @@ extern "C" const uint32_t* dev_geometry_wide_line(int y) {
     if (y < 0 || y >= 192) {
         dev_fail("invalid geometry scanline");
     }
+    if (field_rows.has_picture(device().GetRenderWidth())) {
+        return field_rows.row(y);
+    }
     if (presented_valid &&
         presented_rows.size() == static_cast<size_t>(device().GetRenderWidth()) * 192u) { // roster-only presentation
         return presented_rows.data() + static_cast<size_t>(y) * device().GetRenderWidth();
     }
     return device().GetLine(y) + normal_offset();
+}
+
+extern "C" int dev_geometry_wide_rows_come_last() {
+    return field_rows.has_picture(device().GetRenderWidth());
 }
 
 extern "C" void dev_geometry_xpos(uint16_t value) {
@@ -1241,7 +1405,8 @@ extern "C" uint16_t dev_geometry_get_xpos() {
 }
 
 extern "C" unsigned dev_geometry_polygons() {
-    return terrain_preview.guest_count(spell_wings.guest_count(device().RenderNumPolygons));
+    return terrain_preview.guest_count(
+        background_strips.guest_count(spell_wings.guest_count(device().RenderNumPolygons)));
 }
 
 extern "C" int dev_geometry_perspective() {
@@ -1288,36 +1453,46 @@ extern "C" int dev_geometry_peek_toon(uint32_t address, uint8_t* value) {
 // snapshot are still the ones that picture was drawn from, and every row is finished.
 static dev_render_scale::Renderer scaled_3d;
 static unsigned long long scaled_refused[dev_render_scale::REFUSE_COUNT], scaled_checked, scaled_check_diffs;
-static void scaled_tile_setting() {
-    static bool done = false;
-    if (done) {
-        return;
-    }
-    done = true;
+static void read_scaled_settings(dev_render_scale::Renderer& renderer) {
     // IVALICE_DEV_RENDER_SCALE_TILE=WxH (diagnostic): smaller tiles, to test the seams.
     if (const char* text = std::getenv("IVALICE_DEV_RENDER_SCALE_TILE"); text && *text) {
         int width = 0, height = 0;
         if (std::sscanf(text, "%dx%d", &width, &height) != 2 || width < 8 || height < 8) {
             dev_fail("IVALICE_DEV_RENDER_SCALE_TILE must be WxH");
         }
-        scaled_3d.set_tile(width, height);
+        renderer.set_tile(width, height);
     }
     // IVALICE_DEV_SPRITE_PACK=<file>.ivsp: hand-made high-resolution unit art, drawn only in the scaled picture.
     if (const char* text = std::getenv("IVALICE_DEV_SPRITE_PACK"); text && *text) {
-        if (!scaled_3d.load_pack(text)) {
-            std::fprintf(stderr, "DEV_SPRITE_PACK error=%s\n", scaled_3d.pack_error().c_str());
+        if (!renderer.load_pack(text)) {
+            std::fprintf(stderr, "DEV_SPRITE_PACK error=%s\n", renderer.pack_error().c_str());
             dev_fail("IVALICE_DEV_SPRITE_PACK could not be loaded");
         }
-        std::fprintf(stderr, "DEV_SPRITE_PACK entries=%zu\n", scaled_3d.pack_entries());
+        std::fprintf(stderr, "DEV_SPRITE_PACK entries=%zu\n", renderer.pack_entries());
+    }
+}
+
+static void scaled_settings() {
+    static bool is_done = false;
+    if (!is_done) {
+        is_done = true;
+        fine_picture.drop_unfinished();
+        read_scaled_settings(scaled_3d);
+        read_scaled_settings(fine_picture.renderer);
     }
 }
 
 extern "C" const uint32_t* dev_geometry_scaled_frame(unsigned scale, unsigned* width, unsigned* height,
                                                      unsigned* refused) {
+    wait_for_extra_drawings(); // art of a sprite pack is lent to the texture memory while the finer picture is drawn
     if (!machine || scale < 1 || scale > 4) {
         return nullptr;
     }
-    scaled_tile_setting();
+    std::optional<dev_geometry::ListWithoutWindows> shown_list;
+    if (field_rows.has_picture(device().GetRenderWidth())) {
+        shown_list.emplace(device());
+    }
+    scaled_settings();
     unsigned refusal = 0;
     const uint32_t* frame = scaled_3d.render(machine->GPU, device().GetRenderWidth(), scale, &refusal);
     if (refused) {
@@ -1334,6 +1509,21 @@ extern "C" const uint32_t* dev_geometry_scaled_frame(unsigned scale, unsigned* w
         *height = scaled_3d.height();
     }
     return frame;
+}
+
+extern "C" const uint32_t* dev_geometry_finished_fine_picture(unsigned scale, const uint32_t** rows) {
+    scaled_settings();
+    *rows = nullptr;
+    if (fine_picture.renderer.pack_entries()) { // FinePicture cannot draw these (diagnostic, one picture early)
+        unsigned width = 0, height = 0, refused = 0;
+        return dev_geometry_scaled_frame(scale, &width, &height, &refused);
+    }
+    fine_picture.ask(scale);
+    if (!fine_picture.has_finished(normal_width, scale)) {
+        return nullptr;
+    }
+    *rows = fine_picture.finished_rows();
+    return fine_picture.finished_pixels();
 }
 
 extern "C" unsigned long long dev_geometry_scaled_check() {

@@ -1,6 +1,7 @@
 #pragma once
 // The unit that our pages show, its equipment and the item beside it, with their names in the player's language. The
 // names come from the game's own lists in the memory. First part of the tracker (dev_unit_tracker.hpp).
+#include "dev_unit_ability_lines.hpp"
 #include "dev_unit_record.hpp"
 #include "dev_window_law.hpp" // the game's text with the signs of the elements
 #include <array>
@@ -15,8 +16,11 @@ struct UnitTexts {
     std::array<Item, equipment_slots> equipment{}; // what the unit wears, with names
     Item shown;                                    // the item the game shows (of the slot or of the list)
     char name[viewer_shop::name_cap]{}, job_name[viewer_shop::name_cap]{};
-    // The names of the two sets of A-Abilities, of the R-Ability and of the P-Ability; "" = none.
+    // The names in the unit's four slots: two sets of A-Abilities, the R-Ability and the P-Ability; "" = none.
     std::array<std::array<char, viewer_shop::name_cap>, 4> ability_line{};
+    // The lines of ABILITIES in the order of the game's page, four or five, and the name of each; "" = an empty slot.
+    AbilityLines abilities = ability_lines({});
+    std::array<std::array<char, viewer_shop::name_cap>, AbilityLines::max_count> ability_name{};
     // What an item does besides its values ("Immune: Stone"). The window sets the list of these texts.
     const std::vector<std::string>* effect_texts = nullptr;
     static constexpr int effect_cap = 64;
@@ -49,16 +53,41 @@ struct UnitTexts {
         read_effect(memory);
         read_unit_name(memory);
         copy_name(memory, text.job_names, unit.job, job_name);
-        const std::array<int, 4> abilities{unit.a_ability_set_1, unit.a_ability_set_2, unit.r_ability, unit.p_ability};
-        for (size_t i = 0; i < abilities.size(); ++i) {
+        const std::array<int, 4> slots{unit.a_ability_set_1, unit.a_ability_set_2, unit.r_ability, unit.p_ability};
+        for (size_t i = 0; i < slots.size(); ++i) {
             ability_line[i][0] = 0;
-            if (abilities[i]) {
-                copy_name(memory, i < 2 ? set_names : text.ability_names, abilities[i], ability_line[i].data());
+            if (slots[i]) {
+                copy_name(memory, i < 2 ? set_names : text.ability_names, slots[i], ability_line[i].data());
+            }
+        }
+        read_abilities(memory);
+    }
+
+    // Has every line with something in it got its name?
+    bool has_ability_names() const {
+        for (size_t i = 0; i < abilities.count; ++i) {
+            if (abilities.line[i].number && !ability_name[i][0]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+private:
+    void read_abilities(const Ram& memory) {
+        abilities = ability_lines(unit);
+        for (auto& name : ability_name) {
+            name[0] = 0;
+        }
+        for (size_t i = 0; i < abilities.count; ++i) {
+            const AbilityLine& line = abilities.line[i];
+            const uint32_t names = line.kind == AbilityKind::action_set ? set_names : text.ability_names;
+            if (line.number) {
+                copy_name(memory, names, line.number, ability_name[i].data());
             }
         }
     }
 
-private:
     void copy_name(const Ram& memory, uint32_t list, int id, char* to) const {
         viewer_shop::decode(memory, text.charset, list, id, to, viewer_shop::name_cap);
     }

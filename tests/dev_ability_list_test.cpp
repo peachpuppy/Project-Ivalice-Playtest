@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 #include <vector>
 
 using namespace viewer_ability_list;
@@ -129,7 +130,139 @@ static void test_card_shows_the_accents_of_the_first_name() {
     }
 }
 
+// ---- Low letters: their tails reach into the half of the cell that holds the sign or the bar -------------------------
+
+constexpr uint32_t star = 0xf3db71, star_edge = 0x182882, bar = 0x28b292;
+
+// The last strokes of a name as the font has them: the row before the last, the last row, and the row below the line.
+struct LowLetter {
+    const char* rows[3];
+};
+constexpr LowLetter low_letters[] = {
+    {{"..###", "....#", "..##."}}, // g
+    {{"..###", "....#", "....#"}}, // q
+    {{".###.", ".#...", ".#..."}}, // p
+    {{"...#.", "..#..", ".#..."}}, // y
+    {{"..#..", "..#..", ".#..."}}, // j
+    {{".###.", "..#..", ".##.."}}, // the cedilla
+};
+
+// Draws a word that ends in this low letter, with the dark line the game puts around every stroke.
+static void add_low_letter(Screen& screen, const LowLetter& low, int x, int cell) {
+    const int y = top + cell * 2 * line;
+    std::vector<std::pair<int, int>> strokes;
+    for (int row = 3; row < 10; ++row) {
+        strokes.push_back({x - 4, y + row}); // the letter before
+    }
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; low.rows[row][column]; ++column) {
+            if (low.rows[row][column] == '#') {
+                strokes.push_back({x + column, y + 10 + row});
+            }
+        }
+    }
+    for (const auto& [stroke_x, stroke_y] : strokes) {
+        screen.fill(stroke_x - 1, stroke_y - 1, 3, 3, shadow);
+    }
+    for (const auto& [stroke_x, stroke_y] : strokes) {
+        screen.fill(stroke_x, stroke_y, 1, 1, letter);
+    }
+}
+
+// The sign lies over the name. Its star has a tip of three columns in the row below the line, and five in the next.
+static void add_sign(Screen& screen, int column_x, int cell) {
+    const int y = top + cell * 2 * line + line, tip_x = column_x + 23;
+    screen.fill(tip_x, y, 3, 1, star_edge);
+    screen.fill(tip_x + 1, y, 1, 1, star);
+    screen.fill(tip_x - 1, y + 1, 5, 1, star);
+    screen.fill(column_x + 19, y + 2, 60, 7, star);
+}
+constexpr int sign_width = 60;
+
+// An AP bar begins one row lower than the star.
+static void add_bar(Screen& screen, int column_x, int cell) {
+    screen.fill(column_x + 10, top + cell * 2 * line + line + 1, 80, 8, bar);
+}
+
+static bool is_same_part(const uint32_t* list, int at_x, int at_y, const Screen& wanted, int x, int y, int w, int h) {
+    for (int row = 0; row < h; ++row) {
+        for (int column = 0; column < w; ++column) {
+            const uint32_t seen = list[(at_y + row) * pitch + at_x + column];
+            if (seen != wanted.pixels[static_cast<size_t>((y + row) * pitch + x + column)]) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Wherever the tail stands, over the star's tip or beside it: the name is whole, the sign is whole, both on one line.
+static void test_low_letters_beside_the_sign_and_the_bar() {
+    constexpr int word_width = 12, part_rows = line + tail_rows;
+    for (const LowLetter& low : low_letters) {
+        for (int x = left_column + 6; x < left_column + 60; ++x) {
+            for (const bool has_sign : {true, false}) {
+                Screen name_alone, mark_alone, screen;
+                add_low_letter(name_alone, low, x, 0);
+                add_low_letter(screen, low, x, 0);
+                for (Screen* one : {&mark_alone, &screen}) {
+                    has_sign ? add_sign(*one, left_column, 0) : add_bar(*one, left_column, 0);
+                }
+                std::vector<uint32_t> memory;
+                const uint32_t* list = compose(screen.pixels.data(), memory);
+                CHECK(list == memory.data());
+                CHECK(is_same_part(list, name_x - 1, top, name_alone, x - 6, top, word_width, part_rows));
+                const int width = has_sign ? sign_width : 80;
+                const int mark_x = left_column + (has_sign ? 19 : 10);
+                CHECK(is_same_part(list, marks_end_x - width, top, mark_alone, mark_x, top + line, width, line));
+                const int marks = has_sign ? count_of(mark_alone.pixels.data(), top, 24, star) : 80 * 8;
+                CHECK(count_of(list, top, height - top, has_sign ? star : bar) == marks);
+            }
+        }
+    }
+}
+
+// Every ability of a page has its own line, whatever their number, also when all names have low letters.
+static void test_one_line_for_each_ability() {
+    const LowLetter& low = low_letters[2];
+    for (int count = 1; count <= abilities_on_a_page; ++count) {
+        Screen screen, tail;
+        for (int i = 0; i < count; ++i) {
+            const int x = i % 2 ? right_column : left_column;
+            add_low_letter(screen, low, x + 24, i / 2);
+            add_sign(screen, x, i / 2);
+        }
+        add_low_letter(tail, low, left_column + 24, 0);
+        std::vector<uint32_t> memory;
+        const uint32_t* list = compose(screen.pixels.data(), memory);
+        CHECK(list == memory.data());
+        for (int i = 0; i < count; ++i) {
+            CHECK(is_same_part(list, name_x - 1, top + i * line_height + 2, tail, left_column + 18, top + 2, 12, 12));
+        }
+    }
+}
+
+// While the page comes or goes its colours are darker. Letter and sign are told apart all the same.
+static void test_low_letter_in_a_fade() {
+    Screen screen;
+    add_low_letter(screen, low_letters[0], left_column + 22, 0);
+    add_sign(screen, left_column, 0);
+    std::vector<uint32_t> bright_memory, dark_memory;
+    const uint32_t* bright = compose(screen.pixels.data(), bright_memory);
+    const auto darker = [](uint32_t pixel) { return pixel >> 1 & 0x7f7f7fu; };
+    Screen dark = screen;
+    std::transform(dark.pixels.begin(), dark.pixels.end(), dark.pixels.begin(), darker);
+    const uint32_t* list = compose(dark.pixels.data(), dark_memory);
+    CHECK(list == dark_memory.data());
+    for (int i = top * pitch; i < height * pitch; ++i) {
+        CHECK(list[i] == darker(bright[i]));
+    }
+}
+
 int main() {
+    test_low_letters_beside_the_sign_and_the_bar();
+    test_one_line_for_each_ability();
+    test_low_letter_in_a_fade();
     test_accent_stays_with_its_letter();
     test_accent_of_the_first_names();
     test_card_shows_the_accents_of_the_first_name();

@@ -184,7 +184,7 @@ int main(int argc,char** argv){
             HGDIOBJ old=SelectObject(dc,font);
             fill(dc,{98,98,604,104},RGB(200,170,90));fill(dc,{100,100,600,100},RGB(20,24,36));
             SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(240,230,200));
-            draw_text(dc,{100,100,600,100},RGB(20,24,36),L"I / R3 — Info  State saved",RECT{100,100,700,200},DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+            draw_text(dc,{100,100,600,100},RGB(20,24,36),L"I / R3 — DS screens  State saved",RECT{100,100,700,200},DT_CENTER|DT_VCENTER|DT_SINGLELINE);
             SelectObject(dc,old);DeleteObject(font);
             // keyed sprite block: GDI reference = per-pixel copy of non-zero pixels.
             const auto sprite=pattern(64,48,91);
@@ -242,10 +242,10 @@ int main(int argc,char** argv){
         };
         for(const Case& c:cases){
             window.layout=c.layout?viewer_layout::parse(c.layout,c.wide):viewer_layout::Options{};
-            window.layout.info=c.info;window.wide_mode=c.wide;
+            window.layout.info=c.info;
             if(c.fine){window.fine_pixels=fine;window.fine_w=512;window.fine_h=384;}else window.fine_w=0;
             const RECT area{0,0,c.w,c.h};
-            const viewer_layout::Rect box=single_screen(&window)?layout_box(&window,area):viewer_layout::Rect{0,0,c.w,c.h};
+            const viewer_layout::Rect box=single_screen(&window)?layout_box(&window,area.right,area.bottom):viewer_layout::Rect{0,0,c.w,c.h};
             both(gpu,measure,c.name,c.w,c.h,box,[&](Canvas& dc){
                 if(single_screen(&window))compose_single(&window,dc,RECT{0,0,box.w,box.h});
                 else compose_stacked(&window,dc,area);

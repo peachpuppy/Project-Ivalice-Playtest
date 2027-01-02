@@ -38,14 +38,23 @@ struct FakeBiddingCard {
     template <class... Anything> void draw_transition(const Anything&...) {}
 };
 
+// Unit Info in a battle (dev_battle_unit_view.hpp).
+struct FakeBattleUnit {
+    bool is_open = false;
+    bool is_shown = false;
+    bool native_pair = false;
+
+    bool is_visible() const { return is_shown; }
+    void forget() { *this = {}; }
+};
+
 struct FakeWindow {
+    FakeBattleUnit battle_unit;
     viewer_layout::Options layout{};
-    bool wide_mode = true;
     uint64_t frames = 0;
     const uint8_t* guest_ram = nullptr;
     struct { viewer_hud::Page page = viewer_hud::Page::other; } hud;
 
-    bool auction_bidding_enabled = true;
     bool auction_preview_logged = false;
     bool auction_trace = false;
     bool last_input_pad = false;
@@ -133,7 +142,13 @@ void test_card_key_opens_the_law_card_or_the_clan_page() {
     card_key(&window); // closing leaves a click alone
     CHECK(!window.clan_page.open && window.cancelled_clicks == 1);
 
+    window.layout.info = true;
+    card_key(&window);
+    CHECK(!window.clan_page.open && window.cancelled_clicks == 1);
     window.hud.page = viewer_hud::Page::battle;
+    card_key(&window);
+    CHECK(window.law_switches == 0);
+    window.layout.info = false;
     card_key(&window);
     CHECK(window.law_switches == 1 && !window.clan_page.open);
 
@@ -143,9 +158,36 @@ void test_card_key_opens_the_law_card_or_the_clan_page() {
     CHECK(window.law_switches == 1 && !window.clan_page.open);
 }
 
+// A Clan ledger needs its chosen title, but no pixels. Accept both the old record and the one-word record.
+void test_line_of_the_clan_menu_comes_back_with_a_saved_state() {
+    struct {
+        struct { bool clan_open = true; } hud;
+        int clan_row = -1;
+    } window;
+    constexpr uint64_t frame = 50;
+    constexpr size_t sheet_pixels = 256 * 192;
+    const std::vector<uint32_t> screen(sheet_pixels);
+    for (const size_t extra : {size_t{0}, sheet_pixels}) {
+        page_resume::Words words(1 + extra, 0x123456);
+        words.front() = 6;
+        page_resume::record.remember(page_resume::Kind::clan_ledger, frame, std::move(words));
+        std::vector<uint32_t> scene;
+        page_resume::record.append(scene, frame);
+        CHECK(page_resume::record.read(scene.data(), scene.size() * sizeof(uint32_t), frame) == 0);
+        window.clan_row = -1;
+        follow_clan_home(&window, screen.data(), screen.data(), frame + 1);
+        CHECK(window.clan_row == 6);
+        scene.clear();
+        page_resume::record.append(scene, frame + 1);
+        CHECK(page_resume::record.read(scene.data(), scene.size() * sizeof(uint32_t), frame + 1) == 0);
+        CHECK(page_resume::record.take(page_resume::Kind::clan_ledger, frame + 1) == page_resume::Words{6});
+    }
+}
+
 } // namespace
 
 int main() {
+    test_line_of_the_clan_menu_comes_back_with_a_saved_state();
     test_click_ends_when_the_auction_page_changes();
     test_last_auction_card_fades_with_the_game();
     test_auction_ends_when_a_save_state_is_loaded();

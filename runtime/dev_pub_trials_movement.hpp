@@ -146,6 +146,19 @@ struct MovingPage {
             canvas.clear();
         }
     }
+
+    // Current Quests comes back while the trial's page still goes away: its card lies over the page. In both pictures
+    // an open pixel has the same colour.
+    void lay_over(const std::vector<uint32_t>& card) {
+        if (!movement.is_moving() || card.size() != canvas.size()) {
+            return;
+        }
+        for (size_t i = 0; i < card.size(); ++i) {
+            if (card[i] != opening_colour) {
+                canvas[i] = card[i];
+            }
+        }
+    }
 };
 
 } // namespace viewer_pub_trials

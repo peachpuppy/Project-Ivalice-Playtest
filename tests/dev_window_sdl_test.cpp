@@ -1,6 +1,22 @@
 /* Authored display, input and audio only, using SDL's dummy devices. Including
  * the adapter tests actual event/composition paths without exposing test APIs. */
+#include <SDL.h>
+#include <chrono>
+#include <thread>
+// A screen on which showing a picture waits for the next refresh. Zero: SDL's dummy screen, which never waits.
+static std::chrono::microseconds authored_refresh{0};
+static unsigned shown_pictures=0;
+static void show_on_authored_screen(SDL_Renderer* renderer) {
+    ++shown_pictures;
+    SDL_RenderPresent(renderer);
+    if(authored_refresh.count()==0)return;
+    using Clock=std::chrono::steady_clock;
+    const auto refresh=std::chrono::duration_cast<Clock::duration>(authored_refresh);
+    std::this_thread::sleep_until(Clock::time_point((Clock::now().time_since_epoch()/refresh+1)*refresh));
+}
+#define SDL_RenderPresent show_on_authored_screen
 #include "../runtime/dev_window_sdl.cpp"
+#undef SDL_RenderPresent
 #include "../runtime/dev_geometry.h"
 #include "item_list_picture.hpp"
 #include <memory>
@@ -73,6 +89,44 @@ void check_fast_forward_disconnect(DevWindow* window) {
     key(window, SDL_SCANCODE_TAB, false);
     CHECK(window->pacing.mode == Pacing::Mode::resume);
 }
+// A maximized window that was minimized can come back without the event RESTORED. It must not stay deaf and silent.
+void check_back_from_minimized(DevWindow* window) {
+    const auto send = [&](Uint8 what) {
+        SDL_Event event{};
+        event.type = SDL_WINDOWEVENT;
+        event.window.windowID = SDL_GetWindowID(window->handle);
+        event.window.event = what;
+        handle_event(window, event);
+    };
+    for (const Uint8 way_back : {SDL_WINDOWEVENT_RESTORED, SDL_WINDOWEVENT_MAXIMIZED, SDL_WINDOWEVENT_FOCUS_GAINED}) {
+        send(SDL_WINDOWEVENT_FOCUS_LOST);
+        send(SDL_WINDOWEVENT_MINIMIZED);
+        CHECK(!viewer_active(window));
+        send(way_back);
+        send(SDL_WINDOWEVENT_FOCUS_GAINED);
+        CHECK(viewer_active(window) && audio_audible(window));
+    }
+}
+// A finger that rests on R2 right at the threshold must not switch fast-forward, and with it the sound, on and off.
+void check_resting_trigger(DevWindow* window) {
+    constexpr SDL_JoystickID controller_id = 47;
+    window->controllers.push_back({nullptr, controller_id, 0});
+    const auto squeeze = [&](int value) {
+        SDL_Event trigger{};
+        trigger.type = SDL_CONTROLLERAXISMOTION;
+        trigger.caxis.which = controller_id;
+        trigger.caxis.axis = SDL_CONTROLLER_AXIS_TRIGGERRIGHT;
+        trigger.caxis.value = static_cast<Sint16>(value * 128);
+        handle_event(window, trigger);
+    };
+    squeeze(32);
+    CHECK(window->pacing.mode == Pacing::Mode::fast_forward);
+    squeeze(28);
+    CHECK(window->pacing.mode == Pacing::Mode::fast_forward);
+    squeeze(0);
+    CHECK(window->pacing.mode == Pacing::Mode::resume);
+    window->controllers.pop_back();
+}
 void check_input(DevWindow* window) {
     focus(window,true);window->frames=10;
     key(window,SDL_SCANCODE_Z,true);key(window,SDL_SCANCODE_A,true);
@@ -123,6 +177,8 @@ void check_input(DevWindow* window) {
     window->controllers.clear();focus(window,true);
     CHECK(window->keys[SDL_SCANCODE_TAB]==0 && window->keys[SDL_SCANCODE_ESCAPE]==0);
     check_fast_forward_disconnect(window);
+    check_resting_trigger(window);
+    check_back_from_minimized(window);
     // Esc: a short press never closes; releasing cancels; a held Esc closes.
     key(window,SDL_SCANCODE_ESCAPE,true);CHECK(window->quit_hold.held && !window->closing);
     check_quit_hold(window);CHECK(!window->closing);
@@ -200,6 +256,18 @@ void check_pixels(DevWindow* window) {
     CHECK(window->pixels[0]==0x0000ff00 && window->pixels.back()==0x00ffffff);
     CHECK(dev_window_present(nullptr,upper.data(),lower.data(),0)==0);
 }
+// After F8 the sound from before the load must not run into the sound of the state: what is mixed is dropped once.
+void check_loaded_state_sound(DevWindow* window) {
+    auto& audio = window->audio;
+    audio_frames = 1024;
+    for (int i = 0; i < 12; ++i) {
+        audio.present(true);
+    }
+    CHECK(audio.retained() > 0);
+    dev_window_snapshot_loaded(window);
+    audio.present(true);
+    CHECK(audio.retained() == 0);
+}
 void check_audio(DevWindow* window) {
     // The shared Playback (same code as Windows) with the SDL queue output.
     auto& audio=window->audio;auto& out=window->sound_device;
@@ -208,8 +276,15 @@ void check_audio(DevWindow* window) {
     audio_frames=1024;
     for(int i=0;i<12;++i)audio.present(true);
     CHECK(SDL_GetQueuedAudioSize(out.device)>0 && SDL_GetQueuedAudioSize(out.device)<=2048*4);
-    audio.present(false);CHECK(SDL_GetQueuedAudioSize(out.device)==0); // suspended and cleared
+    // Suspended: the device plays what it has and a short fade, and then stops.
+    audio.present(false);
+    CHECK(SDL_GetQueuedAudioSize(out.device)>0 && SDL_GetAudioDeviceStatus(out.device)==SDL_AUDIO_PLAYING);
+    for(int waited=0;waited<200 && SDL_GetAudioDeviceStatus(out.device)==SDL_AUDIO_PLAYING;++waited) {
+        SDL_Delay(5);audio.present(false);
+    }
+    CHECK(SDL_GetAudioDeviceStatus(out.device)==SDL_AUDIO_PAUSED && SDL_GetQueuedAudioSize(out.device)==0);
     audio_frames=8192;audio.present(true);CHECK(SDL_GetQueuedAudioSize(out.device)==0); // stale ring dropped
+    check_loaded_state_sound(window);
     audio.close();CHECK(!audio.enabled());
     out.shutdown();out.shutdown();CHECK(!out.device && !out.initialized);
 }
@@ -340,6 +415,239 @@ void check_lost_pictures() {
     CHECK(give_up_after_lost_picture(window));
     dev_window_destroy(window);
 }
+// A mapped trigger says that the pad is in use. Squeezing further or releasing it after a key does not.
+void check_trigger_use(DevWindow* window) {
+    constexpr SDL_JoystickID controller_id = 46;
+    window->controllers.push_back({nullptr, controller_id, 0});
+    const auto squeeze = [&](Uint8 axis, Sint16 value) {
+        SDL_Event trigger{};
+        trigger.type = SDL_CONTROLLERAXISMOTION;
+        trigger.caxis.which = controller_id;
+        trigger.caxis.axis = axis;
+        trigger.caxis.value = value;
+        handle_event(window, trigger);
+    };
+    window->last_input_pad = false;
+    squeeze(SDL_CONTROLLER_AXIS_TRIGGERLEFT, SDL_JOYSTICK_AXIS_MAX);
+    CHECK(!window->last_input_pad && buttons(window) == 0);
+    squeeze(SDL_CONTROLLER_AXIS_TRIGGERLEFT, 0);
+
+    squeeze(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, SDL_JOYSTICK_AXIS_MAX / 2);
+    CHECK(window->last_input_pad && window->pacing.mode == Pacing::Mode::fast_forward);
+    key(window, SDL_SCANCODE_Z, true);
+    key(window, SDL_SCANCODE_Z, false);
+    CHECK(!window->last_input_pad);
+    squeeze(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, SDL_JOYSTICK_AXIS_MAX);
+    CHECK(!window->last_input_pad);
+    squeeze(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, 0);
+    CHECK(!window->last_input_pad && window->pacing.mode == Pacing::Mode::resume);
+
+    const auto original_map = window->pad_map;
+    window->pad_map = viewer_controls::parse("pad.L = L2\n").map.pad;
+    squeeze(SDL_CONTROLLER_AXIS_TRIGGERLEFT, SDL_JOYSTICK_AXIS_MAX);
+    CHECK(window->last_input_pad && (window->held & DEV_BUTTON_L));
+    squeeze(SDL_CONTROLLER_AXIS_TRIGGERLEFT, 0);
+    window->pad_map = original_map;
+    window->controllers.pop_back();
+}
+
+// J and L3 open and close the clan page. F2 does nothing.
+void check_clan_shortcuts(DevWindow* window) {
+    const auto press_f2 = [&] {
+        key(window, SDL_SCANCODE_F2, true);
+        key(window, SDL_SCANCODE_F2, false);
+        CHECK(buttons(window) == 0 && !window->state_request);
+    };
+    press_f2();
+    CHECK(!window->clan_page.open);
+    key(window, SDL_SCANCODE_J, true);
+    CHECK(window->clan_page.open && buttons(window) == 0);
+    key(window, SDL_SCANCODE_J, true, 1); // held
+    CHECK(window->clan_page.open);
+    key(window, SDL_SCANCODE_J, false);
+    CHECK(window->clan_page.open);
+    press_f2();
+    CHECK(window->clan_page.open);
+    key(window, SDL_SCANCODE_J, true);
+    CHECK(!window->clan_page.open);
+    key(window, SDL_SCANCODE_J, false);
+    CHECK(!window->state_request && buttons(window) == 0);
+
+    constexpr SDL_JoystickID controller_id = 45;
+    window->controllers.push_back({nullptr, controller_id, 0});
+    SDL_Event stick{};
+    stick.cbutton.which = controller_id;
+    stick.cbutton.button = SDL_CONTROLLER_BUTTON_LEFTSTICK;
+    stick.type = SDL_CONTROLLERBUTTONDOWN;
+    handle_event(window, stick);
+    CHECK(window->clan_page.open && window->last_input_pad && buttons(window) == 0);
+    stick.type = SDL_CONTROLLERBUTTONUP;
+    handle_event(window, stick);
+    window->controllers.pop_back();
+    key(window, SDL_SCANCODE_J, true);
+    key(window, SDL_SCANCODE_J, false);
+    CHECK(!window->clan_page.open);
+}
+// The pictures that the renderer had drawn before the press, and the first one of the new view.
+void let_view_change(DevWindow* window) {
+    for (int picture = 0; picture <= viewer_layout::MapDialSwitch::drawn_ahead; ++picture) {
+        viewer_view_switch::take_picture(window);
+    }
+}
+// I closes the two screens that R3 has opened, once for each press.
+void check_keyboard_closes_both_screens(DevWindow* window) {
+    const auto page = window->hud.page;
+    window->hud.page = viewer_hud::Page::battle;
+    constexpr SDL_JoystickID controller_id = 47;
+    window->controllers.push_back({nullptr, controller_id, 0});
+    SDL_Event stick{};
+    stick.cbutton.which = controller_id;
+    stick.cbutton.button = SDL_CONTROLLER_BUTTON_RIGHTSTICK;
+    stick.type = SDL_CONTROLLERBUTTONDOWN;
+    handle_event(window, stick);
+    stick.type = SDL_CONTROLLERBUTTONUP;
+    handle_event(window, stick);
+    let_view_change(window);
+    CHECK(window->layout.info && !window->law_open);
+    // A hidden shortcut must leave both automatic notifications alone.
+    window->hud.law_auto = 12;
+    key(window, SDL_SCANCODE_J, true);
+    key(window, SDL_SCANCODE_J, false);
+    CHECK(!window->law_open && window->hud.law_auto == 12 && buttons(window) == 0);
+    window->hud.law_auto = 0;
+    window->law_cards.popup.left = 7;
+    stick.cbutton.button = SDL_CONTROLLER_BUTTON_LEFTSTICK;
+    stick.type = SDL_CONTROLLERBUTTONDOWN;
+    handle_event(window, stick);
+    CHECK(!window->law_open && window->law_cards.popup.left == 7 && window->held == viewer_pad::VIEWER_HOST_LAW);
+    stick.type = SDL_CONTROLLERBUTTONUP;
+    handle_event(window, stick);
+
+    key(window, SDL_SCANCODE_I, true);
+    let_view_change(window);
+    CHECK(!window->layout.info && !window->law_open && window->law_cards.popup.left == 7);
+    key(window, SDL_SCANCODE_J, true);
+    key(window, SDL_SCANCODE_J, false);
+    CHECK(window->law_open && window->law_cards.popup.left == 0);
+    window->law_open = false;
+    window->hud.page = page;
+    key(window, SDL_SCANCODE_I, true, 1);
+    key(window, SDL_SCANCODE_I, false);
+    CHECK(!window->layout.info && !window->clan_page.open && buttons(window) == 0);
+    window->controllers.pop_back();
+}
+
+void controller_button_event(DevWindow* window, SDL_JoystickID id, Uint8 button, bool down) {
+    SDL_Event event{};
+    event.type = down ? SDL_CONTROLLERBUTTONDOWN : SDL_CONTROLLERBUTTONUP;
+    event.cbutton.which = id;
+    event.cbutton.button = button;
+    handle_event(window, event);
+}
+
+void disconnect_controller(DevWindow* window, SDL_JoystickID id) {
+    SDL_Event event{};
+    event.type = SDL_CONTROLLERDEVICEREMOVED;
+    event.cdevice.which = id;
+    handle_event(window, event);
+}
+
+// Removing a pad while L3 is down leaves the other pad's next click usable.
+void check_two_controllers(DevWindow* window) {
+    constexpr SDL_JoystickID first = 51;
+    constexpr SDL_JoystickID second = 52;
+    window->controllers.push_back({nullptr, first});
+    window->controllers.push_back({nullptr, second});
+    controller_button_event(window, first, SDL_CONTROLLER_BUTTON_LEFTSTICK, true);
+    CHECK(window->clan_page.open && window->last_input_pad && buttons(window) == 0);
+    disconnect_controller(window, first);
+    CHECK(window->controllers.size() == 1 && window->controllers.front().id == second);
+    CHECK(window->clan_page.open && window->last_input_pad && window->held == 0);
+    controller_button_event(window, first, SDL_CONTROLLER_BUTTON_LEFTSTICK, true);
+    CHECK(window->clan_page.open && window->held == 0);
+    controller_button_event(window, second, SDL_CONTROLLER_BUTTON_LEFTSTICK, true);
+    CHECK(!window->clan_page.open && window->last_input_pad && buttons(window) == 0);
+    controller_button_event(window, second, SDL_CONTROLLER_BUTTON_LEFTSTICK, false);
+    disconnect_controller(window, second);
+    CHECK(window->controllers.empty() && window->held == 0);
+}
+
+// J and I can close a view even while its stick is held across focus changes.
+void check_held_stick_clicks(DevWindow* window) {
+    constexpr SDL_JoystickID id = 53;
+    window->controllers.push_back({nullptr, id});
+    for (const auto button : {SDL_CONTROLLER_BUTTON_LEFTSTICK, SDL_CONTROLLER_BUTTON_RIGHTSTICK}) {
+        const bool left = button == SDL_CONTROLLER_BUTTON_LEFTSTICK;
+        const auto shortcut = left ? SDL_SCANCODE_J : SDL_SCANCODE_I;
+        controller_button_event(window, id, button, true);
+        let_view_change(window);
+        CHECK(window->clan_page.open == left && window->layout.info == !left);
+        focus(window, false);
+        focus(window, true);
+        key(window, shortcut, true);
+        key(window, shortcut, false);
+        let_view_change(window);
+        CHECK(!window->clan_page.open && !window->layout.info);
+        controller_button_event(window, id, button, true);
+        let_view_change(window);
+        CHECK(!window->clan_page.open && !window->layout.info);
+        CHECK(window->held == 0 && buttons(window) == 0);
+        focus(window, false);
+        controller_button_event(window, id, button, false);
+        focus(window, true);
+        controller_button_event(window, id, button, true);
+        let_view_change(window);
+        CHECK(window->clan_page.open == left && window->layout.info == !left);
+        CHECK(window->last_input_pad && buttons(window) == 0);
+        key(window, shortcut, true);
+        key(window, shortcut, false);
+        controller_button_event(window, id, button, true);
+        let_view_change(window);
+        CHECK(!window->clan_page.open && !window->layout.info);
+        controller_button_event(window, id, button, false);
+    }
+    disconnect_controller(window, id);
+}
+
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+// Connecting a pad again after keyboard input does not count as using it. Pressing a mapped button does.
+void check_controller_startup_and_reconnect() {
+    CHECK(SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) == 0);
+    const int index = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
+                                                SDL_CONTROLLER_AXIS_MAX, SDL_CONTROLLER_BUTTON_MAX, 0);
+    if (index < 0) {
+        std::fprintf(stderr, "Virtual controller unavailable, skipping startup and reconnect: %s\n", SDL_GetError());
+        SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
+        return;
+    }
+    const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(index);
+    DevWindow* window = dev_window_create(nullptr);
+    CHECK(window && !window->controllers.empty());
+    // A handheld can also expose a built-in pad. Disconnect only our test device.
+    const size_t attached = window->controllers.size();
+    focus(window, true);
+    key(window, SDL_SCANCODE_Z, true);
+    key(window, SDL_SCANCODE_Z, false);
+    CHECK(!window->last_input_pad);
+    disconnect_controller(window, id);
+    CHECK(window->controllers.size() == attached - 1);
+    SDL_Event event{};
+    event.type = SDL_CONTROLLERDEVICEADDED;
+    event.cdevice.which = index;
+    handle_event(window, event);
+    CHECK(window->controllers.size() == attached && !window->last_input_pad);
+    controller_button_event(window, id, SDL_CONTROLLER_BUTTON_GUIDE, true);
+    controller_button_event(window, id, SDL_CONTROLLER_BUTTON_GUIDE, false);
+    CHECK(!window->last_input_pad);
+    controller_button_event(window, id, SDL_CONTROLLER_BUTTON_A, true);
+    CHECK(window->last_input_pad && (window->held & DEV_BUTTON_A));
+    disconnect_controller(window, id);
+    CHECK(SDL_JoystickDetachVirtual(index) == 0);
+    dev_window_destroy(window);
+    SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
+}
+#endif
+
 // On the big world map a click opens the clan page at the button's place (bottom right), and not at its old one.
 void check_clan_button_click() {
     SDL_setenv("IVALICE_DEV_LAYOUT", "single-hud", 1);
@@ -362,6 +670,15 @@ void check_clan_button_click() {
     for (unsigned i = 0; i < viewer_clan_page::slide_frames; ++i) window->clan_page.update(world_map);
     window->clan_layer = true;
     CHECK(window->clan_page.visible());
+    check_clan_shortcuts(window);
+    check_keyboard_closes_both_screens(window);
+    // Synthetic removal must not count any real controllers attached to the test host.
+    std::vector<Controller> attached;
+    attached.swap(window->controllers);
+    check_two_controllers(window);
+    check_held_stick_clicks(window);
+    attached.swap(window->controllers);
+    check_trigger_use(window);
 
     const viewer_layout::Rect box = layout_box(window, 1280, 800);
     const auto click_at = [&](int x, int y) { // in pixels of the 384x216 page
@@ -416,8 +733,6 @@ void write_settled_quest(std::vector<uint8_t>& ram) {
 // The same touch belongs to quest text before the load and the Territory map immediately afterwards.
 void check_loaded_clan_targets(DevWindow* window) {
     const auto* previous_memory = window->guest_ram;
-    const bool previous_prototype = window->clan_menu_prototype;
-    window->clan_menu_prototype = true;
     std::vector<uint8_t> ram(viewer_shop::ram_size);
     write_settled_quest(ram);
     dev_window_guest_ram(window, ram.data());
@@ -430,7 +745,7 @@ void check_loaded_clan_targets(DevWindow* window) {
         auto& page = window->clan_transition;
         page.update(upper.data(), lower.data(), nullptr, 256, false, nullptr, {}, {window->guest_ram});
         CHECK(menu_view(window).hits == &page.hits);
-        return single_touch(window, viewer_clan::width, viewer_clan::height, 108, 93);
+        return viewer_pointer::single_touch(window, viewer_clan::width, viewer_clan::height, 108, 93);
     };
     const auto quest = touch_page();
     CHECK(quest.x == 108 && quest.y == 192 + 89);
@@ -446,7 +761,6 @@ void check_loaded_clan_targets(DevWindow* window) {
         const auto map = touch_page();
         CHECK(map.x == 100 && map.y == 192 + 40);
     }
-    window->clan_menu_prototype = previous_prototype;
     dev_window_guest_ram(window, previous_memory);
     dev_window_snapshot_loaded(window);
 }
@@ -461,8 +775,6 @@ void check_equipment_reload() {
     const auto make_window = [&] {
         auto window = std::make_unique<DevWindow>();
         window->layout.mode = viewer_layout::Mode::single;
-        window->shop_panel = true;
-        window->wide_mode = true;
         window->wide_w = columns;
         dev_window_guest_ram(window.get(), memory.data());
         return window;
@@ -503,25 +815,13 @@ void check_equipment_reload() {
     CHECK(live->unit_view.fade_left > 0 && !live->unit_view.live_card);
 }
 
-void check_battle_reload(DevWindow* window, const viewer_layout::Rect& box) {
-    // A normal close can still show the previous unit. A load during that slide must end it immediately.
+void check_battle_reload(DevWindow* window) {
     window->wide_w = 342;
-    window->shop_panel = true;
     window->hud.battle_open = true;
     window->fitting.active = true;
-    window->bpage = {viewer_hud::law_slide_frames, true};
-    const auto opened = hud_plan(window, box.w, box.h);
-    CHECK(opened.cover.w > 0);
-    viewer_battle_panel::update(window, merchant_show(window), opened, box.w, box.h);
-    window->fitting.leave();
-    window->bpage.step(false, 0, viewer_hud::law_slide_frames);
-    const auto field = hud_plan(window, box.w, box.h);
-    CHECK(field.cover.w == 0 && viewer_battle_panel::is_visible(window, field));
-
+    window->battle_unit.is_open = true;
     dev_window_snapshot_loaded(window);
-    window->bpage.step(false, 0, viewer_hud::law_slide_frames);
-    CHECK(!viewer_battle_panel::is_visible(window, field));
-    CHECK(window->bpage_px.empty() && window->bpage.slide == 0);
+    CHECK(!window->fitting.active && !window->battle_unit.is_open && !window->battle_unit.is_visible());
 }
 
 // Exercise the real load callback while the battle tracker is still waiting for the unit's values.
@@ -529,8 +829,6 @@ void check_battle_reload(DevWindow* window, const viewer_layout::Rect& box) {
 void check_pending_reload() {
     const auto window = std::make_unique<DevWindow>();
     window->layout.mode = viewer_layout::Mode::single;
-    window->wide_mode = true;
-    window->shop_panel = true;
     window->wide_w = 342;
     auto& unit = window->fitting;
     unit.tracking = true;
@@ -557,7 +855,6 @@ void check_shop_after_load() {
     write(widget, viewer_shop::list_widget_class);
     const auto window = std::make_unique<DevWindow>();
     window->layout.mode = viewer_layout::Mode::single;
-    window->wide_mode = true;
     window->wide_w = 342;
     dev_window_guest_ram(window.get(), memory.data());
     window->held_card = {0x123456};
@@ -576,7 +873,6 @@ void check_shop_after_load() {
     CHECK(dev_window_presented_ui(window.get()) == dev_bare_scene_mode);
 
     // Jump straight from the Unit Item List to a saved Buy or Sell list, without any closing pictures.
-    window->shop_panel = true;
     window->law_assets.font.chars = {0x2603};
     window->law_assets.font.width = {1};
     window->law_assets.font.image.assign(16, 0);
@@ -613,12 +909,89 @@ void check_restart_picture() {
     constexpr auto scene = viewer_page_memory::scene_addr - viewer_shop::ram_base;
     memory[scene + 3] = 1; // the high byte marks the battle module
     dev_window_guest_ram(window.get(), memory.data());
-    window->bpage.slide = 1;
     window->shop.active = true;
     forget_restarted(window.get());
-    CHECK(!window->shop.active && window->bpage.slide == 1 && window->has_last_picture());
+    CHECK(!window->shop.active && window->has_last_picture());
     dev_window_snapshot_loaded(window.get());
-    CHECK(!window->has_last_picture() && window->bpage.slide == 0);
+    CHECK(!window->has_last_picture());
+}
+
+// Borrow the existing 1280x800 client for input only. A larger software
+// surface exercises SDL output scaling without a second physical display.
+void check_shifted_roster_touch(SDL_Window* client, SDL_Renderer* output) {
+    namespace unit = viewer_selected_unit;
+    const auto view = std::make_unique<DevWindow>();
+    auto* window = view.get();
+    window->handle = client;
+    window->renderer = output;
+    window->wide_w = 342;
+    window->layout = viewer_layout::parse("single-hud", true);
+    focus(window, true);
+    auto& card = window->selected_unit;
+    card.visible = card.interactive = true;
+    card.canvas.resize(384 * 216);
+    unit::map_roster(card.hits, 342, unit::roster_stats, 28);
+    window->unit_view.out = card.canvas;
+    window->unit_view.use = window->unit_view.live_card = true;
+    CHECK(menu_view(window).hits == &card.hits);
+
+    const auto click = [&](Uint32 type, int x, int y) {
+        SDL_Event event{};
+        event.type = type;
+        event.button.windowID = SDL_GetWindowID(client);
+        event.button.button = SDL_BUTTON_LEFT;
+        event.button.x = x;
+        event.button.y = y;
+        handle_event(window, event);
+    };
+    // The viewport begins 40 client rows down at every output density.
+    const auto press = [&](int client_y, int expected_y) {
+        click(SDL_MOUSEBUTTONDOWN, 1008, client_y);
+        const auto pen = dev_window_touch(window);
+        CHECK(pen.down && pen.x == 231 && pen.y == expected_y);
+        click(SDL_MOUSEBUTTONUP, 1008, client_y);
+        CHECK(!window->touch.held && dev_window_touch(window).down);
+        window->frames += 3;
+        CHECK(!dev_window_touch(window).down);
+    };
+    press(388, 80); // Sixth unit's sprite center on the shifted roster.
+    press(421, 90); // Feet, where the game selects that unit.
+    const auto blocked = [&](int x, int y) {
+        click(SDL_MOUSEBUTTONDOWN, x, y);
+        CHECK(!dev_window_touch(window).down);
+        click(SDL_MOUSEBUTTONUP, x, y);
+        CHECK(!window->touch.held && !dev_window_touch(window).down);
+    };
+    blocked(898, 485); // Abilities crest at card (269,133).
+    // Model five wrapped names, first without and then with the inset.
+    auto gear = unit::roster_gear;
+    gear.h += viewer_fitting_room::equipment_slots * viewer_jobs_cards::unit_page::GearWrap::step;
+    card.hits.pieces.clear();
+    unit::map_roster(card.hits, 342, unit::roster_stats, 28, true, gear);
+    blocked(1008, 421);
+    gear.x += 16;
+    gear.w -= 16;
+    card.hits.pieces.clear();
+    unit::map_roster(card.hits, 342, unit::roster_stats, 28, true, gear);
+    press(421, 90);
+    blocked(1027, 421); // First column covered by the narrower Equipment card.
+    blocked(898, 485);
+    window->unit_view.live_card = false;
+    blocked(1008, 421);
+    for (const auto until : window->latch_until) CHECK(until == 0);
+}
+
+void check_roster_density(SDL_Window* client, int width, int height) {
+    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGB888);
+    CHECK(surface);
+    SDL_Renderer* output = SDL_CreateSoftwareRenderer(surface);
+    CHECK(output);
+    int pixels_w = 0, pixels_h = 0;
+    CHECK(SDL_GetRendererOutputSize(output, &pixels_w, &pixels_h) == 0);
+    CHECK(pixels_w == width && pixels_h == height);
+    check_shifted_roster_touch(client, output);
+    SDL_DestroyRenderer(output);
+    SDL_FreeSurface(surface);
 }
 
 void check_widescreen() {
@@ -629,10 +1002,13 @@ void check_widescreen() {
     SDL_setenv("IVALICE_DEV_WINDOW_CAPTURE_DIR",dir.string().c_str(),1);
     SDL_setenv("IVALICE_DEV_WINDOW_CAPTURE_FRAMES","7,8",1);
     DevWindow* window=dev_window_create(nullptr);CHECK(window);
-    CHECK(window->wide_mode && hud_mode(window) && window->captures.pending.size()==2);
+    CHECK(hud_mode(window) && window->captures.pending.size()==2);
     SDL_SetWindowSize(window->handle,1280,800);pump(window);
     int w=0,h=0;output_size(window,w,h);CHECK(w==1280 && h==800);
     const viewer_layout::Rect box=layout_box(window,w,h);CHECK(box.w==1280 && box.h==720 && box.y==40);
+    check_shifted_roster_touch(window->handle, window->renderer);
+    check_roster_density(window->handle, 1920, 1200);
+    check_roster_density(window->handle, 2560, 1600);
     check_loaded_clan_targets(window);
     // A ready card covers the whole 16:9 box; the bars outside it stay black.
     std::fill(window->pixels.begin(),window->pixels.begin()+256*192,0x00ff0000);
@@ -654,7 +1030,7 @@ void check_widescreen() {
     jobs_picture.swap(window->jobs_cards.canvas);
     CHECK(render_frame(window));
     // A card button press reaches the game as a latched DS button only through the card's own map.
-    CHECK(menu_button_at(window,box.w,box.h,-1,10)==0);
+    CHECK(viewer_pointer::menu_button_at(window,box.w,box.h,-1,10)==0);
     check_notice(window,box); // over a drawn page: near the top of the 16:9 box
     check_quit_box(window,box);
     // Classic view (I / R3): both original screens side by side, upper left, lower (stylus) right.
@@ -689,7 +1065,7 @@ void check_widescreen() {
     CHECK(!dev_window_wide_hud(window)); // no battle on screen: the runtime keeps every HUD piece at its DS place
     dev_window_snapshot_loaded(window);CHECK(!window->presented_single && !window->jobs_cards.visible);
 
-    check_battle_reload(window, box);
+    check_battle_reload(window);
 
     dev_window_destroy(window);
     std::error_code ec;std::filesystem::remove(dir,ec);
@@ -698,6 +1074,33 @@ void check_widescreen() {
 }
 } // namespace
 
+// A screen of 40 Hz: pictures are left out, or the game would run at two thirds of its speed.
+void check_slow_screen() {
+    DevWindow* window=dev_window_create(nullptr);CHECK(window);pump(window);
+    const std::vector<uint32_t> screen(256*192,0x00123456);
+    uint64_t frame=0;
+    const auto shown_of=[&](unsigned frames,std::chrono::microseconds refresh){
+        authored_refresh=refresh;
+        shown_pictures=0;
+        const auto begin=std::chrono::steady_clock::now();
+        for(unsigned i=0;i<frames;++i)CHECK(dev_window_present(window,screen.data(),screen.data(),++frame));
+        const std::chrono::duration<double> used=std::chrono::steady_clock::now()-begin;
+        std::printf("%u frames, refresh %.1f ms: %u shown in %.2f s\n",frames,static_cast<double>(refresh.count())/1000,
+                    shown_pictures,used.count());
+        return shown_pictures;
+    };
+    constexpr std::chrono::microseconds hz_60{16667},hz_40{25000};
+    CHECK(shown_of(60,hz_60)==60 && !window->slow_screen.found());
+    const unsigned at_40_hz=shown_of(150,hz_40);
+    CHECK(window->slow_screen.found() && at_40_hz>=50 && at_40_hz<=125);
+    // A run that records test pictures draws them all.
+    window->captures.pending={frame+1000};
+    CHECK(shown_of(20,hz_40)==20);
+    window->captures.pending.clear();
+    shown_of(60,std::chrono::microseconds(0)); // the limit is off
+    CHECK(!window->slow_screen.found() && shown_of(30,std::chrono::microseconds(0))==30);
+    dev_window_destroy(window);
+}
 int main() {
     caller_thread=std::this_thread::get_id();check_pacing();
     SDL_setenv("IVALICE_DEV_WINDOW","10",1);CHECK(!dev_window_requested());
@@ -718,6 +1121,10 @@ int main() {
     CHECK(std::strcmp(std::getenv("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD"),"1")==0);
     dev_window_destroy(window);
     check_lost_pictures();
+    check_slow_screen();
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+    check_controller_startup_and_reconnect();
+#endif
     check_clan_button_click();
     check_equipment_reload();
     check_pending_reload();

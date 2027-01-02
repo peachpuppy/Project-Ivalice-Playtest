@@ -18,6 +18,7 @@
 #include <array>
 #include <chrono>
 #include <tuple>
+#include <utility>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -337,6 +338,83 @@ static void back_stands_at_the_edge_before_the_panel_is_up() {
     std::puts("dev_ui_shift: Back stands at the edge before the panel is up PASS");
 }
 
+// Sell Loot: the strip with the Gil under the list is 12 columns longer than the DS screen, which cuts it. The page
+// ends at column 252 and stays, so the strip ends where the DS screen ends.
+static void strip_on_a_page_ends_with_the_ds_screen() {
+    const dev_ui::Card panel{4, 28, 252, 131, false, 0x10};
+    const dev_ui::Card gil{164, 119, 267, 130, false, 0x20};
+    dev_ui::Result result;
+    const auto columns = [&](const dev_ui::Card& page, const dev_ui::Card& strip, bool at_right) {
+        const std::array<dev_ui::Card, 2> cards{page, strip};
+        dev_ui::plan(cards.data(), 2, 43, result);
+        const auto strips = dev_ui::find_strips_past_page(cards.data(), 2, result);
+        return dev_ui::columns_past_page(cards.data(), 2, result, strips, 1, at_right);
+    };
+    CHECK(columns(panel, gil, true) == 12 && columns(panel, gil, false) == 0);
+    CHECK(columns(panel, {-12, 119, 91, 130, false, 0x20}, false) == 12);
+    CHECK(columns(panel, {164, 119, 255, 130, false, 0x20}, true) == 0); // ends with the screen
+    CHECK(columns(panel, {238, 28, 256, 41, false, 0x20}, true) == 0);   // the rim of a drawn piece
+    CHECK(columns({4, 28, 282, 131, false, 0x10}, gil, true) == 0);      // the page runs past the edge itself
+    // It slides in from the right. The word on it is cut with it. One still outside is beyond the wide picture,
+    // or not drawn while it glides.
+    const std::array<dev_ui::Card, 4> sliding{panel, dev_ui::Card{200, 119, 303, 130, false, 0x20},
+                                              dev_ui::Card{248, 121, 257, 128, false, 0x30},
+                                              dev_ui::Card{275, 120, 298, 130, false, 0x40}};
+    dev_ui::plan(sliding.data(), 4, 43, result);
+    const auto strips = dev_ui::find_strips_past_page(sliding.data(), 4, result);
+    const auto cut = [&](int index) {
+        return dev_ui::columns_past_page(sliding.data(), 4, result, strips, index, true);
+    };
+    CHECK(cut(0) == 0 && cut(1) == 48 && cut(2) == 2);
+    CHECK(result.dx[3] == 43 && cut(3) == 0);
+    result.dx = {0, -8, -8, -8}; // on the way
+    result.bar[1] = false;
+    CHECK(cut(1) == 40 && cut(2) == 0 && cut(3) == 24);
+    // On Back the lower panel has already left. The sliding strip still belongs to the list's bottom rim.
+    const auto exiting = [](int left, int right, int rim_top, bool same_group) {
+        const std::array<Card, 2> pieces{Card{13, rim_top, 242, rim_top + 9}, Card{left, 119, right, 130}};
+        dev_ui::Result plan;
+        plan.group[1] = same_group ? 0 : 1;
+        const auto strips = dev_ui::find_strips_past_page(pieces.data(), 2, plan);
+        return dev_ui::columns_past_page(pieces.data(), 2, plan, strips, 1, true);
+    };
+    CHECK(exiting(174, 277, 119, true) == 22);
+    CHECK(exiting(202, 298, 124, true) == 43);
+    CHECK(exiting(244, 298, 131, true) == 43);
+    CHECK(exiting(202, 298, 124, false) == 0);
+    CHECK(exiting(202, 298, 160, true) == 0);
+    // The Gil in the corner of the Pub is on no page. It moves to the edge and stays whole.
+    const std::array<dev_ui::Card, 1> corner{dev_ui::Card{164, 179, 267, 190, false, 0x20}};
+    dev_ui::plan(corner.data(), 1, 43, result);
+    CHECK(result.dx[0] == 43 && !dev_ui::find_strips_past_page(corner.data(), 1, result).past_right[0]);
+}
+
+// The banner of an objective is drawn in three pieces and runs past the right edge of the DS screen. The round icon at
+// its left end pulses, and so does the tall one of "Forbidden". Both grow past the left edge and have to stay whole.
+static void icon_at_the_end_of_a_banner_stays_whole() {
+    const auto cut = [](int x0, int y0, int x1, int y1, bool is_mirrored) {
+        std::array<dev_ui::Card, 4> cards{
+            dev_ui::Card{44, 64, 283, 127, false, 0xfe2247, true}, dev_ui::Card{-4, 64, 27, 127, false, 0xfe2247, true},
+            dev_ui::Card{28, 64, 43, 127, false, 0xfe2247, true}, dev_ui::Card{x0, y0, x1, y1, false, 0xee2247, true}};
+        for (dev_ui::Card& card : cards) {
+            if (is_mirrored) {
+                card.x0 = 255 - std::exchange(card.x1, 255 - card.x0);
+            }
+        }
+        dev_ui::Result result;
+        dev_ui::plan(cards.data(), 4, 43, result);
+        CHECK(result.bar[3] && result.dx[3] == 0);
+        const auto strips = dev_ui::find_strips_past_page(cards.data(), 4, result);
+        return dev_ui::columns_past_page(cards.data(), 4, result, strips, 3, is_mirrored);
+    };
+    for (const bool is_mirrored : {false, true}) {
+        CHECK(cut(-3, 62, 44, 109, is_mirrored) == 0);
+        CHECK(cut(-9, 56, 49, 114, is_mirrored) == 0);
+        CHECK(cut(-6, 33, 46, 137, is_mirrored) == 0);
+        CHECK(cut(-11, 23, 51, 147, is_mirrored) == 0);
+    }
+}
+
 // Current Quests comes in (polygon dumps of 9117 to 9125): the page's panel, 132 rows high, rises behind Sort on the left
 // and Back on the right, which slide in from the sides at the same time. It never takes a footer into its group.
 static void page_panel_and_footers(){
@@ -378,6 +456,8 @@ static void page_panel_and_footers(){
     std::puts("dev_ui_shift: a page's panel passes behind its footers PASS");
 }
 int main(){
+    strip_on_a_page_ends_with_the_ds_screen();
+    icon_at_the_end_of_a_banner_stays_whole();
     description_letters_stay_in_their_words();
     a_piece_without_height_has_no_tile_below_it();
     a_picture_drawn_twice_is_searched_once();
@@ -1053,19 +1133,9 @@ int main(){
         CHECK(dev_ui::is_portrait_art(portrait_tex) && !dev_ui::is_portrait_art(nameplate_tex) && !dev_ui::is_portrait_art(glyph_tex) &&
               !dev_ui::is_portrait_art(entry_tex) && !dev_ui::is_portrait_art(bullet_tex));
         // QA: every UI piece but the portrait.
-        const dev_ui::HideRect all[]={dev_ui::every_ui_piece};
-        CHECK(!dev_ui::is_hidden_piece(portrait_tile,portrait_tex,all,1));
-        CHECK(dev_ui::is_hidden_piece(nameplate_back,nameplate_tex,all,1) && dev_ui::is_hidden_piece(hp_glyph,glyph_tex,all,1));
-        CHECK(dev_ui::is_hidden_piece(menu_entry,entry_tex,all,1) && dev_ui::is_hidden_piece(menu_bullet,bullet_tex,all,1));
-        // A card's own rectangles: only pieces wholly inside are left out (the UNIT MENU list here), never a piece that
-        // merely overlaps (the nameplate reaching x 100), and never the portrait even inside a rectangle.
-        const dev_ui::HideRect menu[]={{255,80,300,170}},bottom_left[]={{-8,140,130,191}};
-        CHECK(dev_ui::is_hidden_piece(menu_entry,entry_tex,menu,1) && dev_ui::is_hidden_piece(menu_bullet,bullet_tex,menu,1));
-        CHECK(!dev_ui::is_hidden_piece(nameplate_back,nameplate_tex,menu,1) && !dev_ui::is_hidden_piece(portrait_tile,portrait_tex,menu,1));
-        CHECK(dev_ui::is_hidden_piece(nameplate_back,nameplate_tex,bottom_left,1) && !dev_ui::is_hidden_piece(portrait_tile,portrait_tex,bottom_left,1));
-        const dev_ui::HideRect narrow[]={{0,144,90,191}};
-        CHECK(!dev_ui::is_hidden_piece(nameplate_back,nameplate_tex,narrow,1)); // runs past the rectangle: stays
-        CHECK(!dev_ui::is_hidden_piece(menu_entry,entry_tex,nullptr,0));         // off: nothing hidden
+        CHECK(!dev_ui::is_hidden_piece(portrait_tile,portrait_tex));
+        CHECK(dev_ui::is_hidden_piece(nameplate_back,nameplate_tex) && dev_ui::is_hidden_piece(hp_glyph,glyph_tex));
+        CHECK(dev_ui::is_hidden_piece(menu_entry,entry_tex) && dev_ui::is_hidden_piece(menu_bullet,bullet_tex));
         // The presentation while a Unit Info card is up keeps the game's HP card and the portrait, drops the windows.
         dev_ui::HudPlate plate;plate.add(nameplate_back);plate.add(Card{101,144,125,189});plate.add(hp_glyph);
         CHECK(plate.x0==-2 && plate.x1==125);

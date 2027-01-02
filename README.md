@@ -1,38 +1,43 @@
 # Project Ivalice: FFTA2 as a native PC game
 
-Project Ivalice turns your own copy of *Final Fantasy Tactics A2* into a native Windows game.
+![Project Ivalice: an open spell book beside the title](docs/images/banner.png)
+
+Project Ivalice turns your own copy of *Final Fantasy Tactics A2* into a native game for Windows and Linux.
 Setup translates and compiles the game on your PC.
 
 I'm an FFTA2 fan learning as I go. Claude Code and OpenAI Codex write and debug much of the
 code. I direct the work and playtest builds.
 
-**Standard** keeps the two original screens side by side. I recommend it for a full playthrough.
-**Widescreen** combines battles, towns and menus into one 16:9 view. It's still experimental.
+**Standard** shows the two original screens, one above the other. It's still the safest choice.
+**Widescreen** combines battles, towns and menus into one 16:9 view. It has made a lot of improvements and now
+needs some real testing. Both use the same in-game save, so you can switch at any time.
 
-**New in v0.4.9** — Loading a widescreen save state restores more of the picture. This includes
-Shop item details, Bazaar recipe names, the Clan Territory background and the strip on the maps.
-The Unit Menu and Equipment Help also keep their layout when you load a new state.
+**New in v0.4.10**
 
-When you hold both Tab and an unassigned right trigger, fast-forward now continues until you release both. The Optimize prompt stops accepting taps once you answer, even while it is closing.
+- A public package for Linux and SteamOS, with a Setup that starts with a double click.
+- The game folder can be moved or renamed after Setup. On Linux, open Setup in it once more afterwards.
+- In Widescreen, the Save and Load pages always have the 16:9 layout now, and the wood behind the menus is there on the
+  first visit.
+- In Widescreen, the buttons of the Clan page and the Judge's panel show **L3** (left stick click). On the keyboard it
+  is **J**, as before.
+- After an update, the launcher also looks into the folders beside the new one. If an old version (v0.4.7 or newer)
+  stopped unexpectedly, the progress you had saved in the game is brought back.
+- If the game cannot start, a message says why and what to do. A damaged save never replaces a good one.
+- If you ran the Setup of v0.4.9 as administrator, the game did not start normally afterwards. This is repaired.
+- Change Jobs, Change Equipment, the Fitting Room, the Item List and the Auction House show the right letters,
+  highlights and values while the picture changes or Help is open.
 
-If the launcher cannot check a pending save, it keeps the recovery record for another attempt. After a crash, reopen the same installation before switching versions. The launcher checks for completed saves from that installation. An interrupted write may be lost. Check the `review` and `backups` folders for other progress.
-
-Setup now stops if it finds a build or setup files from an earlier attempt. Extract the ZIP into a fresh folder and keep the old one until you've checked your save.
-
-[Previous v0.4.8 release notes](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.8) | [v0.4.7, the large Widescreen update](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.7)
+Earlier release notes: [v0.4.9](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.9) | [v0.4.8](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.8) | [v0.4.7, the large Widescreen update](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/tag/v0.4.7)
 
 ## Download and play (Windows 10/11, 64-bit)
 
 > [!IMPORTANT]
-> **Before switching or uninstalling**, reopen the old installation after an unexpected close.
-> Let it check for completed saves and verify your progress before saving.
-> If your latest progress is in an F5 state, load it in the old version and layout first.
-> Save in the game and quit. For an update, extract the new ZIP into a fresh folder.
-> Keep the old installation until you've checked your save. Don't rely on F5 states
-> across versions. Saving a new state in another installation or layout on this Windows account
-> overwrites the shared state slot. Open only one copy of the game at a time, even across versions
-> or layouts. Since v0.4.7 the launcher checks for conflicting progress. Older versions
-> can overwrite newer progress.
+> **Updating from an earlier version?** In the old version, save in the game and quit. Save states (F5) do not load
+> in a new version: if your newest progress is only in one, load it in the old version
+> (F8) and **save in the game** first. If the old version stopped unexpectedly, start it once more and close it.
+> Extract the new ZIP into a new folder beside the old one and run its Setup. Your saves and controls are used
+> automatically. Delete the old folder only after you have checked your progress in the new version.
+> Open only one copy of the game at a time.
 
 **Required game version:** You need your own legally obtained North American (USA) DS
 cartridge of *Final Fantasy Tactics A2: Grimoire of the Rift*. Make an unmodified `.nds` dump
@@ -40,25 +45,29 @@ from that cartridge. This is the only version we’ve tested. Setup checks the f
 checksum and rejects other dumps. We don’t supply ROMs or game files.
 [Check your dump’s checksum](PLAYTESTING.md#1-check-your-copy-of-the-game).
 
-1. Use your supplied **Project-Ivalice-Playtest.zip** or check the
-   [latest release](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/latest)
-   for public builds. Check the version before extracting the ZIP into a new folder.
-2. Double-click `Setup.cmd` and pick your game file. Allow about half an hour for a fresh
-   Windows install. Slower PCs may need longer. Allow about 6 GB of
-   free space during setup and 1 GB afterwards. Setup runs locally and downloads nothing.
-3. Double-click **`Project Ivalice (Standard).exe`** (the original two screens; recommended) or
-   `Project Ivalice (Widescreen).exe` (16:9, early work in progress; see Known issues below). Setup
+1. Download **Project-Ivalice-Playtest.zip** from the
+   [latest release](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/latest) and extract it into a new
+   folder of your own, for example on the desktop. Do not use "Program Files". You can move or
+   rename the folder later.
+2. Double-click `Setup.cmd` and pick your game file. Start Setup normally, not as administrator. It takes about 4 to 6
+   minutes on our test laptop, plugged in. Slower PCs, and laptops on battery, can need 20 minutes or more. It needs
+   about 6 GB of free space, and 1 GB afterwards. Setup runs locally and downloads nothing.
+3. Double-click **`Project Ivalice (Standard).exe`** (the two original screens) or
+   `Project Ivalice (Widescreen).exe` (16:9, please test it; see Known issues below). Setup
    creates both on your PC.
 
-In the game window: hold **Esc** for about 1.5 seconds to quit, **F11** for full screen,
-**F5 / F8** to save / load a quick state (also in the State menu), and **Settings > Controls** to
-change keyboard or gamepad buttons. Your regular save is `%LOCALAPPDATA%\ProjectIvalice\saves\current.bin`.
-The launcher keeps up to 20 previous saves in the adjacent `backups` folder. Sessions have no time limit.
-See the ZIP's `README.txt` for controls and [PLAYTESTING.md](PLAYTESTING.md) for source builds.
+In the game window, hold **Esc** for about 1.5 seconds to quit, hold **Tab** or **R2 / RT** to fast-forward, and press
+**F5 / F8** to save / load a save state. In Widescreen, **F11** is full screen, **L3** (left stick click) or **J**
+opens the Clan page or the Judge's panel, and **R3** (right stick click) or **I** shows both original screens. Change
+buttons in **Settings > Controls**. The full list is in [docs/CONTROLS.md](docs/CONTROLS.md).
 
-**If the disk fills up or a folder cannot be written**, fix the storage problem first.
-If Setup stopped, extract a fresh copy and retry there. If the game could not save,
-keep the affected installation and reopen it to check for recoverable progress.
+Your save is `%LOCALAPPDATA%\ProjectIvalice\saves\current.bin`. The 20 saves before it are in the `backups` folder
+beside it. Sessions have no time limit. The ZIP's `README.txt` explains saves, backups, messages and how to remove the
+game. To build from the source instead, see [PLAYTESTING.md](PLAYTESTING.md).
+
+**If Setup stops**, its window says why. After a full disk, for example, make space, extract the ZIP into another new
+folder and run Setup there. **If the game could not save**, fix the problem and start the game again from the same
+folder: it brings back what you had saved.
 
 **Antivirus warnings**
 
@@ -69,14 +78,14 @@ without personal paths.
 
 ## Known issues
 
-- After loading Equipment Help, the selection crystal can pause or disappear for a frame or two.
-- In Widescreen, some story scenes can have side borders, and a few battles show a black gap in the sky at the side. In the far east of the world map, a strip at the right edge can stay black. The summons Gaia's Wrath and Tornado end in a straight cut at the sides.
+- In Widescreen, some story scenes can have side borders. The summons Gaia's Wrath and Tornado end in a straight cut at the sides.
 - Setup, the launcher, the window's own menus and the Controls window are in English only.
 - When someone wants to join your clan, View Equipment and View Abilities still show the two original screens in Widescreen.
-- **Trade** on the title menu doesn't work, because it needs a second DS. If you choose "Sure, I'll enter!", the game stops after a few seconds. Your save isn't affected.
+- **No wireless or online features yet.** The game's wireless part is behind **Trade** on the title menu and needs a second DS nearby. It doesn't work here: if you choose "Sure, I'll enter!", the game has to stop and a message says why. Your save is kept.
+- **No bonus for the older GBA game.** The DS could see *Final Fantasy Tactics Advance* in its GBA slot. Here that slot is always empty.
 - Brief slowdowns are possible during busy enemy turns on slower PCs.
 - Emulator saves were tested with melonDS 1.1 and DeSmuME 0.9.13 only; flashcarts are untested.
-- Windows only for now (see Status).
+- On Linux, only SteamOS on a Legion Go S was tried (see Status).
 
 ## Reporting problems
 
@@ -101,25 +110,19 @@ Project Ivalice is a static recompilation of *Final Fantasy Tactics A2: Grimoire
 compiled into a native x86-64 program. There is no emulator CPU in the play loop. DS hardware
 (2D/3D graphics, sound, timers and cartridge) is modelled by a runtime.
 
-## How we checked v0.4.9
+## How we checked v0.4.10
 
-Fresh Setup took about 22 minutes on our Windows laptop. A separate
-offline Linux test took about 14 minutes on a Legion Go S with the
-compiler tools already available. Your time will vary.
+- The whole story was replayed automatically in Widescreen, in 74 parts that each start from their own save. That was on
+  Windows; 48 of the parts also ran on a Legion Go S with a slightly earlier build. Every part reached the right end with
+  the right save. About 3.6 million pictures were compared with that build. Only the dragon Gilmunto looks different:
+  its portrait was repaired.
+- On a second Windows PC, with a slightly earlier package: a full Setup in 3 minutes 10 seconds, a Setup stopped halfway and done
+  again, and an update from v0.4.9. The test save and the changed controls were still there.
+- All automatic tests passed: 561 on Windows and 355 on Linux.
+- The launcher's recovery after a crash was tested with invented saves.
 
-On a Windows laptop and a Legion Go S, we compared recorded play before
-and after loading a state. We checked both original screens, the final save
-and the instruction count. We also checked the picture you see in Widescreen.
-That last check caught a duplicate portrait that the original screens missed.
-
-We tested loading regular saves from v0.4.8 and continuing from an in-game
-Quick Save on earlier development builds. A Widescreen battle banner looked
-different for 66 frames after Continue. The save and instruction count still
-matched. Separate launcher tests used simulated saves to check recovery
-after an interruption, restoring an older backup and saving twice.
-
-These checks cover specific routes. A full unassisted playthrough, physical
-controller testing and listening checks on this version are still open.
+These checks cover specific routes. Nobody has yet played this version from start to finish, tried it with a
+real controller, or checked the sound by ear.
 
 **No game data is included and no ROMs will ever be provided.** You build it from your own cartridge.
 **Want to play? See [PLAYTESTING.md](PLAYTESTING.md).**
@@ -128,10 +131,10 @@ controller testing and listening checks on this version are still open.
 
 | | |
 |---|---|
-| Story | An earlier developer run went from New Game through the credits and reloaded a Game Complete save after restarting. Some battles used test assists. A full unassisted run on v0.4.9 is unverified. |
+| Story | An earlier developer run went from New Game through the credits and reloaded a Game Complete save after restarting. Some battles used test assists. Nobody has yet played v0.4.10 from start to finish without them. |
 | Windows x86-64 | The downloadable playtest targets Windows 10 and 11. |
-| Linux / SteamOS | We tested a separate Linux build on a Legion Go S. This ZIP includes Windows Setup only. Handheld controls, touch and audio still need testing on this version. |
-| Widescreen 16:9 | Opt-in, work in progress: one screen with redrawn layouts for battles, towns, shops and most menus. Some screens still rough. |
+| Linux / SteamOS | **project-ivalice-linux.tar.gz** on the [release page](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/latest), for x86-64. The README in it explains Setup. Tested automatically on a Legion Go S. I've played earlier versions there now and then, and buttons, touch screen, sound and the start from Steam were fine. No other handheld was tried. |
+| Widescreen 16:9 | Much improved, in need of testing: one screen with redrawn layouts for battles, towns, shops and most menus. Some screens still rough. |
 | Speed | An earlier laptop test reached about 60 fps in a busy battle; brief slowdowns possible in busy enemy turns on slower PCs. |
 
 ## How it works (short version)
@@ -161,7 +164,7 @@ Public License v3.0 or later ([LICENSE](LICENSE)). It is fully open source:
 you may read, change and share it, and changes you share must stay under the same licence.
 Contributions are welcome.
 
-The Windows playtest ZIP also includes third-party tools with their own licences. In particular,
+The Windows and Linux downloads also include third-party tools with their own licences. In particular,
 the bundled `ndsrecomp` translator uses the PolyForm Noncommercial License 1.0.0, with separate
 terms for its MIT- and GPL-licensed components, so the playtest may only be used and shared for
 noncommercial purposes. That translator is source-available rather than open source; it is

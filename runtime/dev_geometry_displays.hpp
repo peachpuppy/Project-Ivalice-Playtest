@@ -22,9 +22,11 @@
 #include "dev_ui_card.hpp"
 #include "dev_ui_glide.hpp"
 #include "dev_ui_height_readout.hpp"
+#include "dev_ui_list_over_portrait.hpp"
 #include "dev_ui_panel_pair.hpp"
 #include "dev_ui_shift.hpp"
 #include "dev_ui_whole_frame.hpp"
+#include "dev_ui_wide_window.hpp"
 #include "dev_ui_windows.hpp"
 #include "dev_world_map_zoom.hpp"
 #include "vram.h"
@@ -85,25 +87,30 @@ inline void find_overworld_scene(melonDS::GPU3D& gpu, int extra, const MapFrame&
     }
 }
 
-// Decides how far each display moves.
-inline void plan_displays(const DisplayCards& displays, int extra, const uint8_t* guest_ram, bool is_frame_widened,
-                          dev_ui::Result& plan) {
+// Decides how far each display moves. Returns the strips that the DS screen cuts.
+inline dev_ui::PageStrips plan_displays(const DisplayCards& displays, int extra, const uint8_t* guest_ram,
+                                        bool is_frame_widened, dev_ui::Result& plan) {
     const dev_ui::Card* cards = displays.cards.data();
     const int count = displays.count;
     std::array<dev_ui::Window, dev_ui::max_windows> open_windows;
     const int window_count = dev_ui::read_windows(guest_ram, open_windows.data());
     const auto readout = dev_ui::find_covered_readout(cards, count, open_windows.data(), window_count);
-    dev_ui::plan(cards, count, extra, plan, last_picture.cards.data(), last_picture.count, &readout);
+    auto own_group = dev_ui::find_wide_window_pieces(cards, count, open_windows.data(), window_count);
+    dev_ui::mark_list_over_portrait(cards, count, own_group);
+    dev_ui::plan(cards, count, extra, plan, last_picture.cards.data(), last_picture.count, &readout, &own_group);
     dev_ui::place_windows(cards, count, extra, plan, open_windows.data(), window_count);
+    dev_ui::keep_wide_windows_centred(own_group, window_count, plan);
     if (menu_backdrop_count) {
         dev_ui::keep_centred_cards(cards, count, plan);
     }
     dev_ui::keep_panel_pairs_together(cards, count, plan);
     dev_ui::keep_frames_whole(cards, count, plan);
+    const dev_ui::PageStrips strips = dev_ui::find_strips_past_page(cards, count, plan);
     dev_ui::glide(cards, count, plan, last_picture);
     if (!is_frame_widened) {
         dev_ui::widen_name_band(cards, count, extra, plan); // after the glide, which it takes no part in
     }
+    return strips;
 }
 
 inline void note_moved_group(const DevUiGroup& group) {
@@ -184,6 +191,18 @@ inline void draw_out_sliding_cards(const melonDS::GPU3D& gpu, const DisplayCards
         const EndColumns ends{dev_ui::card_end_left(card, plan.dx[at], extra),
                               dev_ui::card_end_right(card, plan.dx[at], extra)};
         draw_out_display(displays.piece_of(gpu, i), card, extra, ends);
+    }
+}
+
+inline void cut_strips_at_page(const melonDS::GPU3D& gpu, const DisplayCards& displays, const dev_ui::Result& plan,
+                               const dev_ui::PageStrips& strips, int extra) {
+    const dev_ui::Card* cards = displays.cards.data();
+    for (int i = 0; i < displays.count; ++i) {
+        const int left = dev_ui::columns_past_page(cards, displays.count, plan, strips, i, false);
+        const int right = dev_ui::columns_past_page(cards, displays.count, plan, strips, i, true);
+        if (left || right) {
+            cut_ends(displays.piece_of(gpu, i), cards[i], extra, left, right);
+        }
     }
 }
 
@@ -271,13 +290,14 @@ inline void lay_out_displays(melonDS::GPU3D& gpu, unsigned ui_shift, const uint8
     const bool is_frame_widened = widen_map_frame(gpu, extra);
 
     static dev_ui::Result plan;
-    plan_displays(displays, extra, guest_ram, is_frame_widened, plan);
+    const dev_ui::PageStrips strips = plan_displays(displays, extra, guest_ram, is_frame_widened, plan);
     note_moved_groups(displays, plan);
     draw_out_bars(gpu, displays, plan, extra, is_frame_widened, may_add_pieces);
     if (is_dumping_pieces) {
         print_displays(displays, plan);
     }
     draw_out_sliding_cards(gpu, displays, plan, extra);
+    cut_strips_at_page(gpu, displays, plan, strips, extra);
     move_displays(gpu, displays, plan);
     watch_for_jumps(gpu, displays.cards.data(), displays.piece_numbers.data(), displays.count, plan, extra);
 

@@ -55,9 +55,10 @@ inline const ListColumns& list_columns(dev_game_language::Language language) {
     }
     return english_list;
 }
-inline bool landed(const uint32_t* lower,bool chooser,const ListColumns& at=english_list){
+// `columns_left`: how much farther to the left the slots stand (viewer_parts::slots_panel_columns_left).
+inline bool landed(const uint32_t* lower,bool chooser,const ListColumns& at=english_list,int columns_left=0){
     if(!lower)return false;
-    int x=chooser?at.left:131,y=chooser?172:154;
+    int x=chooser?at.left:131-columns_left,y=chooser?172:154;
     return px(lower,x,145)==0x0c1424 && px(lower,x+1,145)==0x1ce7e7 &&
            px(lower,245,y)==0x146d86 && px(lower,245,y+1)==0x0c1424;
 }
@@ -231,104 +232,227 @@ inline void draw_scroll_bar(Canvas& canvas, const uint32_t* lower, const ListCol
         hits->map({at.bar.x, at.bar.y + at.bar.h - touch_rows, at.bar.w, touch_rows}, x, y + rows - touch_rows);
     }
 }
+// Everything the unit has learned of the marked set, as the DS shows it on its upper screen: the right card of the page.
+struct LearnedCard {
+    const uint32_t* list = nullptr;
+    LearnedArea gap{};
+    bool is_in_one_column = false; // our own arrangement of a list with very long names
+    int x = 0;
+
+    int end_of_left_card() const { return x - 4; }
+};
+
+inline LearnedCard learned_card(const uint32_t* upper, std::vector<uint32_t>& scratch) {
+    LearnedCard card;
+    card.list = viewer_ability_list::compose(upper, scratch);
+    card.gap = learned_area(card.list);
+    card.is_in_one_column = card.list == scratch.data();
+    const int columns = 240 - card.gap.skip;
+    card.x = std::min(151, 371 - columns - 10);
+    return card;
+}
+
+// The unit's number, name, job, level and experience over the card.
+inline void draw_learned_head(Canvas& canvas, const DrawData& data, const viewer_fitting_room::Tracker& unit,
+                              int card_x) {
+    constexpr int names_end = 272;
+    constexpr uint32_t gold = 0xf3c773;
+    const auto width_of = [&](const std::string& words) { return viewer_shop_cards::advance(data, words); };
+    viewer_clan::rounded(canvas, card_x + 4, 9, 371 - card_x, 24, 2, 0x003051);
+    const int number = unit.unit.unit_number;
+    const std::string name = (number < 10 ? "0" : "") + std::to_string(number) + " " + unit.name;
+    const std::string job = unit.job_name;
+    const int name_x = card_x + 8;
+    int job_x = std::max(name_x + 57, name_x + 4 + width_of(name));
+    const bool has_two_lines = job_x + width_of(job) > 270;
+    if (has_two_lines) {
+        job_x = name_x;
+    }
+    constexpr int job_bar_y = 25, lower_job_bar_y = 30;
+    viewer_job_bar::draw(canvas, job_x, has_two_lines ? lower_job_bar_y : job_bar_y,
+                         std::min(names_end - job_x, width_of(job)), unit.job_bar);
+    viewer_jobs_cards::accept::whole_name(canvas, data, name_x, has_two_lines ? 6 : 9, names_end - name_x, name);
+    viewer_jobs_cards::accept::whole_name(canvas, data, job_x, has_two_lines ? 18 : 9, names_end - job_x, job);
+    const auto level = std::string(data.word(viewer_words::level)) + " " + std::to_string(unit.unit.level);
+    const auto exp = std::string(data.word(viewer_words::exp)) + " " + std::to_string(unit.unit.exp);
+    viewer_jobs_cards::text(canvas, data, 275, 9, level, gold);
+    viewer_jobs_cards::right(canvas, data, 370, 9, exp, gold);
+    viewer_jobs_cards::meter(canvas, 324, 25, 44, unit.unit.exp, 100, 0xf3aa32);
+}
+
+inline void draw_learned_card(Canvas& canvas, const DrawData& data, const viewer_fitting_room::Tracker& unit,
+                              const uint32_t* upper, const LearnedCard& card) {
+    using viewer_shop_cards::ink;
+    box(canvas, card.x, 5, 379 - card.x, 204, 0x073455, 0x55bfdb, 0x004979);
+    draw_learned_head(canvas, data, unit, card.x);
+
+    const int x = card.x + 4;
+    const int width = 375 - x;
+    box(canvas, x, 37, width, 33, 0x00656d, 0x53cecb, 0x08b2b2);
+    const auto is_category_ink = [](uint32_t pixel) { return pixel != 0x08b2b2; };
+    ink(upper, canvas, {14, 63, 65, 8}, x + 7, 41, is_category_ink);
+    // French has a wider word, which begins on the round mark, and accents one row above both headings.
+    const auto is_heading = [](uint32_t pixel) {
+        return pixel == 0xfbf39a || pixel == 0x004982 || pixel == 0x008aaa;
+    };
+    ink(upper, canvas, {10, 62, 4, 9}, x + 3, 40, is_heading);
+    ink(upper, canvas, {14, 62, 65, 1}, x + 7, 40, is_heading);
+    ink(upper, canvas, {8, 73, 180, 15}, x + 7, 52, is_category_ink);
+    // Two control pads: left and right turn to the set's other abilities.
+    ink(upper, canvas, {216, 53, 39, 18}, 333, 44, [](uint32_t pixel) {
+        return pixel != 0x00598a && pixel != 0x08b2b2 && pixel != 0x000830 && pixel != 0x38f3fb;
+    });
+
+    box(canvas, x, 74, width, 113, 0x0c3469, 0x549acf, 0x1882cb);
+    ink(upper, canvas, {17, 89, 61, 7}, x + 7, 78, is_not_list_ground);
+    ink(upper, canvas, {17, 88, 61, 1}, x + 7, 77, [](uint32_t pixel) { return pixel == 0x083079; });
+    draw_learned_list(canvas, card.list, card.gap, x + 6, card.is_in_one_column);
+}
+
+// The left card lists the unit's sets, or the choices for one place. Where that list stands on the DS's lower screen.
+struct SetList {
+    bool chooser = false;
+    int first_y = 70; // the row in which its first entry begins; 16 rows each
+    const ListColumns* columns = &english_list;
+    int columns_left = 0; // the slots only: viewer_parts::slots_panel_columns_left
+
+    static constexpr int slots_end = 253;
+    int slots_x() const { return 134 - columns_left; }
+};
+
+// One entry of the list on our card.
+struct SetRow {
+    Rect name;
+    Rect progress;
+    int x = 0;
+    int y = 0;
+    int height = 16;
+};
+
+struct SetRows {
+    static constexpr int names_x = 11;
+    std::array<SetRow, 5> row{};
+    int count = 0;
+    int end = 0;      // the first free row under them
+    int right = 0;    // the first column after them
+    bool fits = true; // false: a name needs more room than the card has, or there are more rows than a card can have
+    // A first-visit hint throws two black rows (70 and 71) over the top of the first slot: it is read from below them,
+    // and the one row of its icon that lies under them comes from the second slot, which has the same icon.
+    bool is_first_shaded = false;
+};
+
+inline SetRows place_set_rows(const uint32_t* lower, const SetList& list, int count, int right) {
+    SetRows rows;
+    rows.count = count;
+    rows.right = right;
+    rows.end = list.chooser ? 45 : 29;
+    rows.is_first_shaded = !list.chooser && list.first_y == 70 && px(lower, 140, 70) == 0 && px(lower, 200, 70) == 0;
+    if (count < 0 || count > static_cast<int>(rows.row.size())) { // read from a list that is just being changed
+        rows.count = 0;
+        rows.fits = false;
+        return rows;
+    }
+    for (int i = 0; i < count; ++i) {
+        SetRow& row = rows.row[static_cast<size_t>(i)];
+        const int from_y = list.first_y + 16 * i;
+        row.x = SetRows::names_x;
+        if (list.chooser) {
+            const ListRow found = list_row(lower, from_y, *list.columns);
+            row.name = found.name;
+            row.progress = found.progress;
+            // The round mark of the chosen row begins a column further left than the others. The letters stay in place.
+            if (row.name.x == list.columns->name + 1) {
+                row.x = SetRows::names_x - 1;
+            }
+        } else if (rows.is_first_shaded && i == 0) {
+            row.name = trim_row(lower, {list.slots_x(), from_y + 2, SetList::slots_end - list.slots_x(), 14});
+        } else {
+            row.name = trim_row(lower, {list.slots_x(), from_y, SetList::slots_end - list.slots_x(), 16});
+        }
+        const int name_columns = row.x + row.name.w - SetRows::names_x;
+        const int room = right - 17;
+        if (name_columns > room) {
+            rows.fits = false;
+            return rows;
+        }
+        const bool wraps = row.progress.w && name_columns + row.progress.w + 5 > room;
+        row.height = wraps ? 29 : 16;
+        row.y = rows.end;
+        rows.end += row.height;
+    }
+    return rows;
+}
+
+// The entries with the marked one. With `hits` each takes touches in all of its place, also in a second line.
+inline void draw_set_rows(Canvas& canvas, const uint32_t* lower, const SetList& list, const SetRows& rows, int marked,
+                          Layout* hits) {
+    using viewer_shop_cards::ink;
+    const int width = rows.right - 13;
+    for (int i = 0; i < rows.count; ++i) {
+        const SetRow& row = rows.row[static_cast<size_t>(i)];
+        if (i == marked) {
+            viewer_clan::rounded(canvas, 8, row.y, width, row.height - 1, 4, 0x2cefb6);
+        }
+        const bool is_shaded = rows.is_first_shaded && i == 0;
+        ink(lower, canvas, row.name, row.x, row.y + (is_shaded ? 2 : 0), row_ink);
+        if (is_shaded) {
+            ink(lower, canvas, {row.name.x, 87, std::min(28, row.name.w), 1}, SetRows::names_x, row.y + 1, row_ink);
+        }
+        const int second_line = row.height - 16;
+        ink(lower, canvas, row.progress, rows.right - 6 - row.progress.w, row.y + second_line, row_ink);
+        if (!hits) {
+            continue;
+        }
+        const int from_x = list.chooser ? 50 : list.slots_x() + 3;
+        const int from_y = list.first_y - (list.chooser ? 1 : 0) + 16 * i;
+        for (int y = 0; y < row.height - 1; y += 15) {
+            for (int x = 0; x < width; x += 256 - from_x) {
+                const Rect piece{from_x, from_y, std::min(256 - from_x, width - x), std::min(15, row.height - 1 - y)};
+                hits->map(piece, 8 + x, row.y + y);
+            }
+        }
+    }
+}
+
+inline void draw_set_list_box(Canvas& canvas, const viewer_shop::PageArt& art, const SetRows& rows, int end_x) {
+    box(canvas, 4, 8, end_x - 4, std::max(99, rows.end - 5), 0x123449, 0x68c3ce, 0x1c969e);
+    viewer_fitting_cards::page_sprite(canvas, art, viewer_shop::sprite_abilities_1, 11, 13);
+    viewer_fitting_cards::page_sprite(canvas, art, viewer_shop::sprite_abilities_2, 43, 13);
+}
+
 inline bool render(Canvas& c,Layout& hits,std::vector<uint32_t>& scratch,const uint32_t* upper,
                    const uint32_t* lower,const viewer_fitting_room::Tracker& t,
                    const viewer_law::Assets& assets,const viewer_jobs::UnitMenuState& page,bool input,
                    bool show_chooser_header=true,Buttons* places=nullptr,const ListColumns& at=english_list,const Kept* kept=nullptr){
     using Page=viewer_jobs::UnitMenuPage;
     bool chooser=page.page==Page::ability_choices;
-    if((!chooser && page.page!=Page::ability_slots) || !upper || !landed(lower,chooser,at) ||
+    if((!chooser && page.page!=Page::ability_slots) || !upper || !landed(lower,chooser,at,page.panel_columns_left) ||
        c.size()!=viewer_clan::width*viewer_clan::height || !assets.font.ok())return false;
     // Ability Info puts equipment here. Opening and closing this subpage is
     // owned by the game; this card only borrows the complete Category screen.
     if(px(upper,13,96)!=0x08b2b2 || px(upper,15,96)!=0x1882cb)return false;
-    const auto* list=viewer_ability_list::compose(upper,scratch);
-    const auto gap=learned_area(list);
-    const int available=240-gap.skip;
-    const int card_x=std::min(151,371-available-10);
-    const int left_end=card_x-4;
     const DrawData d{&assets};
-    const int visible_rows=std::clamp(page.length-page.first,0,chooser?5:4);
-    const bool has_bar=chooser && page.length>5;
-    const int rows_end=has_bar?left_end-columns_for_bar:left_end;
-    constexpr int names_x=11;
-    struct Row {Rect name,progress;int x=names_x,y=0;bool wraps=false;};
-    std::array<Row,5> rows{};
-    int bottom=chooser?45:29;
-    // A first-visit hint throws two black rows (70 and 71) over the top of the first slot: it is read from below them, and
-    // the one row of its icon that lies under them comes from the second slot, which has the same icon.
-    const bool shaded=!chooser && px(lower,140,70)==0 && px(lower,200,70)==0;
-    for(int i=0;i<visible_rows;++i){
-        int sy=(chooser?89:70)+16*i;
-        auto& r=rows[i];
-        if(chooser){
-            const auto row=list_row(lower,sy,at);
-            r.name=row.name;r.progress=row.progress;
-            // The round mark of the chosen row begins a column further left than the others. The letters stay in place.
-            if(r.name.x==at.name+1)r.x=names_x-1;
-        }
-        else r.name=shaded && i==0?trim_row(lower,{134,sy+2,119,14}):trim_row(lower,{134,sy,119,16});
-        const int name_columns=r.x+r.name.w-names_x,room=rows_end-17;
-        r.wraps=r.progress.w && name_columns+r.progress.w+5>room;
-        // Some very long chooser labels need the complete native pane. Let the
-        // caller retain native control in this case rather than cutting a name.
-        if(name_columns>room)return false;
-        r.y=bottom;bottom+=16+(r.wraps?13:0);
+    const LearnedCard learned = learned_card(upper, scratch);
+    const SetList list{chooser, chooser ? 89 : 70, &at, page.panel_columns_left};
+    // Five choices, or the slots: four, and five for an Alchemist.
+    const int count = std::clamp(page.length - page.first, 0, 5);
+    const bool has_bar = chooser && page.length > 5;
+    const int left_end = learned.end_of_left_card();
+    // Some very long chooser labels need the complete native pane. Let the
+    // caller retain native control in this case rather than cutting a name.
+    const SetRows rows = place_set_rows(lower, list, count, has_bar ? left_end - columns_for_bar : left_end);
+    if (!rows.fits) {
+        return false;
     }
-    box(c,4,8,left_end-4,std::max(99,bottom-5),0x123449,0x68c3ce,0x1c969e);
-    viewer_fitting_cards::page_sprite(c,assets.page_art,viewer_shop::sprite_abilities_1,11,13);
-    viewer_fitting_cards::page_sprite(c,assets.page_art,viewer_shop::sprite_abilities_2,43,13);
+    draw_set_list_box(c, assets.page_art, rows, left_end);
     if(chooser && show_chooser_header)viewer_shop_cards::ink(lower,c,{at.name,57,130,15},11,24,row_ink);
     else if(chooser && kept)kept->draw_name(c);
-    for(int i=0;i<visible_rows;++i){
-        const auto& r=rows[i];
-        int rh=16+(r.wraps?13:0);
-        if(page.row==page.first+i)viewer_clan::rounded(c,8,r.y,rows_end-13,rh-1,4,0x2cefb6);
-        const bool under=shaded && i==0;
-        viewer_shop_cards::ink(lower,c,r.name,r.x,r.y+(under?2:0),row_ink);
-        if(under)viewer_shop_cards::ink(lower,c,{r.name.x,87,std::min(28,r.name.w),1},11,r.y+1,row_ink);
-        viewer_shop_cards::ink(lower,c,r.progress,rows_end-6-r.progress.w,r.y+(r.wraps?13:0),row_ink);
-        if(input){
-            const int sx=chooser?50:137,sy=(chooser?88:70)+16*i,w=rows_end-13;
-            // Each screen pixel maps inside the native row, including its
-            // enlarged right edge and an optional second line for a long name.
-            for(int dy=0;dy<rh-1;dy+=15)for(int dx=0;dx<w;dx+=256-sx)
-                hits.map({sx,sy,std::min(256-sx,w-dx),std::min(15,rh-1-dy)},8+dx,r.y+dy);
-        }
+    draw_set_rows(c, lower, list, rows, page.row - page.first, input ? &hits : nullptr);
+    if (has_bar) {
+        const int bar_y = rows.row[0].y;
+        draw_scroll_bar(c, lower, at, left_end - 15, bar_y, rows.end - 1 - bar_y, input ? &hits : nullptr);
     }
-    if(has_bar){
-        const int bar_y=rows[0].y;
-        draw_scroll_bar(c,lower,at,left_end-15,bar_y,bottom-1-bar_y,input?&hits:nullptr);
-    }
-    box(c,card_x,5,379-card_x,204,0x073455,0x55bfdb,0x004979);
-    viewer_clan::rounded(c,card_x+4,9,371-card_x,24,2,0x003051);
-    const std::string number=(t.unit.unit_number<10?"0":"")+std::to_string(t.unit.unit_number)+" "+t.name;
-    const int nx=card_x+8;
-    int job_x=std::max(nx+57,nx+4+viewer_shop_cards::advance(d,number));
-    bool wrap=job_x+viewer_shop_cards::advance(d,t.job_name)>270;
-    if(viewer_shop_cards::advance(d,number)<=111)viewer_jobs_cards::text(c,d,nx,wrap?6:9,number);
-    else viewer_shop_cards::ink(upper,c,{0,0,118,13},nx,8,[](uint32_t v){return v==0x28b2e3 || v==0xcbe3db || v==0x182038;});
-    viewer_jobs_cards::page_name(c,d,upper,{18,16,103,12},wrap?nx:job_x,wrap?18:9,272,t.job_name);
-    viewer_jobs_cards::text(c,d,275,9,std::string(d.word(viewer_words::level))+" "+std::to_string(t.unit.level),0xf3c773);
-    viewer_jobs_cards::right(c,d,370,9,std::string(d.word(viewer_words::exp))+" "+std::to_string(t.unit.exp),0xf3c773);
-    viewer_jobs_cards::meter(c,324,25,44,t.unit.exp,100,0xf3aa32);
-    int x=card_x+4;
-    box(c,x,37,375-x,33,0x00656d,0x53cecb,0x08b2b2);
-    auto category_ink=[](uint32_t v){return v!=0x08b2b2;};
-    viewer_shop_cards::ink(upper,c,{14,63,65,8},x+7,41,category_ink);
-    // French has a wider word, which begins on the round mark, and accents one row above both headings.
-    auto category_word=[](uint32_t v){return v==0xfbf39a || v==0x004982 || v==0x008aaa;};
-    viewer_shop_cards::ink(upper,c,{10,62,4,9},x+3,40,category_word);
-    viewer_shop_cards::ink(upper,c,{14,62,65,1},x+7,40,category_word);
-    viewer_shop_cards::ink(upper,c,{8,73,180,15},x+7,52,category_ink);
-    viewer_shop_cards::ink(upper,c,{216,53,39,18},333,44,[](uint32_t v){
-        return v!=0x00598a && v!=0x08b2b2 && v!=0x000830 && v!=0x38f3fb;
-    });
-    box(c,x,74,375-x,113,0x0c3469,0x549acf,0x1882cb);
-    viewer_shop_cards::ink(upper,c,{17,89,61,7},x+7,78,is_not_list_ground);
-    viewer_shop_cards::ink(upper,c,{17,88,61,1},x+7,77,[](uint32_t v){return v==0x083079;});
-    const int dx=x+6;
-    draw_learned_list(c,list,gap,dx,list==scratch.data());
+    draw_learned_card(c, d, t, upper, learned);
     const auto b=buttons(lower,chooser);
     if(places)*places=b;
     if(chooser){

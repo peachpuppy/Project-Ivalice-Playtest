@@ -55,7 +55,6 @@ inline Family next_held(const Frame& f,Family held){
 }
 
 // The panel over the battlefield (battle Unit Info) is up.
-inline bool shows_battle_panel(Show s){return s==Show::battle;}
 
 // QA only (IVALICE_DEV_CARD_DROP, off unless set): up to four game-frame ranges "from-to,from-to"
 // in which a ready Shop / Fitting Room card is treated as not ready, so a spare-laptop run can

@@ -38,6 +38,46 @@ inline Rect box(const Rect& view,int size,int tw,int th){
     return {view.x+(view.w-bw)/2,view.y+size,bw,bh};
 }
 
+// The incoming layout ID can change while the previous panel is still fading out.
+// Only the live card owns the equipment targets, including while Help covers the slots.
+template <class Window, class Card>
+bool is_equipment_slots(const Window& window, const Card& card) {
+    const auto& equipment = window.party_equipment;
+    return card.hits == &equipment.hits && equipment.layout_id() == equipment.slots_card &&
+           equipment.seen == decltype(equipment.seen)::slots && !equipment.question_held &&
+           !equipment.leaving && !window.clan_layer;
+}
+
+inline bool is_state_success(const std::string& message) {
+    return message == "State saved" || message == "State loaded";
+}
+
+inline bool is_state_success(const std::wstring& message) {
+    return message == L"State saved" || message == L"State loaded";
+}
+
+// On Equipment, keep the title and first slot readable. The strip below the buttons
+// starts just beyond the Help shadow. Round inwards and include the two-pixel gold frame.
+template <class Message>
+Rect notice_box(const Rect& view, int size, int text_width, int text_height,
+                bool equipment_slots, const Message& message) {
+    const Rect normal = box(view, size, text_width, text_height);
+    if (!equipment_slots || !is_state_success(message)) {
+        return normal;
+    }
+    constexpr int menu_width = 384, menu_height = 216;
+    constexpr int strip_left = 254, strip_right = 381, strip_top = 193;
+    constexpr int frame = 2;
+    const int left = (view.w * strip_left + menu_width - 1) / menu_width;
+    const int right = view.w * strip_right / menu_width;
+    const int top = (view.h * strip_top + menu_height - 1) / menu_height;
+    if (text_width + 2 * size + 2 * frame > right - left || normal.h + 2 * frame > view.h - top) {
+        return normal;
+    }
+    return {view.x + left + (right - left - normal.w) / 2,
+            view.y + top + (view.h - top - normal.h) / 2, normal.w, normal.h};
+}
+
 // "Keep holding Esc to quit" with a filling bar, in the middle of the view: the same box, a little larger letters.
 constexpr uint32_t track_rgb=0x3c4050;
 inline int quit_letter_size(int h){return std::max(14,h/22);}

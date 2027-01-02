@@ -89,6 +89,22 @@ inline uint32_t shown_rgb(uint32_t c,uint32_t blend,uint32_t evy,uint32_t master
     if((blend&1u) && mode==2u)c=fade(c,true,f,8);else if((blend&1u) && mode==3u)c=fade(c,false,f,7);
     return plain_rgb(c,master);
 }
+// shown_rgb() for many pixels of one picture. The fades treat red, green and blue alike and each for itself, so a table
+// of the 64 levels is enough.
+class ShownColours {
+public:
+    ShownColours(uint32_t blend, uint32_t evy, uint32_t master) {
+        for (uint32_t i = 0; i < 64u; ++i) {
+            level[i] = shown_rgb(i | i << 8 | i << 16, blend, evy, master) & 255u;
+        }
+    }
+    uint32_t operator()(uint32_t c) const {
+        return level[c & 63u] << 16 | level[(c >> 8) & 63u] << 8 | level[(c >> 16) & 63u];
+    }
+
+private:
+    uint32_t level[64];
+};
 // How much of a DS picture its 3D rows do not explain: pixels in all, and in the 8 columns at each edge, where
 // a layer drawn by the 2D side would stop short of the wide picture's side strips.
 struct Unexplained {unsigned all=0,left=0,right=0;};

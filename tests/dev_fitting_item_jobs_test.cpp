@@ -114,7 +114,7 @@ void test_item_info_shows_meters_and_the_marked_ability() {
     FittingRoom room;
     const Canvas page = room.show_until_still(no_page, info_with_mark(0));
     CHECK(room.state.page == fitting::Page::info);
-    CHECK(std::count(page.begin(), page.end(), meter_ground) == 2 * 64 * 5);
+    CHECK(std::count(page.begin(), page.end(), gauge_rim) == 2 * (2 * 62 + 2 * 6));
     const int first = marked_y(page);
     const int second = marked_y(room.show(no_page, info_with_mark(1)));
     CHECK(first > 0 && second > first);
@@ -129,7 +129,7 @@ void test_an_ability_without_points_has_no_line_in_the_meters_place() {
     paint_area(info, {186, second_y + 12, 42, 8}, 0x2496a6);
     paint_area(info, {190, second_y + 20, 40, 1}, plate_rim);
     const Canvas page = room.show_until_still(no_page, info);
-    CHECK(std::count(page.begin(), page.end(), meter_ground) == 64 * 5);
+    CHECK(std::count(page.begin(), page.end(), gauge_rim) == 2 * 62 + 2 * 6);
     CHECK(std::count(page.begin(), page.end(), plate_rim) == 0);
 }
 
@@ -460,6 +460,114 @@ void test_purchase_window_stands_beside_the_jobs() {
     CHECK(room.show(jobs, stock_list(2)) == list);
 }
 
+// With the jobs table open the game's memory does not name the unit. Loading there must find the room all the same, and
+// the card at its size.
+void test_a_state_with_the_jobs_table_open() {
+    constexpr uint64_t saved_frame = 5450;
+    GameMemory memory;
+    memory.write(viewer_fitting_room::fitting_room_flag_addr, 1);
+    memory.write(viewer_fitting_room::fitting_room_step_addr, 1);
+    const uint8_t* ram = memory.view().p;
+    const Canvas jobs = jobs_with_a_marked_one();
+    const Canvas fading_in(256 * 192, 0);
+    const auto update = [&](FittingRoom& shown, uint64_t frame) {
+        shown.state.update(jobs.data(), stock_list().data(), nullptr, 0, shown.unit, shown.assets, shown.icons, true, ram,
+                           nullptr, frame);
+        return shown.state.canvas;
+    };
+    FittingRoom room;
+    room.show_until_still(jobs, stock_list());
+    const Canvas page = update(room, saved_frame);
+    CHECK(room.state.page == fitting::Page::jobs);
+    page_resume::Words saved;
+    page_resume::record.append(saved, saved_frame);
+
+    FittingRoom loaded;
+    loaded.state = {};
+    CHECK(loaded.state.is_in_room(ram, jobs.data(), stock_list().data(), saved_frame)); // an older state: seen
+    page_resume::record = {};
+    CHECK(!loaded.state.is_in_room(ram, fading_in.data(), stock_list().data(), saved_frame));
+    page_resume::record.read(saved.data(), saved.size() * sizeof(uint32_t), saved_frame);
+    CHECK(loaded.state.is_in_room(ram, fading_in.data(), stock_list().data(), saved_frame + 1));
+    CHECK(!loaded.state.is_in_room(ram, fading_in.data(), stock_list().data(), saved_frame + 2));
+    CHECK(update(loaded, saved_frame + 1) == page);
+    page_resume::record = {};
+}
+
+// Between two pages the last one stays until the next is ready. A state saved then starts with that page too, in a
+// program that never drew it, and not with an empty card.
+void test_a_state_between_two_pages() {
+    constexpr uint64_t saved_frame = 3700;
+    const Canvas no_list(256 * 192, 0x424d54);
+    const Canvas upper = unit_page();
+    const auto update = [&](FittingRoom& shown, uint64_t frame) {
+        shown.state.update(upper.data(), no_list.data(), nullptr, 0, shown.unit, shown.assets, shown.icons, true, nullptr,
+                           nullptr, frame);
+        return shown.state.canvas;
+    };
+    FittingRoom room;
+    const Canvas list = room.show_until_still(upper, stock_list());
+    CHECK(update(room, saved_frame) == list);
+    page_resume::Words saved;
+    page_resume::record.append(saved, saved_frame);
+    for (const uint64_t pictures_later : {0u, 1u}) { // in a running game, in a new one
+        page_resume::record.read(saved.data(), saved.size() * sizeof(uint32_t), saved_frame);
+        FittingRoom loaded;
+        loaded.state = {};
+        CHECK(update(loaded, saved_frame + pictures_later) == list);
+        CHECK(loaded.state.page == fitting::Page::compare);
+        CHECK(update(loaded, saved_frame + pictures_later + 1) == list);
+    }
+    // Load that old plain page with the new Setup file. The card and its words must stay untouched.
+    const Canvas wood(256 * 192, 0x17334a);
+    const auto draw_with_wood = [&](FittingRoom& shown, const Canvas& lower, uint64_t frame) {
+        shown.state.update(upper.data(), lower.data(), nullptr, 0, shown.unit, shown.assets, shown.icons,
+                           true, nullptr, wood.data(), frame);
+    };
+    FittingRoom fresh;
+    fresh.state = {};
+    const auto stock = stock_list();
+    for (int i = 0; i <= item_list_picture::pictures_of_a_change; ++i) {
+        draw_with_wood(fresh, stock, saved_frame - 1);
+    }
+    draw_with_wood(fresh, no_list, saved_frame);
+    CHECK(fresh.state.canvas != list);
+    CHECK(fresh.state.canvas.front() == wood.front());
+    for (const uint64_t frame : {saved_frame, saved_frame + 1}) {
+        page_resume::record.read(saved.data(), saved.size() * sizeof(uint32_t), saved_frame);
+        FittingRoom upgraded;
+        upgraded.state = {};
+        draw_with_wood(upgraded, no_list, frame);
+        CHECK(upgraded.state.canvas == fresh.state.canvas);
+    }
+    page_resume::record = {};
+}
+
+// A state saved under the message: the rows behind it are whole in a program that never saw them.
+void check_loaded_message(FittingRoom room, const Canvas& upper, const Canvas& lower, const uint8_t* ram) {
+    constexpr uint64_t saved_frame = 5300;
+    const auto update = [&](FittingRoom& shown, uint64_t frame) {
+        shown.state.update(upper.data(), lower.data(), nullptr, 0, shown.unit, shown.assets, shown.icons, true, ram,
+                           nullptr, frame);
+        return shown.state.canvas;
+    };
+    const Canvas page = update(room, saved_frame);
+    page_resume::Words saved;
+    page_resume::record.append(saved, saved_frame);
+    page_resume::under_message.append(saved, saved_frame);
+    for (const uint64_t pictures_later : {0u, 1u}) { // in a running game, in a new one
+        size_t size = saved.size() * sizeof(uint32_t);
+        size = page_resume::under_message.read(saved.data(), size, saved_frame);
+        CHECK(page_resume::record.read(saved.data(), size, saved_frame) == 0);
+        FittingRoom loaded;
+        loaded.state = {};
+        CHECK(update(loaded, saved_frame + pictures_later) == page);
+        CHECK(loaded.state.page == fitting::Page::help);
+    }
+    page_resume::record = {};
+    page_resume::under_message = {};
+}
+
 // "Only one of these items is available for purchase." stands over the rows of the list and not at the top of the screen.
 void test_message_over_the_rows_leaves_them_whole() {
     constexpr viewer_layout::Rect ds_window{31, 68, 194, 56};
@@ -489,6 +597,7 @@ void test_message_over_the_rows_leaves_them_whole() {
     CHECK(std::equal(page.begin(), page.begin() + box_y * fitting::width, before.begin()));
     CHECK(std::equal(page.begin() + box_end_y * fitting::width, page.end(), before.begin() + box_end_y * fitting::width));
     CHECK(page != before);
+    check_loaded_message(room, jobs, with_message, with_size(viewer_prompt::full));
     room.show(jobs, with_message, with_size(0));
     CHECK(room.show(jobs, stock_list(), with_size(0)) == before);
 }
@@ -531,6 +640,8 @@ int main() {
     test_the_first_trace_of_the_table_changes_nothing();
     test_jobs_stand_beside_an_item_chosen_with_the_jobs_open();
     test_purchase_window_stands_beside_the_jobs();
+    test_a_state_with_the_jobs_table_open();
+    test_a_state_between_two_pages();
     test_message_over_the_rows_leaves_them_whole();
     if (failures > 0) {
         return 1;

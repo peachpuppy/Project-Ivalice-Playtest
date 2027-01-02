@@ -168,3 +168,78 @@ def from_listing(text: str) -> dict:
             length = 2 + len(operands)
             instructions.append(bytes([op, length & 0xFF]) + operands)
     return {"unk1": unk[0], "unk2": unk[1], "entries": entries, "instructions": instructions, "pad16": bool(unk[2])}
+
+# ------------------------------------------------------------- inventory (read-only)
+def inventory(items) -> dict:
+    """Counts for the modding catalogue: which of the (label, bytes) items are .sbn scripts.
+
+    Only numbers and labels come back (no script bytes): files, functions, instructions,
+    opcode and native-command-ID histograms, and whether each file rebuilds byte-identically
+    directly and through the text listing, and whether every jump/call/switch target lands on
+    an instruction start.
+    """
+    out = {"files": 0, "functions": 0, "instructions": 0, "bytes": 0, "rebuild_identical": 0,
+           "listing_round_trip_identical": 0, "targets": 0, "targets_on_instruction_start": 0,
+           "opcodes": {}, "native_ids": {}, "per_file": []}
+    for label, data in items:
+        try:
+            doc = parse(data)
+        except SbnError:
+            continue
+        if not doc["instructions"]:
+            continue
+        starts, p = set(), code_start(doc)
+        for ins in doc["instructions"]:
+            starts.add(p)
+            p += len(ins)
+            key = "%02x" % ins[0]
+            out["opcodes"][key] = out["opcodes"].get(key, 0) + 1
+            if ins[0] == 0x31 and len(ins) >= 4:
+                nid = str(struct.unpack_from("<H", ins, 2)[0])
+                out["native_ids"][nid] = out["native_ids"].get(nid, 0) + 1
+        hits = [t for _, _, t in targets(data, doc)]
+        out["files"] += 1
+        out["functions"] += len(doc["entries"])
+        out["instructions"] += len(doc["instructions"])
+        out["bytes"] += len(data)
+        out["rebuild_identical"] += build(doc) == data
+        out["listing_round_trip_identical"] += build(from_listing(listing(doc))) == data
+        out["targets"] += len(hits)
+        out["targets_on_instruction_start"] += sum(t in starts for t in hits)
+        out["per_file"].append({"label": label, "bytes": len(data), "functions": len(doc["entries"]),
+                                "instructions": len(doc["instructions"])})
+    return out
+
+
+def main(argv=None) -> int:
+    """python -B tools/ffta2_sbn.py ROM.nds --inventory OUT.json  (output is private game data)"""
+    import argparse
+    import json
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import ffta2_pack
+    import nitrofs_list
+    ap = argparse.ArgumentParser(description="Read-only .sbn inventory of every pc.bin entry.")
+    ap.add_argument("image")
+    ap.add_argument("--inventory", required=True, help="JSON file to write (private folder)")
+    args = ap.parse_args(argv)
+    _, index, bin_file = ffta2_pack.open_pack(args.image)
+    src = nitrofs_list.Source(args.image)
+    try:
+        items = (("pc.bin+%#x" % e.offset, src.read(bin_file["rom_offset"] + e.offset, e.size))
+                 for e in index.entries if e.size >= 16)
+        inv = inventory(items)
+    finally:
+        src.close()
+    Path(args.inventory).write_text(json.dumps(inv, indent=1), encoding="utf-8")
+    print("sbn files %d, functions %d, instructions %d, rebuilt identically %d, listing round trip %d, "
+          "targets on instruction starts %d of %d, opcodes %d, native command IDs %d"
+          % (inv["files"], inv["functions"], inv["instructions"], inv["rebuild_identical"],
+             inv["listing_round_trip_identical"], inv["targets_on_instruction_start"], inv["targets"],
+             len(inv["opcodes"]), len(inv["native_ids"])))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

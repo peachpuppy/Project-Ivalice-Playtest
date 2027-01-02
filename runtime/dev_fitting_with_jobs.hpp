@@ -200,7 +200,7 @@ inline void draw_info_without_jobs(const CardWithJobs& card, const InfoShown& sh
     }
     int y = 68;
     draw_word(canvas, draw, 195, 48, item.name);
-    draw_values_of_item(canvas, draw, shown.tracker, y);
+    draw_values_of_item(canvas, draw, shown.tracker, 188, y);
     copy_description_of_list(card, y, item.effect != 0);
 }
 

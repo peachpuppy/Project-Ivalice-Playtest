@@ -29,7 +29,8 @@ import traceback
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import play
 
-NOT_BUILT = 'The game has not been built yet.\n\nOpen a terminal in this folder and run ./setup.sh first:\n%s'
+NOT_BUILT = ('The game has not been built yet.\n\nDouble-click "Project Ivalice Setup" in this folder first, or run '
+             './setup.sh there in a terminal:\n%s')
 INTERRUPTED = 130  # Ctrl+C, the shells' usual code for it
 MAX_LOG_BYTES = 128 * 1024 * 1024
 LOG_NAMES = ['last-session.txt'] + ['last-session-%d.txt' % n for n in range(2, 10)]
@@ -88,8 +89,9 @@ class Heard:
 
 
 def reason(text):
-    """The short reason in what play.py printed: the part in brackets of a refused write, else the last line."""
-    found = re.search(r'Could not write to the save folder .*? \((.*)\)\.$', text, re.M)
+    """The short reason in what play.py printed: the part in brackets of a refused file, else the last line."""
+    found = re.search(r'(?:Could not write to the save folder .*?|could not open a file of an earlier session)'
+                      r' \((.*)\)\.$', text, re.M)
     if found:
         return found.group(1)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -112,18 +114,36 @@ def message(code, saves, log, why=''):
     if code == play.BLOCKED_EXIT:
         return ('Project Ivalice could not write to your save folder:\n%s%s\n\n'
                 'Keep the game folder. After fixing the problem, start the game again to check for recoverable saves.\n\n'
-                'First check that the disk is not full and that you are allowed to change files in that '
-                'folder.\n\n%s' % (saves, said, details))
+                'First check that neither the disk of that folder nor the disk of the game folder is full, and that '
+                'you are allowed to change files in that folder.\n\n%s' % (saves, said, details))
     if code == play.KEPT_EXIT:
         return ('The game ended with an error, but the progress you saved was kept.\n\n%s\n\n'
                 'Please say what happened when you report the problem.' % details)
     if code == play.DAMAGED_EXIT:
         return ('Your save file is damaged or is not a game save, so the game was not started. The file was not '
                 'changed.\n\nCheck for a backup here:\n%s\n\n'
-                'If you find one, rename the damaged current.bin in the "saves" folder, '
-                'copy the newest backup there and name the copy current.bin.\n'
+                'If available, check the log for a suggested .bin file.\n'
+                'If you have a good backup, rename the damaged current.bin in the "saves" folder, '
+                'copy that backup there and name the copy current.bin.\n'
                 'If no backup exists, keep the damaged file. Check any original export.\n\n%s'
                 % (saves / 'backups', details))
+    if code == play.LOCKED_EXIT:
+        return ('This account is not allowed to use the game folder, so the game was not started. '
+                'Your saves were not changed.\n\n'
+                'Extract the full archive into a new folder in your home directory and run ./setup.sh there, '
+                'without sudo.\n\n'
+                'Keep the old folder: it may hold progress from a session that did not close normally.\n\n%s' % details)
+    if code == play.UNREAD_EXIT:
+        return ('The game could not open a file that an earlier session left in the game folder, so the game was '
+                'not started. The file may hold progress that is not in your main save yet.%s\n\n'
+                'Keep this folder and start the game again. If this message comes back, check that you are allowed '
+                'to open that file.\n\n'
+                'To play on without that progress, extract the full archive into a new folder and run ./setup.sh '
+                'there.\n\n%s' % (said, details))
+    if code == play.TRADE_EXIT:
+        return ('Trade does not work in this version yet, so the game had to stop.\n\n'
+                'It needs the wireless connection to a second DS. The progress you saved is kept. '
+                'Start the game again to play on.')
     return ('The game session ended with an error (code %d). '
             'Check your progress before restoring a backup.%s\n\n%s\n\n'
             'Please say what happened when you report the problem.' % (code, said, details))
@@ -161,6 +181,11 @@ def release(root):
         return 'Project Ivalice'
 
 
+def started_with_sudo():
+    """The saves of such a session would belong to root, and the next normal start could not write them."""
+    return os.geteuid() == 0 and os.environ.get('SUDO_UID', '0') != '0'
+
+
 def session(arguments):
     """play.py in this process, so that signals reach it as before. Its exit code."""
     try:
@@ -188,6 +213,9 @@ def main(argv=None):
         arguments += ['--saves', str(known.saves)]
     if known.check or known.help:
         return session(arguments + (['--check'] if known.check else ['--help']))
+    if started_with_sudo():
+        print('Please start the game without sudo. Nothing was changed.', file=sys.stderr)
+        return 1
     saves = (known.saves or play.data_home() / 'saves').resolve()
     terminal = sys.stdout.isatty() or sys.stderr.isatty()
     log, path = open_log([root, play.data_home()])
@@ -226,7 +254,7 @@ def main(argv=None):
                 pass  # a game that is still open goes on printing
     hint = heard.text or (said.text if 'launch again' in said.text else '')
     text = message(code, saves, path, reason(hint))
-    if text and not built(root / 'build'):
+    if text and code not in (play.LOCKED_EXIT, play.UNREAD_EXIT) and not built(root / 'build'):
         text = NOT_BUILT % root
     if text:
         if terminal or not show(root / 'build', release(root), text):

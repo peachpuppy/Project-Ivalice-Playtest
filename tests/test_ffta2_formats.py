@@ -9,10 +9,12 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import ffta2_battles  # noqa: E402
 import ffta2_pack as fp  # noqa: E402
 import ffta2_pak as fk  # noqa: E402
 import ffta2_tables as ft  # noqa: E402
 import ffta2_text as fx  # noqa: E402
+import ffta2_textpack as fxp  # noqa: E402
 
 
 def build_index(files, slots=16, pad=0x1B):
@@ -210,6 +212,47 @@ class TextTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fx.parse_group(struct.pack("<H", 0) + b"\x01" * 40)
 
+    def _edit(self, strings, edits, siblings=()):
+        """Pack made-up strings, change some of them, and run the checks."""
+        idx, pak = build_pak([group(strings, pad=-len(group(strings)) % 4)])
+        pak = fk.Pak.from_files(idx, pak)
+        doc = {"groups": [dict(fx.dump_group(pak.members[0].data, self.cs), member=0)]}
+        for k, text in edits.items():
+            doc["groups"][0]["messages"][k]["text"] = text
+        result = fxp.apply_edits(pak, doc, self.cs, bytes([0, 0] + [4] * 40), siblings)
+        return pak, result
+
+    def test_longer_text_is_stored_and_others_stay(self):
+        pak, (changed, errors, warnings) = self._edit([bytes([3, 0xC1]), bytes([3, 3])], {0: "B B B{C1}"})
+        self.assertEqual((changed, errors), (1, []))
+        self.assertTrue(any("wider" in w or "pixels wide" in w for w in warnings))
+        again = fx.dump_group(fk.Pak.from_files(*pak.build()).members[0].data, self.cs)
+        self.assertEqual([m["text"] for m in again["messages"]], ["B B B{C1}", "BB"])
+
+    def test_text_limits(self):
+        ok = bytes([3] * 61)
+        for text, expected in (("B" * 61, []), ("B" * 62, ["characters"]),
+                               ("B" * 40 + "{C0:00}" + "B" * 40, []), ("B" * 60 + "{CB:11}", ["characters"])):
+            _, (_, errors, _) = self._edit([ok[:5]], {0: text})
+            self.assertEqual([any(e in x for x in errors) for e in expected], [True] * len(expected), text)
+            self.assertEqual(bool(errors), bool(expected), text)
+        wide = fxp.check_message(b"\x03", b"\x03" * 52, bytes([0, 0] + [5] * 40), 999)
+        self.assertIn("260 pixels", wide[0][0])
+
+    def test_text_structure_must_stay(self):
+        old = bytes([3, 0xC7, 0x01, 3, 0xC8, 0, 3, 0xC8, 0, 0xC1])
+        for text in ("B{C7:01}B{C8:00}B{C8:00}", "B{C7:01}B{C8:00}{C1}"):
+            pak, (_, errors, _) = self._edit([old], {0: text})
+            self.assertTrue(errors, text)
+            self.assertEqual(fxp.raw_messages(pak.members[0].data), [old])      # nothing was put in
+        _, (_, errors, _) = self._edit([old], {0: "BB{C7:01}BB{C8:00}B{C8:00}{C1}"})
+        self.assertEqual(errors, [])
+        _, (_, errors, _) = self._edit([b"\x03"], {0: "B{X:00}B"})
+        self.assertIn("zero byte", errors[0])
+
+    def test_text_language_siblings(self):
+        self.assertEqual(fxp.sibling_bases("a/ev_msg2"), ["a/ev_msg0", "a/ev_msg1", "a/ev_msg3"])
+
     def test_unknown_character_is_an_error(self):
         with self.assertRaisesRegex(ValueError, "font table"):
             self.cs.encode("Z")
@@ -243,6 +286,69 @@ class TableTests(unittest.TestCase):
         for name, schema in ft.SCHEMAS.items():
             self.assertEqual(sum(struct.calcsize(ft.TYPES[t]) for _, t, _ in ft.columns(schema)),
                              schema["record"], name)
+
+    def test_the_ai_script_number_and_the_auction_prizes_have_names(self):
+        unit = bytearray(ft.SCHEMAS["battle_units"]["record"])
+        unit[0x0D] = 77
+        self.assertEqual(ft.decode_records(bytes(unit), ft.SCHEMAS["battle_units"])[0]["ai_script"], 77)
+        prizes = struct.pack("<16H", *range(500, 516))      # eight pairs: item, flag it waits for
+        for table in ("auction_prizes", "auction_prizes_b"):
+            row = ft.decode_records(prizes, ft.SCHEMAS[table])[0]
+            self.assertEqual((row["item_1"], row["required_flag_1"], row["item_8"], row["required_flag_8"]),
+                             (500, 501, 514, 515))
+
+    def test_every_real_schema_round_trips_synthetic_records(self):
+        for name, schema in ft.SCHEMAS.items():
+            data = bytes((7 * i + 3) & 0xFF for i in range(3 * schema["record"]))
+            rows = ft.decode_records(data, schema)
+            text = ft.rows_to_csv(rows, schema)
+            self.assertEqual(ft.encode_records(ft.csv_to_rows(text), schema), data, name)
+
+    def test_action_and_quest_field_positions(self):
+        action = bytearray(52)
+        action[0x03], action[0x0B], action[0x0C], action[0x0D], action[0x0E] = 9, 0, 4, 5, 2
+        action[0x15] = 77                      # second effect, effect script ID
+        struct.pack_into("<I", action, 0x20, 1 << 28)
+        row = ft.decode_records(bytes(action), ft.SCHEMAS["abilities"])[0]
+        self.assertEqual((row["mp_cost"], row["aim_reach"], row["aim_area"], row["aim_height"]), (9, 4, 5, 2))
+        self.assertEqual((row["effect2_effect"], row["flags"]), (77, 1 << 28))
+        quest = bytearray(100)
+        struct.pack_into("<H", quest, 0x52, 300 | 5 << 10)
+        struct.pack_into("<b", quest, 0x5B, -3)
+        row = ft.decode_records(bytes(quest), ft.SCHEMAS["quests"])[0]
+        self.assertEqual((row["reward_2_packed"] & 1023, row["reward_2_packed"] >> 10), (300, 5))
+        self.assertEqual(row["talent_change_2"], -3)
+
+    def test_quest_result_and_battle_fields(self):
+        quest = bytearray(100)
+        struct.pack_into("<H", quest, 0x22, 1234)
+        struct.pack_into("<HHBB", quest, 0x3A, 700, 60, 1, 5)       # second success record
+        struct.pack_into("<HHBB", quest, 0x40, 701, 61, 2, 6)       # first failure record
+        quest[0x4E], quest[0x4F] = 8, 20
+        row = ft.decode_records(bytes(quest), ft.SCHEMAS["quests"])[0]
+        self.assertEqual(row["battle_map"], 1234)
+        self.assertEqual([row["success_2_" + k] for k in ("set_flag", "variable", "operation", "value")], [700, 60, 1, 5])
+        self.assertEqual([row["failure_1_" + k] for k in ("set_flag", "variable", "operation", "value")], [701, 61, 2, 6])
+        self.assertEqual((row["reward_ap_tens"], row["reward_clan_points"]), (8, 20))
+        header = bytearray(68)
+        header[0], header[2], header[0x1A], header[0x1C], header[0x24:0x28] = 9, 3, 11, 12, bytes([1, 4, 5, 60])
+        row = ft.decode_records(bytes(header), ft.SCHEMAS["battle_headers"])[0]
+        self.assertEqual((row["law"], row["deploy_facing"], row["deploy11_x"], row["arrival0_x"]), (9, 3, 11, 12))
+        self.assertEqual([row["trap0_" + k] for k in ("type", "x", "y", "value")], [1, 4, 5, 60])
+        unit = bytearray(60)
+        struct.pack_into("<H", unit, 0x18, 400)
+        struct.pack_into("<H", unit, 0x22, 401)
+        struct.pack_into("<H", unit, 0x30, 402)
+        unit[0x39], unit[0x3A] = 7, 5
+        row = ft.decode_records(bytes(unit), ft.SCHEMAS["battle_units"])[0]
+        self.assertEqual((row["ability_6"], row["second_ability_4"], row["equipment_5"], row["loot_row_6"],
+                          row["role_flags"]), (400, 401, 402, 7, 5))
+
+    def test_battle_to_quest_link(self):
+        rows = [{"battle": 0, "battle_event": 0}, {"battle": 7, "battle_event": 95}, {"battle": 1, "battle_event": 97}]
+        self.assertEqual(ffta2_battles.quest_of_battle(rows), {7: (1, 95), 1: (2, 97)})
+        with self.assertRaises(ValueError):
+            ffta2_battles.quest_of_battle(rows + [{"battle": 7, "battle_event": 99}])
 
 
 if __name__ == "__main__":

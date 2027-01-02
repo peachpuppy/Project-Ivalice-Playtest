@@ -24,18 +24,20 @@
  *       Comma Period Slash Semicolon Quote LeftBracket RightBracket Minus
  *       Equals Backslash Backquote.
  *   Reserved for the viewer (not allowed): Esc (hold to quit), Tab (fast-
- *   forward), I (info), J (objective panel), F2 (layout), F11 (full screen).
- *   F10 and Alt are left to Windows' own menu handling.
+ *   forward), I (both DS screens), J (objective panel or Clan page), F11
+ *   (full screen), and F2, which does nothing. F10 and Alt are left to
+ *   Windows' own menu handling.
  * Pad (by position; Xbox and PlayStation names both work):
  *   South/Cross, East/Circle, West/Square, North/Triangle, L1/LB, R1/RB,
  *   L2/LT, R2/RT, Start/Options/Menu, Select/Back/Create/Share/View,
  *   DUp DDown DLeft DRight (or Up Down Left Right).
- *   Reserved: L3 (objective panel) and R3 (info). The left stick always
- *   also moves the D-pad.
+ *   Reserved: L3 (as J) and R3 (as I). The left stick always also moves
+ *   the D-pad.
  * Save states (keyboard only): SaveState = F5, LoadState = F8 by default;
  *   "SaveState = F6" rebinds, "none" turns the key off. The menu bar's
  *   State menu always works. Lines are written only when they differ from
  *   the defaults, so older files read unchanged. */
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -113,7 +115,7 @@ inline bool same_name(const std::string& a,const char* b){
 // Viewer keys: a DS button cannot use them. Returns the viewer's use, or null.
 inline const char* reserved_key(const std::string& name){
     static const char* const table[][2]={{"Esc","hold to quit"},{"Escape","hold to quit"},{"Tab","fast-forward"},
-        {"I","info screen"},{"J","objective panel"},{"F2","layout"},{"F11","full screen"},
+        {"I","both DS screens"},{"J","objective panel or Clan page"},{"F2","no action"},{"F11","full screen"},
         {"F10","Windows menu key"},{"Alt","Windows menu key"}};
     for(const auto& r:table)if(same_name(name,r[0]))return r[1];
     return nullptr;
@@ -201,8 +203,8 @@ inline int find_key_vk(unsigned vk){
 // Viewer keys by Win32 virtual key (Esc, Tab, I, J, F2, F10, F11, Alt).
 inline const char* reserved_vk(unsigned vk){
     switch(vk){
-    case 0x1B:return "hold to quit";case 0x09:return "fast-forward";case 'I':return "info screen";
-    case 'J':return "objective panel";case 0x71:return "layout";case 0x7A:return "full screen";
+    case 0x1B:return "hold to quit";case 0x09:return "fast-forward";case 'I':return "both DS screens";
+    case 'J':return reserved_key("J");case 0x71:return reserved_key("F2");case 0x7A:return "full screen";
     case 0x79:case 0x12:return "Windows menu key";
     default:return nullptr;
     }
@@ -262,6 +264,10 @@ struct Map {
         return out.empty()?"none":out;
     }
     std::string describe_pad(unsigned bit) const{return viewer_controls::describe_pad(pad.pad[bit]);}
+    const char* fast_forward_hint() const {
+        const bool trigger = (pad.apply(viewer_pad::PAD_R2) & viewer_pad::VIEWER_HOST_FAST) != 0;
+        return trigger ? "Hold Tab or R2 / RT: fast-forward" : "Hold Tab: fast-forward";
+    }
     // Controls window: give `key` to DS button `bit` (replacing its list, or
     // adding with `add`). The key is taken away from any other DS button so
     // one key never presses two buttons by accident. Returns the DS bits it
@@ -331,8 +337,8 @@ inline Parsed parse(const std::string& text){
         if(ds<0){fail("unknown DS button \""+name+"\" (use A B X Y L R Start Select Up Down Left Right, SaveState or LoadState); line ignored");continue;}
         const unsigned bit=static_cast<unsigned>(ds);
         const std::string who=std::string(pad?"pad.":"")+row_name(bit);
-        if(pad && bit>=12){fail(who+": save states use keyboard keys only (the State menu also works); line ignored");continue;}
-        if(value.empty()){fail(who+" has no value (write \"none\" to leave it unbound); keeping the default");continue;}
+        if(pad && bit>=12){fail(who+": save states use keyboard keys only (Windows also has the State menu); line ignored");continue;}
+        if(value.empty()){fail(who+" has no value (write \"none\" to leave it unbound); line ignored");continue;}
         const std::vector<std::string> items=split_list(value);
         const bool none=items.size()==1 && same_name(items[0],"none");
         bool ok=true;
@@ -341,11 +347,12 @@ inline Parsed parse(const std::string& text){
             for(const std::string& item:items){
                 if(none)break;
                 if(same_name(item,"L3") || same_name(item,"R3")){
-                    fail(who+": "+item+" is used by the viewer ("+(same_name(item,"L3")?"objective panel":"info screen")+"); keeping the default");
+                    const char* use = reserved_key(same_name(item,"L3") ? "J" : "I");
+                    fail(who+": "+item+" is used by the viewer ("+use+"); line ignored");
                     ok=false;break;
                 }
                 const uint32_t b=find_pad(item);
-                if(!b){fail(who+": unknown gamepad button \""+item+"\"; keeping the default");ok=false;break;}
+                if(!b){fail(who+": unknown gamepad button \""+item+"\"; line ignored");ok=false;break;}
                 mask|=b;
             }
             if(!ok)continue;
@@ -355,9 +362,9 @@ inline Parsed parse(const std::string& text){
             std::vector<int> list;
             for(const std::string& item:items){
                 if(none)break;
-                if(const char* use=reserved_key(item)){fail(who+": "+item+" is used by the viewer ("+use+"); keeping the default");ok=false;break;}
+                if(const char* use=reserved_key(item)){fail(who+": "+item+" is used by the viewer ("+use+"); line ignored");ok=false;break;}
                 const int k=find_key(item);
-                if(k<0){fail(who+": unknown key \""+item+"\"; keeping the default");ok=false;break;}
+                if(k<0){fail(who+": unknown key \""+item+"\"; line ignored");ok=false;break;}
                 bool seen=false;for(int have:list)seen|=have==k;
                 if(!seen)list.push_back(k);
             }
@@ -366,6 +373,19 @@ inline Parsed parse(const std::string& text){
             key_line[bit]=number;result.map.keys[bit]=list;++result.applied;
         }
     }
+    // Resolve conflicts after all lines so an F5/F8 swap works in either order.
+    // A manual edit can collide with an omitted default. Neither action is safe to guess.
+    auto& save_keys = result.map.keys[ROW_SAVE_STATE];
+    auto& load_keys = result.map.keys[ROW_LOAD_STATE];
+    const auto requested_saves = save_keys;
+    for (int key : requested_saves) {
+        if (std::erase(load_keys, key) == 0) continue;
+        std::erase(save_keys, key);
+        const int line = (std::max)(key_line[ROW_SAVE_STATE], key_line[ROW_LOAD_STATE]);
+        const std::string name = key_names()[key].name;
+        result.errors.push_back({line, name + " assigned to SaveState and LoadState. Both disabled on this key."});
+    }
+
     // A key or pad button on two DS buttons presses both; say so (allowed).
     const auto& names=key_names();
     for(size_t k=0;k<names.size();++k){

@@ -2,6 +2,7 @@
 // Dispatch holds its last overview without touch targets while the first instructions open.
 // The window supplies that picture to dev_video.cpp, even when there are no wide side columns.
 #include "dev_picture_limits.hpp"
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -86,5 +87,59 @@ struct Overview {
 };
 
 inline Overview overview;
+
+// The 4:3 picture has the game's arrows and labels on it. Keep just the clean board used by
+// the formation card until a new drawing is ready. Controls still come from the live page.
+struct Board {
+    static constexpr uint32_t marker = 0x31425344; // DSB1
+    static constexpr size_t pixel_count = 256 * 192;
+    static constexpr size_t byte_count = (1 + pixel_count) * sizeof(uint32_t);
+
+    static void save(std::vector<uint32_t>& scene, int (*draw_board)(uint32_t*)) {
+        if (!scene.empty()) {
+            return; // the tutorial has its own saved overview
+        }
+        scene.resize(1 + pixel_count);
+        scene.front() = marker;
+        if (!draw_board(scene.data() + 1)) {
+            scene.clear();
+        }
+    }
+
+    size_t read(const void* data, size_t size, uint64_t frame) {
+        *this = {};
+        if (!data || !frame || size != byte_count) {
+            return size;
+        }
+        uint32_t tag_read = 0;
+        std::memcpy(&tag_read, data, sizeof(tag_read));
+        if (tag_read != marker) {
+            return size;
+        }
+        picture.resize(pixel_count);
+        const auto* first = static_cast<const unsigned char*>(data) + sizeof(tag_read);
+        std::memcpy(picture.data(), first, pixel_count * sizeof(uint32_t));
+        loaded = frame;
+        return 0;
+    }
+
+    bool ready(uint64_t frame) const {
+        return loaded && frame >= loaded && frame - loaded <= 1;
+    }
+
+    bool draw(uint32_t* target, uint64_t frame) const {
+        if (!target || !ready(frame)) {
+            return false;
+        }
+        std::copy(picture.begin(), picture.end(), target);
+        return true;
+    }
+
+private:
+    uint64_t loaded = 0;
+    std::vector<uint32_t> picture;
+};
+
+inline Board board;
 
 } // namespace dispatch_resume

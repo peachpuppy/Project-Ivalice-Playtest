@@ -14,6 +14,7 @@
 #include "dev_item_text_wait.hpp"
 #include "dev_list_with_jobs.hpp"
 #include "dev_page_dissolve.hpp"
+#include "dev_page_resume.hpp"
 #include "dev_page_under_message.hpp"
 
 namespace viewer_fitting_cards {
@@ -39,18 +40,17 @@ struct State {
         last_page.clear();
         page_behind_help = Page::none;
         original_items = {};
+        slot_mark = {};
         page_with_message.clear();
         list_picture.clear();
         paper_with_card.clear();
         paper_with_roster_card.clear();
-        has_parchment = false;
         hits.pieces.clear();
         money = {};
         description_reader.reset();
         buttons.reset();
         has_unit = false;
-        slot_unit = 0;
-        chosen_slot = -1;
+        chosen = {};
         list_wait = button_wait = cursor_wait = 0;
         message_wait = {};
         under_message.reset();
@@ -62,15 +62,28 @@ struct State {
 
     uint32_t key_at(int x, int y) const { return buttons.key_at(x, y); }
 
-    // The Shop and the Item List are called with the same arguments; this page does not need the wide picture.
+    // Is the player in the Fitting Room? `frame`: the number of this picture, for a state that was saved there.
+    bool is_in_room(const uint8_t* ram, const uint32_t* upper, const uint32_t* lower, uint64_t frame) const {
+        const bool was_in_room = visible || page_resume::record.is_of(page_resume::Kind::fitting_room, frame);
+        return guest_owner(ram, was_in_room, upper, lower);
+    }
+
+    // The Shop and the Item List are called with the same arguments; this page needs neither the wide picture nor the
+    // colours of the icons seen so far.
     void update(const uint32_t* upper, const uint32_t* lower, const uint32_t*, int, const Tracker& live,
-                const viewer_law::Assets& assets, const viewer_shop::IconMemory& icons, bool owned, const uint8_t* ram,
+                const viewer_law::Assets& assets, const viewer_shop::IconMemory&, bool owned, const uint8_t* ram,
                 const uint32_t* parchment = nullptr, uint64_t frame = 0) {
         page_change.begin_picture(canvas);
         messages.clear();
         if (owned && upper && lower && assets.font.ok()) {
-            if (frame) buttons.restore_back(fitting_resume::back, frame);
-            update_page({upper, lower, live, assets, ram, parchment, icons});
+            if (frame) {
+                buttons.restore_back(fitting_resume::back, frame);
+                restore_memory(frame);
+            }
+            update_page({upper, lower, live, assets, ram, parchment, frame});
+            if (frame) {
+                remember_for_save(frame);
+            }
             if (frame && visible && page == Page::slots) {
                 buttons.remember_back_for_save(fitting_resume::back, frame);
             }
@@ -129,11 +142,13 @@ private:
     };
 
     void update_page(GamePicture game) {
+        keeps_last_page = false;
         Room room = follow_room(game);
         const DrawData draw{&game.assets};
+        monument.read(game.memory());
         prepare_page(game, room, draw);
         if (room.has_shop_list()) {
-            game.lower = under_message.follow(game.lower, game.memory());
+            game.lower = under_message.follow(game.lower, game.memory(), game.frame);
         } else {
             under_message.reset();
         }
@@ -198,16 +213,83 @@ private:
         return is_kept || is_of_list;
     }
 
+    // For a saved state: the party's money, which the DS covers with TOTAL, the slot that was chosen on the page before
+    // the list, how far the card of the list has grown beside the jobs table, and the last whole page while a message lies
+    // over it or the next page is still on its way.
+    struct Memory {
+        Money money;
+        OriginalItems original_items;
+        ChosenSlotMark slot_mark;
+        ChosenSlot chosen;
+        viewer_list_with_jobs::Motion list_motion;
+    };
+    static constexpr size_t memory_words = page_resume::words_in<Memory>;
+
+    void remember_for_save(uint64_t frame) const {
+        page_resume::Words words = page_resume::to_words(Memory{money, original_items, slot_mark, chosen, list_motion});
+        const bool has_whole_page = page_behind_help != Page::none && page_behind_help != Page::opening;
+        if (has_whole_page && (page == Page::help || keeps_last_page)) {
+            words.push_back(static_cast<uint32_t>(page_behind_help));
+            words.insert(words.end(), last_page.begin(), last_page.end());
+        }
+        page_resume::record.remember(page_resume::Kind::fitting_room, frame, std::move(words));
+    }
+
+    void restore_memory(uint64_t frame) {
+        const page_resume::Words words = page_resume::record.take(page_resume::Kind::fitting_room, frame);
+        constexpr size_t page_pixels = picture_limits::page_width * picture_limits::page_height;
+        const bool has_page = words.size() == memory_words + 1 + page_pixels;
+        if (words.size() != memory_words && !has_page) {
+            return;
+        }
+        Memory memory;
+        page_resume::from_words(words, memory);
+        money = memory.money;
+        original_items = memory.original_items;
+        slot_mark = memory.slot_mark;
+        chosen = memory.chosen;
+        list_motion = memory.list_motion;
+        if (has_page) {
+            loaded_page_behind_help = static_cast<Page>(words[memory_words]);
+            last_page.assign(words.begin() + memory_words + 1, words.end());
+        }
+    }
+
+    // Before v0.4.11 a state saved under Help or while changing pages could contain a plain surround.
+    // Only follow the uninterrupted margin in from either side. The card can use those colours too.
+    void refresh_loaded_margin() {
+        Canvas plain;
+        viewer_clan::system_paper(nullptr, plain);
+        if (!std::equal(plain.begin(), plain.begin() + width, last_page.begin())) {
+            return;
+        }
+        for (size_t row = 0; row < plain.size(); row += width) {
+            size_t left = row;
+            size_t right = row + width;
+            while (left < right && last_page[left] == plain[left]) {
+                last_page[left] = paper[left];
+                ++left;
+            }
+            while (right > left && last_page[right - 1] == plain[right - 1]) {
+                --right;
+                last_page[right] = paper[right];
+            }
+        }
+    }
+
     void prepare_page(const GamePicture& game, const Room& room, const DrawData& draw) {
         buttons.is_english = draw.language() == dev_game_language::Language::english;
         buttons.left_x = width;
-        if (paper_with_card.empty() || (game.parchment && !has_parchment)) {
-            viewer_clan::system_paper(game.parchment, paper_with_card);
+        if (paper_with_card.empty() || paper_language != draw.language()) {
+            viewer_clan::system_paper(game.parchment, paper_with_card, draw.language());
             paper = paper_with_card;
             paper_with_roster_card = paper_with_card;
             viewer_clan::shell(paper_with_roster_card, roster_top, roster_bottom);
             viewer_clan::shell(paper_with_card);
-            has_parchment = game.parchment != nullptr;
+            paper_language = draw.language();
+        }
+        if (game.parchment && loaded_page_behind_help != Page::none && last_page.size() == paper.size()) {
+            refresh_loaded_margin();
         }
         if (!visible) {
             visible = true;
@@ -215,8 +297,14 @@ private:
             draw_word(canvas, draw, 19, room.chooses_unit ? roster_top + 6 : 23, draw.word(viewer_words::fitting_room),
                       false);
             page = Page::opening;
-            remember_page();
+            if (loaded_page_behind_help == Page::none) {
+                remember_page();
+            } else { // it is up from the first picture on
+                canvas = last_page;
+                page = page_behind_help = loaded_page_behind_help;
+            }
         }
+        loaded_page_behind_help = Page::none;
         clear_touch();
         money.observe(game.lower);
         buttons.remember_pictures(game.lower);
@@ -236,13 +324,13 @@ private:
         if (!is_moving && !has_words) {
             return false;
         }
-        if (!is_moving && room.shows_list && has_item_info(game.lower, room.has_list)) {
+        if (!is_moving && room.shows_list && has_item_info(game, room.has_list)) {
             // L opens and closes the jobs table under it, and Up and Down choose another ability.
             draw_item_info(game, room, draw);
             finish_page(draw);
             clear_touch();
         }
-        if (room.is_unit_known && room.chooses_slot && page_behind_help != Page::slots) {
+        if (room.is_unit_known && room.chooses_slot && !shows_chosen_slot(game, room)) {
             draw_slots_behind_help(game, room, draw);
         }
         canvas = last_page;
@@ -259,18 +347,29 @@ private:
         return true;
     }
 
-    // The help was left on, and the player went from the list, or from the units, to a unit's items. The help covers
-    // the slots from their first picture on, so what it covers comes from the memory.
+    // Is the page of the slots behind the help still right? The cursor also moves, L and R change the unit and X takes
+    // an item off, while the help is open.
+    bool shows_chosen_slot(const GamePicture& game, const Room& room) const {
+        const int slot = viewer_fitting_slots::read_slot_cursor(game.memory());
+        const bool is_same = room.unit == chosen.unit && slot == chosen.row &&
+                             room.tracker->unit.equipment == chosen.items;
+        return page_behind_help == Page::slots && (slot < 0 || is_same);
+    }
+
+    // The player went from the list, or from the units, to a unit's items with the help left on, or to another slot
+    // under it. The help covers the slots, so what it covers comes from the memory.
     void draw_slots_behind_help(const GamePicture& game, const Room& room, const DrawData& draw) {
         const Tracker& tracker = *room.tracker;
         const int slot = viewer_fitting_slots::read_slot_cursor(game.memory());
-        if (!has_edge_of_slots(game.lower) || waits_for_slots(game, tracker, slot)) {
+        const SlotsPanel panel = game.slots_panel();
+        if (!has_edge_of_slots(panel) || waits_for_slots(game, tracker, slot)) {
             return;
         }
-        original_items.remember(tracker, game.lower);
+        original_items.remember(tracker, panel);
         canvas = paper_with_card;
-        draw_covered_slots_page(canvas, draw, tracker, game.icons, original_items, game.lower, game.upper, slot,
-                                description_reader.get(game.ram, tracker.text.charset, tracker.shown.id));
+        draw_covered_slots_page(canvas, draw, tracker, game.memory(), original_items, slot_mark, panel,
+                                game.upper, slot,
+                                description_reader.get(game.ram, tracker.text.charset, tracker.shown.id), monument);
         buttons.draw_beside_slots(canvas, hits, game.lower, draw, false);
         page = Page::help;
         finish_page(draw);
@@ -318,7 +417,7 @@ private:
 
     // False: the last page has to stay, or the page is already finished.
     bool draw_page(const GamePicture& game, const Room& room, const DrawData& draw) {
-        if (room.shows_list && has_item_info(game.lower, room.has_list)) {
+        if (room.shows_list && has_item_info(game, room.has_list)) {
             draw_item_info(game, room, draw);
             return true;
         }
@@ -332,7 +431,7 @@ private:
             clear_touch();
             return true;
         }
-        if (room.is_unit_known && room.chooses_slot && is_slots_page(game.lower)) {
+        if (room.is_unit_known && room.chooses_slot && is_slots_page(game.slots_panel())) {
             return draw_slots_of_unit(game, room, draw);
         }
         const bool has_unit_page = !game.ram || viewer_fitting_room::has_unit_page(game.memory());
@@ -410,18 +509,22 @@ private:
 
     bool draw_slots_of_unit(const GamePicture& game, const Room& room, const DrawData& draw) {
         const Tracker& tracker = *room.tracker;
-        const int slot = find_slot_cursor(game.lower);
+        const SlotsPanel panel = game.slots_panel();
+        const int slot = find_slot_cursor(panel);
         if (waits_for_slots(game, tracker, slot)) {
             keep_last_page(game.upper, game.lower);
             return false;
         }
         canvas = paper_with_card;
-        draw_slots_page(canvas, hits, draw, tracker, game.lower, game.upper,
-                        description_reader.get(game.ram, tracker.text.charset, tracker.shown.id));
-        original_items.remember(tracker, game.lower);
+        draw_slots_page(canvas, hits, draw, tracker, panel, game.upper,
+                        description_reader.get(game.ram, tracker.text.charset, tracker.shown.id), monument);
+        original_items.remember(tracker, panel);
+        slot_mark.remember(panel, slot);
         if (slot >= 0) {
-            slot_unit = room.unit;
-            chosen_slot = slot < viewer_fitting_room::equipment_slots ? slot : -1;
+            chosen.unit = room.unit;
+            chosen.row = slot;
+            chosen.items = tracker.unit.equipment;
+            chosen.slot = slot < viewer_fitting_room::equipment_slots ? slot : -1;
         }
         buttons.draw_beside_slots(canvas, hits, game.lower, draw, viewer_fitting_slots::has_item(tracker.unit, slot));
         page = Page::slots;
@@ -437,8 +540,8 @@ private:
             return false;
         }
         const uint32_t* upper = undimmed_roster(game.upper, light.upper, roster_upper);
-        slot_unit = 0;
-        chosen_slot = -1;
+        chosen.unit = 0;
+        chosen.slot = -1;
         const bool is_fading = light.upper != 16 || light.lower != 16;
         if (is_fading) {
             money.observe(lower);
@@ -461,11 +564,15 @@ private:
 
     Buttons buttons;
     Money money;
+    viewer_monument::Layouts monument; // the game's own table never changes; reset() keeps it
     viewer_item_description::Reader description_reader;
     Canvas last_page, page_with_message, paper_with_card, paper_with_roster_card, roster_lower, roster_upper;
     Page page_behind_help = Page::none; // what last_page shows; Page::help: a unit's items as the memory has them
+    bool keeps_last_page = false; // the next page is not ready, so the last one stays
+    Page loaded_page_behind_help = Page::none; // last_page came from a saved state
     OriginalItems original_items;
-    bool has_parchment = false;
+    ChosenSlotMark slot_mark;
+    dev_game_language::Language paper_language = dev_game_language::Language::english;
     Tracker last_unit;
     bool has_unit = false;
     uint32_t list_item = 0; // the item chosen in the shop's list
@@ -474,8 +581,7 @@ private:
     viewer_item_text::TextWait text_wait;
     unsigned cursor_wait = 0; // pictures the cursor of the slots was behind the memory
     unsigned button_wait = 0; // pictures the page of the unit's items was waited for
-    uint32_t slot_unit = 0;   // the unit whose slot is chosen, and that slot (-1: none)
-    int chosen_slot = -1;
+    ChosenSlot chosen;
     Canvas list_picture; // the stock list as it was last seen: it has the picture of the chosen item
     viewer_list_with_jobs::Motion list_motion;
     Canvas paper; // the page's background without the card
@@ -494,7 +600,7 @@ private:
     // The slot of the unit that the chosen item would go into; -1: not known.
     int slot_of_item(const Room& room) const {
         const Tracker& tracker = *room.tracker;
-        const int slot = slot_unit == room.unit ? chosen_slot : -1;
+        const int slot = chosen.unit == room.unit ? chosen.slot : -1;
         if (!room.is_unit_known || slot >= 0 || tracker.was_id <= 0) {
             return slot;
         }
@@ -508,6 +614,7 @@ private:
 
     // As dark as the game's room is now: moving pieces of its pages are never shown.
     void keep_last_page(const uint32_t* upper, const uint32_t* lower) {
+        keeps_last_page = true;
         canvas = last_page;
         const int light = viewer_fitting_room::info_level(upper);
         const bool is_bright = light >= 246 || (!light && !viewer_fitting_room::dark(upper));

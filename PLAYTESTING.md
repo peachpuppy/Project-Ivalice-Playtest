@@ -10,24 +10,22 @@ a ROM.** You build the game yourself from a copy of a cartridge you own.
 I'm an FFTA2 fan learning as I go. Claude Code and OpenAI Codex write and debug much of the
 code. I direct the work and playtest builds.
 
-## Windows playtest package (v0.4.9)
+## Windows playtest package (v0.4.10)
 
-**Before switching versions or uninstalling**, reopen the old installation after an unexpected close.
-Let it check for completed saves and verify your progress before saving. If your latest
-progress is in an F5 state, load it in the old version and layout. Save in the game and
-quit. When updating, keep the old installation until your progress loads in the new one.
-Quick states depend on the build and layout. Installations sharing the same user data
-share one slot. Saving a new state (F5 by default) replaces the old one across layouts.
+You only want to play? Extract **Project-Ivalice-Playtest.zip** into a new folder of your own, for example on the
+desktop, and run `Setup.cmd` (not as administrator). Select your own unmodified North American game file. Then start
+`Project Ivalice (Standard).exe`, or `Project Ivalice (Widescreen).exe`.
+You can move or rename the folder later.
+Setup brings its own compiler, Python and translator. It takes about 4 to 6 minutes on our test laptop, plugged in;
+slower PCs, and laptops on battery, can need 20 minutes or more. The ZIP's `README.txt` explains controls, saves, updates and messages.
 
-Extract **Project-Ivalice-Playtest.zip** into a new folder that you can write to, for example on the Desktop. Run `Setup.cmd`, select your own
-legally dumped, unmodified North American game file, then launch `Project Ivalice (Standard).exe` or try the experimental
-`Project Ivalice (Widescreen).exe`. Setup bundles the compiler, Python and translator.
-Allow about half an hour for a fresh Windows install. Slower PCs may need longer.
-The ZIP's `README.txt` has the controls and save instructions.
+**Updating:** save in the game and quit the old version. Save states (F5) do not load in a new version: if your newest
+progress is only in one, load it in the old version (F8) and save in the game first. If the old
+version stopped unexpectedly, start it once more and close it. Extract the new ZIP into a new folder beside the old
+one. Keep the old folder until you have checked your progress in the new version.
 
-Only open one copy at a time. Different layouts and installations share the same regular save.
-If another session changes your main save, check the `review` folder beside it for
-conflicting progress. An interrupted write may be lost.
+Open only one copy at a time. Standard, Widescreen and all versions share the same save. If two copies change it,
+the first one you close is kept as your main save and the other goes to the `review` folder beside it.
 Versions before v0.4.7 don't have this protection.
 
 If Windows or your antivirus flags a file, leave the warning in place. Don't override it.
@@ -35,16 +33,14 @@ If the release notes list a SHA-256, compare it with the ZIP's checksum. A match
 matches the release. It does not prove a file is safe. Report the product, warning and filename
 without personal paths.
 
-See [the verification summary](README.md#how-we-checked-v049) for what we tested.
-The build instructions below are for developers. ZIP users can skip to [controls and saves](#4-play).
+See [the verification summary](README.md#how-we-checked-v0410) for what we tested.
+The build instructions below are for developers. ZIP users can skip to [the controls](#default-controls).
 
 ## What you need
 
-- **Your own FFTA2 cartridge (North American release)**, copied to a `.nds` file with your own
-  hardware (for example a 3DS or DSi with homebrew dump tools). Please do not ask for, or post,
-  ROM files in issues.
-- **Windows 10 or 11, 64-bit.** Linux / SteamOS (including Steam Deck) is **not supported yet**;
-  the release ZIP and Setup are Windows only (see below).
+- **An unmodified `.nds` file of your own FFTA2 cartridge (North American release).** Please do not ask for, or
+  post, game files in issues.
+- **Windows 10 or 11, 64-bit** for the release ZIP and the build steps below.
 - A reasonably modern CPU (4+ cores recommended) and about 6 GB of free disk space.
 - [Git](https://git-scm.com/downloads), [Python 3.8 or newer](https://www.python.org/downloads/),
   [CMake 3.25 or newer](https://cmake.org/download/) and
@@ -55,11 +51,10 @@ The build instructions below are for developers. ZIP users can skip to [controls
 
 | Version | What it is |
 |---|---|
-| **Standard** | The original two 4:3 screens side by side, unchanged. The most polished way to play. |
-| Widescreen (work in progress) | One 16:9 screen with layouts redrawn for it: battles, towns, shops, menus. Some screens still rough. |
-| SteamOS / Linux | A private installer has been tested on SteamOS. The Windows ZIP contains no Linux installer. |
+| **Standard** | The two original 4:3 screens, one above the other. The safest choice. |
+| **Widescreen** | One 16:9 screen with layouts redrawn for it: battles, towns, shops, menus. Much improved, and now needs some real testing. |
 
-Standard and Widescreen share your regular save on the same Windows account. F5 states are specific to the build and layout.
+Standard and Widescreen share the save you make in the game. A save state (F5) loads only in the version and layout that made it.
 
 ## 1. Check your copy of the game
 
@@ -119,44 +114,43 @@ python tools/play.py --build ..\ivalice-build
 
 Add `--version standard` for the original two-screen layout.
 
-Default controls (keyboard or supported gamepad)
+### Default controls
 
-| Key | DS button |
-|---|---|
-| Arrow keys | D-pad |
-| Z or A | A (confirm) |
-| X or B | B (back) |
-| S | X |
-| Y | Y |
-| Q / W | L / R |
-| Enter / Shift | Start / Select |
-| Hold Tab or R2 / RT | Fast-forward unless the trigger is assigned to a DS button. Tab always works. |
-| I or R3 | Show both DS screens in Widescreen |
-| J or L3 | Show the battle objective or area map clan page in Widescreen |
-| F5 / F8 | Save / load a quick state (default keyboard shortcuts) |
-| Hold Esc (about 1.5 s) | End the session (a quick tap does nothing) |
-| F11 | Full screen |
+| Key | Gamepad | What it does |
+|---|---|---|
+| Arrow keys | D-pad, left stick | D-pad |
+| Z or A | South (Cross / Xbox A) | A (confirm) |
+| X or B | East (Circle / Xbox B) | B (back) |
+| S | North (Triangle / Xbox Y) | X |
+| Y | West (Square / Xbox X) | Y |
+| Q / W | L1 / R1 | L / R |
+| Enter / Shift | Start / Select | Start / Select |
+| Hold Tab | Hold R2 / RT | Fast-forward, up to 3x. If you give R2 to a DS button, only Tab does it. |
+| F5 / F8 | | Save / load a save state. Windows also has a State menu. |
+| Hold Esc (about 1.5 s) | | Quit (a quick tap does nothing) |
+| J | L3 (left stick click) | Widescreen: Clan page on the maps, the Judge's panel in battle |
+| I | R3 (right stick click) | Widescreen: both original screens side by side |
+| F11 | | Widescreen: full screen |
 
-**Changing buttons:** use **Settings > Controls** in the game window's menu bar, or edit
+**Changing buttons:** On Windows, use **Settings > Controls** in the game window's menu bar, or edit
 `%LOCALAPPDATA%\ProjectIvalice\controls.ini` (created on the first run); see [docs/CONTROLS.md](docs/CONTROLS.md).
 
 **Saving:** save inside the game as you normally would, then close the window. Your save is kept
 in `%LOCALAPPDATA%\ProjectIvalice\saves\current.bin` (Linux: `~/.local/share/project-ivalice/saves/`).
-Up to 20 previous saves are kept in `backups/` as `save-DATE-TIME.bin` (the date and time each one was
-replaced). A session has no time limit; it runs until you quit. After an unexpected close, reopen the
-same installation so the launcher can check for completed saves. Keep that folder until
-you have loaded your progress in the game. An unfinished save may be lost.
-If a storage error interrupted play, fix the problem and restart the same installation.
-If it interrupted Setup, fix the problem and retry in a fresh extraction.
+The 20 saves before it are kept in `backups/` as `save-DATE-TIME.bin` (the date and time each one was
+replaced). A session has no time limit. If the game stops unexpectedly, start it again from the same folder: it
+brings back what you had saved in the game. A save that was not finished may be lost.
 
 ## SteamOS / Linux
 
-Use Up and Down to read long Linux launcher warnings.
-An earlier test build on a Legion Go S loaded both a regular v0.4.8 save and an in-battle
-Quick Save in offscreen replays. In the Quick Save replay, a Widescreen banner
-differed for 66 lower-screen frames. Standard matched v0.4.8 after loading that Quick Save.
-The Windows ZIP does not include a Linux installer. Physical controls, touch and audible
-sound on a SteamOS handheld still need testing on this version.
+Download **project-ivalice-linux.tar.gz** from the
+[latest release](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/latest). On SteamOS, in Desktop Mode,
+right-click it and choose Extract > Extract here. Open the folder, double-click **Project Ivalice Setup** and choose
+Launch. The first time, Setup asks before it downloads a compiler (about 250 MB). The README in the folder explains
+the rest, also for other x86-64 distributions.
+
+It was tested automatically on one Legion Go S. I've played earlier versions there now and then, and buttons, touch screen, sound and the
+start from Steam were fine. No other handheld was tried.
 
 ## Reporting problems
 
@@ -178,8 +172,9 @@ Useful things to look for:
 
 ## Known limits
 
-- The selection crystal can pause or disappear briefly after loading Equipment Help in Widescreen.
 - Only the North American version of the game is supported.
+- No wireless or online features yet: **Trade** on the title menu doesn't work. Please don't choose it.
+- No bonus for having *Final Fantasy Tactics Advance* in the DS's GBA slot: that slot is always empty here.
 - Speed: most scenes run at full speed. Busy enemy turns in battle can still slow down briefly
   on slower CPUs.
 - The widescreen layout is still being extended. Some screens (for example some cutscenes)

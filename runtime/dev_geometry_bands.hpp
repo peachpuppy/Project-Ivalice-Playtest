@@ -119,6 +119,28 @@ inline void draw_out_ends(melonDS::Polygon& polygon, const dev_ui::Card& card, i
     polygon.XBottom += columns_for(polygon.XBottom);
 }
 
+// Cuts columns off the left and the right end of an upright piece. Its picture is cut with it, not squeezed. A piece
+// of which nothing is left is not drawn.
+inline void cut_ends(melonDS::Polygon& polygon, const dev_ui::Card& card, int extra, int left, int right) {
+    full_picture::Quad quad;
+    if (!full_picture::quad_of(polygon, quad)) {
+        return;
+    }
+    const int texels = quad.s1 - quad.s0;
+    const int width = quad.x1 - quad.x0;
+    if (left + right >= width) {
+        polygon.Degenerate = true;
+        return;
+    }
+    for (unsigned corner = 0; corner < polygon.NumVertices; ++corner) {
+        melonDS::Vertex& vertex = *polygon.Vertices[corner];
+        const bool is_right = vertex.FinalPosition[0] == quad.x1;
+        const int texture_column = is_right ? quad.s1 - texels * right / width : quad.s0 + texels * left / width;
+        vertex.TexCoords[0] = static_cast<int16_t>(texture_column);
+    }
+    draw_out_ends(polygon, card, extra, left, -right);
+}
+
 inline void draw_out_sheet(melonDS::Polygon& polygon, const dev_ui::Card& card, int extra) {
     const int left = dev_ui::band_left(card, extra) - card.x0;
     const int right = dev_ui::band_right(card, extra) - card.x1;

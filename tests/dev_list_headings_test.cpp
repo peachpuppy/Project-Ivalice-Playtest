@@ -1,6 +1,7 @@
 // The words over the lists of items (Shop, Fitting Room with both its lists): in every language no word touches the next
 // one, and none leaves the band behind them. Each word is a full block as wide as the game's own word, measured on
-// recorded DS pictures. The words of the Item List come from the game's font, so they are not measured here.
+// recorded DS pictures. Beside the jobs table four Spanish words have no room, so "Nombre" is not there. The words of the
+// Item List come from the game's font, so they are not measured here.
 #include "dev_fitting_cards.hpp"
 #include "dev_shop_cards.hpp"
 
@@ -74,10 +75,14 @@ std::array<int, 2> columns_of_word(const Rows& rows, int word, int x) {
 
 template <class Rows>
 void test_words_stand_apart(const char* list, const Heading& heading, const Rows& rows,
-                            const std::array<int, word_count>& places, const Rect& band) {
+                            const std::array<int, word_count>& places, const Rect& band, bool has_name = true) {
     constexpr int least_free_columns = 1;
     int end_of_last_word = band.x - least_free_columns;
-    for (int word = 0; word < word_count; ++word) {
+    if (!has_name) {
+        const auto [first, end] = columns_of_word(rows, 0, places[0]);
+        check(end < first, list, heading, 0);
+    }
+    for (int word = has_name ? 0 : 1; word < word_count; ++word) {
         const auto [first, end] = columns_of_word(rows, word, places[static_cast<size_t>(word)]);
         const bool is_whole = end - first == heading.words[static_cast<size_t>(word)].width;
         check(is_whole && first >= end_of_last_word + least_free_columns && end <= band.x + band.w, list, heading, word);
@@ -92,16 +97,19 @@ void test_language(const Heading& heading) {
     assets.words.language = heading.language;
     viewer_clan::DrawData draw;
     draw.assets = &assets;
-    const jobs_page::Motion motion;
+    const jobs_page::Motion without_table;
+    const jobs_page::Motion beside_table = jobs_page::Motion::with_open_table();
+    const bool has_name = heading.language != Language::spanish;
 
-    viewer_shop_cards::StockRows shop(page.data(), page.data(), draw, motion);
-    test_words_stand_apart("Shop", heading, shop, shop.open_heading_x, jobs_page::open.heading_band);
+    viewer_shop_cards::StockRows shop(page.data(), page.data(), draw, beside_table);
+    test_words_stand_apart("Shop", heading, shop, shop.open_heading_x, jobs_page::open.heading_band, has_name);
 
-    viewer_fitting_cards::FittingRows fitting(page.data(), draw, motion);
+    viewer_fitting_cards::FittingRows fitting(page.data(), draw, without_table);
     fitting.set_closed_page(0, jobs_page::list_rows);
     test_words_stand_apart("Fitting Room", heading, fitting, fitting.closed_heading_x, fitting.places.heading_band);
-    test_words_stand_apart("Fitting Room with the jobs", heading, fitting, fitting.open_heading_x,
-                           jobs_page::open.heading_band);
+    const viewer_fitting_cards::FittingRows with_jobs(page.data(), draw, beside_table);
+    test_words_stand_apart("Fitting Room with the jobs", heading, with_jobs, with_jobs.open_heading_x,
+                           jobs_page::open.heading_band, has_name);
 }
 
 } // namespace

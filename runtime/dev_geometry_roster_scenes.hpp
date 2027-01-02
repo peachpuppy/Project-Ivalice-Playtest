@@ -12,11 +12,13 @@
 #include "dev_geometry.h"
 #include "dev_geometry_full_pictures.hpp"
 #include "dev_geometry_pieces.hpp"
+#include "dev_field_rows.hpp"
 #include "dev_geometry_second_drawing.hpp"
 #include "dev_roster_floor.hpp"
 #include "dev_scene_room.hpp"
 #include "dev_ui_card.hpp"
 #include "dev_ui_roster_pieces.hpp"
+#include "dev_wide_background.hpp"
 
 #include <algorithm>
 #include <array>
@@ -34,7 +36,7 @@ namespace dev_geometry {
 // (dev_geometry_wide_line), and the game's render (full) runs as before for the guest. Kept in the presentation: world
 // geometry (units, plinths, floor), portrait art (256-colour tiles) and the game's HP card (DS bottom-left,
 // dev_ui::presented_hud_keep). Cost: one extra 3D render per frame on those screens.
-inline int presented_ui_mode; // 0 off, 1 Unit Info, 2 plain roster, 3 Dispatch board
+inline int presented_ui_mode; // 0 off, 1 Unit Info, 2 plain roster, 3 Dispatch board, and those of dev_geometry.h
 inline scene_room::Room presented_room; // mode 1: room for a taller panel (dev_scene_room.hpp), as asked for
 // The room every render of a frame uses, taken at line 192. A frame whose textures change is drawn a second time at
 // line 215, after the window's next request: with that one, the units would run a picture ahead and then stand still.
@@ -250,10 +252,26 @@ inline dev_ui::HudPlate find_hud_plate(const melonDS::GPU3D& gpu, int side_colum
     return plate;
 }
 
+// Two cases with one number are a compile error, so no two presentations can share theirs.
+constexpr bool is_presentation(int mode) {
+    switch (mode) {
+    case dev_unit_info_mode:
+    case dev_plain_roster_mode:
+    case dev_dispatch_mode:
+    case dev_full_picture_mode:
+    case dev_bare_scene_mode:
+    case dev_battle_unit_mode:
+        return true;
+    default:
+        return false;
+    }
+}
+static_assert(is_presentation(dev_battle_unit_mode) && !is_presentation(0));
+
 // Temporary edits for the window. The game's own drawing still needs the complete list at its original places.
 struct RosterPresentation {
-    static constexpr int unit_info_mode = 1; // dev_geometry_set_presented_ui
-    static constexpr int dispatch_mode = 3;
+    static constexpr int unit_info_mode = dev_unit_info_mode; // dev_geometry_set_presented_ui
+    static constexpr int dispatch_mode = dev_dispatch_mode;
     static constexpr int ds_height = 192;
 
     std::vector<melonDS::Polygon*> left_out;
@@ -280,14 +298,19 @@ struct RosterPresentation {
 
     void add_ui_piece(melonDS::Polygon* piece, const dev_ui::HudPlate& plate, int side_columns, bool has_room) {
         // Dispatch instructions and recall text share the 3D plane with the tiles.
-        if (presented_ui_mode == dispatch_mode || presented_ui_mode == dev_bare_scene_mode) {
+        if (presented_rows_mode == dispatch_mode || presented_rows_mode == dev_bare_scene_mode) {
             leave_out(piece);
             return;
         }
         const dev_ui::Card card = card_of(piece, side_columns);
-        if (dev_ui::is_presented_hud(card, piece->TexParam, plate)) {
+        const bool is_battle = presented_rows_mode == dev_battle_unit_mode;
+        if (is_battle && wide_background::is_cloud(*piece)) {
+            return; // mist or rain in front of the map: nearer than the map, but no window
+        }
+        const bool leaves_windows_out = is_battle || presented_rows_mode == unit_info_mode;
+        if (dev_ui::is_presented_hud(card, piece->TexParam, plate) || (is_battle && plate.has_word_on_edge(card))) {
             hud_pieces.push_back(piece);
-        } else if (presented_ui_mode == unit_info_mode && dev_ui::is_left_out(card, piece->TexParam, plate)) {
+        } else if (leaves_windows_out && dev_ui::is_left_out(card, piece->TexParam, plate)) {
             leave_out(piece);
         } else if (has_room && dev_ui::is_pointer_piece(card, piece->TexParam)) {
             shifted_scene.scene.push_back(piece); // the crystal goes with its unit
@@ -339,8 +362,46 @@ struct RosterPresentation {
     }
 };
 
-inline void render_presentation(melonDS::GPU3D& gpu, melonDS::GPU& views) {
+inline int side_columns_of(const melonDS::GPU3D& gpu) {
     constexpr unsigned ds_width = 256;
+    return static_cast<int>(gpu.GetRenderWidth() - ds_width) / 2;
+}
+
+// While this lives, the list has the field and the unit's portrait card, at the left edge, but no window of the game.
+class ListWithoutWindows {
+public:
+    explicit ListWithoutWindows(melonDS::GPU3D& gpu) : side_columns(side_columns_of(gpu)) {
+        presentation.prepare(gpu, side_columns, false);
+        presentation.move_hud(-side_columns);
+    }
+    ~ListWithoutWindows() { presentation.restore(side_columns); }
+    ListWithoutWindows(const ListWithoutWindows&) = delete;
+    ListWithoutWindows& operator=(const ListWithoutWindows&) = delete;
+
+    size_t left_out() const { return presentation.left_out.size(); }
+
+private:
+    RosterPresentation presentation;
+    int side_columns;
+};
+
+// The picture under a battle's Unit Info, drawn beside the game's own. False: it has to be drawn before that one.
+inline bool take_field(melonDS::GPU3D& gpu, melonDS::GPU& views, FieldRows& field) {
+    if (!gpu.RenderingEnabled) {
+        return false;
+    }
+    const ListWithoutWindows list(gpu);
+    if (!field.take(views, gpu.GetRenderWidth())) {
+        return false;
+    }
+    ++presented_frames;
+    presented_pieces += list.left_out();
+    return true;
+}
+
+inline void render_presentation(melonDS::GPU3D& gpu, melonDS::GPU& views, FieldRows& field) {
+    constexpr unsigned ds_width = 256;
+    field.forget();
     presented_valid = false;
     presented_rows_mode = 0;
     presented_rows_room = {};
@@ -356,7 +417,10 @@ inline void render_presentation(melonDS::GPU3D& gpu, melonDS::GPU& views) {
     const bool is_unit_info = presented_ui_mode == RosterPresentation::unit_info_mode;
     presented_rows_mode = presented_ui_mode;
     presented_rows_room = is_unit_info ? presented_frame_room : scene_room::Room{};
-    const int side_columns = static_cast<int>(gpu.GetRenderWidth() - ds_width) / 2;
+    if (presented_ui_mode == dev_battle_unit_mode && take_field(gpu, views, field)) {
+        return;
+    }
+    const int side_columns = side_columns_of(gpu);
     static RosterPresentation presentation;
     presentation.prepare(gpu, side_columns, presented_rows_room.any());
     if (presentation.has_shifted_scene()) {

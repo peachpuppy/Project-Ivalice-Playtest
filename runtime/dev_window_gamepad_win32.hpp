@@ -28,6 +28,56 @@ static_assert(XINPUT_GAMEPAD_DPAD_UP==XI_DPAD_UP && XINPUT_GAMEPAD_DPAD_RIGHT==X
               XINPUT_GAMEPAD_A==XI_A && XINPUT_GAMEPAD_B==XI_B && XINPUT_GAMEPAD_X==XI_X && XINPUT_GAMEPAD_Y==XI_Y,
               "portable XInput constants must match <xinput.h>");
 
+// A read can still be pending when Settings changes the bindings. Keep the last
+// accepted positions and apply the current bindings on every poll.
+struct HidInput {
+    uint32_t physical = 0;
+    uint32_t stick = 0;
+    uint32_t tapped = 0; // pressed since the last poll. After a slow picture the button can be up again by now.
+    Layout layout = Layout::none;
+
+    void accept(const DualSenseState& state) {
+        // A pad on a cable always sends the long report. A shorter one was cut off, and its bytes would be read at the
+        // places of the short Bluetooth report.
+        if (layout == Layout::usb && state.layout != Layout::usb) {
+            return;
+        }
+        layout = state.layout;
+        tapped |= state.buttons & ~physical;
+        physical = state.buttons;
+        stick = dualsense_stick(state, stick);
+    }
+    uint32_t held_or_tapped() const { return physical | tapped; }
+    uint32_t mapped(const PadMap& map) const {
+        return map.apply(held_or_tapped()) | stick;
+    }
+    void end_poll() { tapped = 0; }
+};
+
+// Windows does not count a controller as somebody being there. Without keyboard or mouse it would turn the screen off in
+// the middle of a battle, after the minutes set in its power settings. Every use of the pad starts those minutes anew,
+// as a key does; nothing is changed in the settings.
+class StayAwake {
+public:
+    using Clock = std::chrono::steady_clock;
+    using RestartIdleTime = EXECUTION_STATE(WINAPI*)(EXECUTION_STATE);
+
+    explicit StayAwake(RestartIdleTime function = SetThreadExecutionState) : restart_idle_time(function) {}
+
+    void pad_is_used(Clock::time_point now) {
+        constexpr std::chrono::seconds pause{20}; // the shortest time in the settings is a minute
+        if (now < next_call) {
+            return;
+        }
+        next_call = now + pause;
+        restart_idle_time(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    }
+
+private:
+    RestartIdleTime restart_idle_time;
+    Clock::time_point next_call{};
+};
+
 class Win32Gamepads {
 public:
     using Clock=std::chrono::steady_clock;
@@ -87,11 +137,16 @@ public:
                 if(get_state_(index,&state)==ERROR_SUCCESS){
                     if(!slot.connected){
                         slot.connected=true;
+                        slot.left.connect(state.Gamepad.bLeftTrigger);
+                        slot.right.connect(state.Gamepad.bRightTrigger);
                         std::fprintf(stderr,"DEV_WINDOW_CONTROLLER connected=xinput slot=%lu\n",static_cast<unsigned long>(index));
                     }
-                    physical|=xinput_physical(state.Gamepad.wButtons,state.Gamepad.bLeftTrigger,state.Gamepad.bRightTrigger);
+                    constexpr uint8_t fully_pressed=255;
+                    const uint8_t left=slot.left.update(state.Gamepad.bLeftTrigger)?fully_pressed:0;
+                    const uint8_t right=slot.right.update(state.Gamepad.bRightTrigger)?fully_pressed:0;
+                    physical|=xinput_physical(state.Gamepad.wButtons,left,right);
                     out|=xinput_to_ds(state.Gamepad.wButtons,state.Gamepad.sThumbLX,state.Gamepad.sThumbLY,slot.stick,
-                                     map_,state.Gamepad.bLeftTrigger,state.Gamepad.bRightTrigger);
+                                     map_,left,right);
                 }else{
                     if(slot.connected)std::fprintf(stderr,"DEV_WINDOW_CONTROLLER disconnected=xinput slot=%lu\n",static_cast<unsigned long>(index));
                     slot.connected=false;slot.stick=0;
@@ -107,7 +162,9 @@ public:
                 device_change(); // a reconnecting pad shows up again shortly
                 continue;
             }
-            out|=device.buttons;physical|=device.physical;
+            out |= device.input.mapped(map_);
+            physical |= device.input.held_or_tapped();
+            device.input.end_poll();
             ++i;
         }
         physical_=physical;
@@ -119,6 +176,7 @@ public:
         for(HMODULE* module:{&xinput_,&hid_,&setupapi_})if(*module){FreeLibrary(*module);*module=nullptr;}
         get_state_=nullptr;hid_guid_=nullptr;attributes_=nullptr;
         class_devs_=nullptr;enum_interfaces_=nullptr;interface_detail_=nullptr;destroy_list_=nullptr;
+        physical_ = 0;
         opened_=false;
     }
 
@@ -127,12 +185,12 @@ private:
     using GetState=DWORD (WINAPI*)(DWORD,XINPUT_STATE*);
     using HidGuid=void (WINAPI*)(GUID*);
     using HidAttributes=BOOLEAN (WINAPI*)(HANDLE,HiddAttributes*);
-    struct Slot {bool connected=false;uint32_t stick=0;Clock::time_point retry{};};
+    struct Slot {bool connected=false;uint32_t stick=0;Trigger left,right;Clock::time_point retry{};};
     struct Hid {
         HANDLE file=INVALID_HANDLE_VALUE,event=nullptr;
         OVERLAPPED overlapped{};
         bool pending=false,crc_seen=false,announced=false;
-        uint32_t buttons=0,stick=0,physical=0;
+        HidInput input;
         USHORT product=0;
         std::wstring path;
         std::array<uint8_t,1024> buffer{}; // >= any DualSense input report
@@ -233,7 +291,7 @@ private:
             std::fprintf(stderr,"DEV_WINDOW_CONTROLLER connected=dualsense product=%04x transport=%s\n",
                          static_cast<unsigned>(device.product),transport);
         }
-        device.buttons=dualsense_to_ds(state,device.stick,map_);device.physical=state.buttons;
+        device.input.accept(state);
     }
     // `error` is the Windows error that ended reading, or 0 on a normal close.
     static void close_device(Hid& device,DWORD error){
@@ -249,7 +307,8 @@ private:
         }
         if(device.event){CloseHandle(device.event);device.event=nullptr;}
         if(device.announced)std::fprintf(stderr,"DEV_WINDOW_CONTROLLER disconnected=dualsense error=%lu\n",error);
-        device.announced=false;device.buttons=0;device.physical=0;
+        device.announced = false;
+        device.input = {};
     }
 
     bool opened_=false;

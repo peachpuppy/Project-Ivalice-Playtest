@@ -20,7 +20,7 @@ int main(){
         f.shop_visit=true;f.fitting_room=fam==2;
         for(int h=0;h<3;++h){
             CHECK(decide(f,static_cast<Family>(h))==Show::card);
-            CHECK(!shows_battle_panel(decide(f,static_cast<Family>(h))));
+            CHECK(decide(f,static_cast<Family>(h))!=Show::battle);
         }
     }
 
@@ -46,7 +46,7 @@ int main(){
     {
         Frame f=widescreen();f.shop_visit=true;
         CHECK(decide(f,Family::none)==Show::native);
-        CHECK(!shows_battle_panel(decide(f,Family::none)));
+        CHECK(decide(f,Family::none)!=Show::battle);
     }
 
     // 4. Fitting Room: held while its guest owner flag stays set, native without a picture,
@@ -81,7 +81,7 @@ int main(){
     //    a card shows the game's own 16:9 screen, never the old drawn Unit Info page (owner, Dec 12).
     {
         Frame f=widescreen();
-        CHECK(decide(f,Family::none)==Show::native && !shows_battle_panel(Show::native));
+        CHECK(decide(f,Family::none)==Show::native);
         // Change Jobs: its card is not held, so the class-change animation shows the game's own screen.
         f.card=true;f.card_family=Family::none;
         CHECK(next_held(f,Family::none)==Family::none);
@@ -120,7 +120,6 @@ int main(){
             if (f.classic) CHECK(s == Show::classic);
             if (!f.classic && f.card) CHECK(s == Show::card);
             if(s==Show::held)CHECK(owned(f,held) && !f.card && !f.classic);
-            if(shows_battle_panel(s))CHECK(s==Show::battle);
             const Family next=next_held(f,held);
             if (!f.hud || f.classic || f.battle) CHECK(next == Family::none);
             if(next!=Family::none)CHECK(!f.classic && !f.battle && (f.card || owned(f,next)));

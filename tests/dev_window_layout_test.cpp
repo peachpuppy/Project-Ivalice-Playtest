@@ -113,12 +113,14 @@ static void check_map_dial(){
     CHECK(dial.pending && !classic);
     dial.present(false,classic);
     CHECK(!dial.pending && classic);
-    dial.toggle(classic);CHECK(!classic);
+    dial = {};
+    classic = false;
     dial.present(true,classic);
     dial.toggle(classic);dial.toggle(classic);
     dial.present(false,classic);
     CHECK(!dial.pending && !classic);
-    dial.toggle(classic);CHECK(classic); // unshifted screens switch immediately
+    dial = {};
+    classic = true;
     dial.present(MapDialSwitch::native,classic);
     dial.toggle(classic);
     CHECK(dial.returning && classic);
@@ -134,6 +136,106 @@ static void check_map_dial(){
     dial.toggle(classic);
     dial.present(MapDialSwitch::absent,classic); // left the map
     CHECK(!classic && !dial.returning);
+}
+
+// Away from the world map no picture says for which view it was drawn. The two that are drawn already stand in the old view.
+static void check_switch_waits_on_every_page() {
+    for (const bool start : {false, true}) {
+        const auto next = [](MapDialSwitch& view, bool& standard) {
+            return view.present(MapDialSwitch::absent, standard);
+        };
+        MapDialSwitch view;
+        bool standard = start;
+        for (int picture = 0; picture < 10; ++picture) { // nobody presses: each picture is shown when it arrives
+            CHECK(next(view, standard) && standard == start && view.asked(standard) == start);
+        }
+        view.toggle(standard);
+        CHECK(view.asked(standard) != start); // the renderer is asked at once
+        CHECK(next(view, standard) && standard == start);
+        CHECK(!next(view, standard) && standard == start); // it can be a mixture of both views, so the last one stays
+        CHECK(next(view, standard) && standard != start);
+        CHECK(view.asked(standard) == standard && !view.pending && !view.returning);
+
+        // Two presses at once: the new view comes and goes, and each has only its own pictures.
+        view = {};
+        standard = start;
+        view.toggle(standard);
+        CHECK(next(view, standard));
+        view.toggle(standard);
+        CHECK(!next(view, standard) && standard == start);
+        CHECK(next(view, standard) && standard != start && view.asked(standard) == start);
+        CHECK(!next(view, standard) && standard != start);
+        CHECK(next(view, standard) && standard == start && view.asked(standard) == start);
+
+        // A third press takes the second one back.
+        view.toggle(standard);
+        view.toggle(standard);
+        view.toggle(standard);
+        for (int picture = 0; picture < 6; ++picture) {
+            next(view, standard);
+        }
+        CHECK(standard != start && view.asked(standard) == standard);
+    }
+}
+
+// The first switch is cancelled, then requested again before its picture arrives.
+// Both layouts use the last accepted picture for pointer mapping.
+static void check_map_switch_after_cancel(bool start_classic) {
+    const auto original = start_classic ? MapDialSwitch::native : MapDialSwitch::shifted;
+    const auto requested = start_classic ? MapDialSwitch::shifted : MapDialSwitch::native;
+    bool classic = start_classic;
+    MapDialSwitch dial;
+    CHECK(dial.present(original, classic));
+    dial.toggle(classic);
+    CHECK(dial.present(original, classic));
+    dial.toggle(classic);
+    CHECK(dial.present(original, classic));
+    dial.toggle(classic);
+    CHECK(dial.present(requested, classic) && classic != start_classic);
+
+    auto loaded = dial;
+    CHECK(!dial.present(original, classic));
+    CHECK(dial.position == requested && classic != start_classic);
+    CHECK(dial.present(requested, classic));
+    CHECK(!dial.pending && !dial.returning && !dial.draining);
+
+    // A load forgets the old queue. The first new request still works.
+    CHECK(loaded.draining > 0);
+    loaded = {};
+    CHECK(!loaded.draining && !loaded.pending && !loaded.returning);
+    CHECK(loaded.present(MapDialSwitch::absent, classic));
+    CHECK(loaded.present(requested, classic));
+    loaded.toggle(classic);
+    CHECK(loaded.present(original, classic) && classic == start_classic);
+}
+
+// Try every pattern of presses over two full renderer queues. A key must never
+// get stuck waiting for an old view or expose rows intended for the other one.
+static void check_repeated_map_switches(bool start_classic) {
+    constexpr unsigned delay = 2;
+    constexpr unsigned presses = 2 * (delay + 1);
+    const auto original = start_classic ? MapDialSwitch::native : MapDialSwitch::shifted;
+    for (unsigned mask = 0; mask < (1u << presses); ++mask) {
+        MapDialSwitch dial;
+        bool classic = start_classic;
+        bool wanted = start_classic;
+        MapDialSwitch::Position queue[delay] = {original, original};
+        CHECK(dial.present(original, classic));
+        for (unsigned frame = 0; frame < presses + delay + 1; ++frame) {
+            if (mask & (1u << frame)) {
+                wanted = !wanted;
+                dial.toggle(classic);
+            }
+            const auto incoming = queue[frame % delay];
+            const bool accepted = dial.present(incoming, classic);
+            CHECK(accepted == (incoming == dial.position));
+            CHECK(classic == (dial.position == MapDialSwitch::native));
+            const bool request_classic = dial.pending || (classic && !dial.returning);
+            CHECK(request_classic == wanted);
+            queue[frame % delay] = request_classic ? MapDialSwitch::native : MapDialSwitch::shifted;
+        }
+        CHECK(classic == wanted && !dial.pending && !dial.returning && !dial.draining);
+    }
 }
 
 static void check_classic_rects() {
@@ -154,6 +256,11 @@ static void check_classic_rects() {
 int main(){
     check_classic_rects();
     check_map_dial();
+    check_switch_waits_on_every_page();
+    for (bool classic : {false, true}) {
+        check_map_switch_after_cancel(classic);
+        check_repeated_map_switches(classic);
+    }
     check_parse();check_sizes();check_reference_numbers();check_touch();check_initial();
     std::puts("dev_window_layout: all checks passed");
     return 0;

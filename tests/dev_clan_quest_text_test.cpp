@@ -208,9 +208,9 @@ static void test_page_moves_with_the_game() {
         show(state, screens, GameMemory::with_page(NoticeHeader::quest, next_way, next_way));
 
         CHECK(state.visible);
-        const viewer_pub_cards::Off header{true, 0, -now.header_rows}, text{true, 0, now.text_rows};
-        CHECK(page_pixel(state, 20, 26 + header.cy()) == letter);
-        CHECK(page_pixel(state, 20, 44 + text.rise()) == letter);
+        const viewer_pub_cards::Offset header{true, 0, -now.header_rows}, text{true, 0, now.text_rows};
+        CHECK(page_pixel(state, 20, 26 + header.card_dy()) == letter);
+        CHECK(page_pixel(state, 20, 44 + text.card_rise()) == letter);
     }
 }
 
@@ -262,7 +262,57 @@ static void test_nothing_stays_when_it_closes() {
     }
 }
 
+// A trial has the Pub's page for trials: the DS lower screen in a frame, with the clan's talents beside it.
+static void test_trial_has_the_talents() {
+    constexpr uint32_t records = 0x02300000u, talent = 0x3c4d24;
+    constexpr uint32_t trial = 95, quest = 180;
+    const auto memory_of = [&](uint32_t number, uint32_t kind) {
+        GameMemory memory = GameMemory::with_page(NoticeHeader::quest, 4096, 4096);
+        memory.write32(viewer_pub_notice::record_table_pointer, records);
+        memory.write32(records + trial * viewer_pub_notice::record_bytes, viewer_pub_notice::trial_type);
+        memory.write32(records + quest * viewer_pub_notice::record_bytes, 2);
+        memory.write32(GameMemory::first_part + viewer_pub_notice::kind_field, number << 16 | kind);
+        return memory;
+    };
+    Screens screens;
+    screens.draw_page(NoticeHeader::quest, 0, 0);
+    const auto& sheet = viewer_pub_trials::sheet;
+    screens.upper[static_cast<size_t>((sheet.y + 50) * 256 + sheet.x + 60)] = talent;
+    const auto is_trial_page = [&](const viewer_clan_transition::State& state) {
+        return page_pixel(state, viewer_pub_trials::sheet_x + 60, viewer_pub_trials::sheet_y + 50) == talent;
+    };
+
+    for (const uint32_t kind : {4u, 5u, 9u}) { // Accepted, Dispatched, Quest Report
+        viewer_clan_transition::State state;
+        show_until_it_stands(state, screens, memory_of(quest, kind));
+        CHECK(state.visible && !is_trial_page(state));
+        const std::vector<uint32_t> quest_page = state.canvas;
+
+        show_until_it_stands(state, screens, memory_of(trial, kind)); // L or R
+        CHECK(state.visible && is_trial_page(state));
+        viewer_pub_trials::Card card;
+        card.draw(screens.upper.data(), screens.lower.data(), true);
+        CHECK(state.canvas == card.canvas);
+        const auto point = touch(state.hits, width, height, viewer_pub_trials::page_x + 40, viewer_pub_trials::page_y + 50);
+        CHECK(point.x == 40 && point.y == 192 + 50);
+
+        show_until_it_stands(state, screens, memory_of(quest, kind));
+        CHECK(state.canvas == quest_page);
+
+        // It closes: the page stays until the next one is there, and takes no touch.
+        show_until_it_stands(state, screens, memory_of(trial, kind));
+        const Screens bare_paper;
+        show(state, screens, GameMemory{});
+        for (int picture = 0; picture < 5; ++picture) {
+            show(state, bare_paper, GameMemory{});
+            CHECK(state.visible && state.hits.pieces.empty());
+            CHECK(page_pixel(state, 1, 40) == card.canvas[40 * width + 1]);
+        }
+    }
+}
+
 int main() {
+    test_trial_has_the_talents();
     check_reading();
     test_every_piece_is_on_the_page();
     test_page_moves_with_the_game();

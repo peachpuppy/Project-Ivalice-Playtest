@@ -1,15 +1,15 @@
 #pragma once
-/* The name label under the turn queue (Widescreen, owner, Dec 21: choice A): level and job of the unit the DS
- * upper screen has in its ring, the orange status under it, the L / R badges and the unit's place in the turn
- * order. While the player looks at another unit (L / R, aiming), the queue follows: that unit gets a second
- * marker in the bubble's colour, and from the fifth place on the small figures scroll, as the DS strip does.
+/* The name label under the turn queue: level and job of the unit in the ring of the DS upper screen, the orange status
+ * under it, the L / R badges and the unit's place in the turn order. While the player looks at another unit (L / R,
+ * aiming), the queue follows: that unit gets a second marker in the bubble's colour, and from the fifth place on the
+ * small figures scroll, as the DS strip does.
  *
  *      _ACTOR_ u2 u3 u4____        the queue and its lip (dev_window_hud.hpp)
- *   [L] | Lv.03 Warrior | [R] 02   row 38
+ *   [L] | Lv.03 Warrior | [R] 02   row 39
  *       | 01/01 HP Critical |
  *
- * Pure presentation: words, badges and figures are the live upper screen's (dev_window_strip.hpp). Shared by
- * the Windows and the SDL window. Not a touch area (the upper screen never was one). */
+ * It only shows: words, badges and figures come from the live upper screen (dev_window_strip.hpp). Both windows
+ * (Windows and SDL) use it. It takes no touch, because the upper screen never did. */
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -18,485 +18,899 @@
 #include <vector>
 #include "dev_video_resume.hpp"
 #include "dev_window_hud.hpp"
-#include "dev_window_roster.hpp"
+#include "dev_window_place_digits.hpp"
+#include "dev_window_queue_figures.hpp"
+#include "dev_window_roster_canvas.hpp"
+#include "dev_window_roster_figures.hpp"
+#include "dev_window_status_counter.hpp"
 #include "dev_window_strip.hpp"
 
 namespace viewer_names {
 
 using viewer_roster::Canvas;
+using viewer_roster::is_in_ring;
 using viewer_strip::Bits;
 using viewer_strip::Tab;
-constexpr int label_x=2,label_y=39,label_h=17,label_rows=2*label_h+1; // card pixels (384 x 216)
-constexpr viewer_layout::Rect label_part{0,label_y-3,viewer_roster::grid_w/2,label_rows+4};
-// The queue's windows (viewer_hud::mini_box, actor_box).
-constexpr int small_w=viewer_hud::mini_step,small_h=viewer_hud::mini_box[0].y1-viewer_hud::mini_box[0].y0,small_ground=viewer_hud::mini_box[0].ground-viewer_hud::mini_box[0].y0;
-constexpr int actor_w=viewer_hud::actor_box.x1-viewer_hud::actor_box.x0,actor_h=viewer_hud::actor_box.y1-viewer_hud::actor_box.y0,actor_ground=viewer_hud::actor_box.ground-viewer_hud::actor_box.y0;
-constexpr int steps=10;        // frames per place: the DS strip scrolls as long
-constexpr int coming=6;        // frames in which the last figure fades in at a turn's end: the ring's unit grows as long
+// All in card pixels (384 x 216).
+constexpr int label_x = 2;
+constexpr int label_y = 39;
+constexpr int label_h = 17; // of one row
+constexpr int label_rows = 2 * label_h + 1;
+constexpr viewer_layout::Rect label_part{0, label_y - 3, viewer_roster::grid_w / 2, label_rows + 4};
+constexpr int badge_gap = 3; // between a badge and the bubble
 
-inline int tab_width(const Tab& t){return 4+t.level.w+(t.icon.empty()?0:3+t.icon.w)+5+t.job.w+4;}
-// One row: level, (picture), job. `tail`: column of the point at the top edge (-1: none).
-inline void draw_tab(Canvas& c,const Tab& t,int x,int y,int tail,int wide=0){
-    const int w=std::max(wide,tab_width(t));
-    c.rect(x+1,y,w-2,1,t.line);c.rect(x,y+1,w,label_h-2,t.line);c.rect(x+1,y+label_h-1,w-2,1,t.line);
-    c.rect(x+1,y+1,w-2,label_h-3,t.fill);
-    if(tail>=0){
-        const int cx=std::clamp(tail,x+4,x+w-5);
-        for(int i=0;i<3;++i){c.rect(cx-i,y-2+i,2*i+1,1,t.fill);c.put(cx-i-1,y-2+i,t.line);c.put(cx+i+1,y-2+i,t.line);}
-        c.put(cx,y-3,t.line);
-    }
-    int at=x+4;
-    c.bits(t.level,at,y+3);at+=t.level.w;
-    if(!t.icon.empty()){at+=3;c.bits(t.icon,at,y+(label_h-t.icon.h)/2);at+=t.icon.w;}
-    c.bits(t.job,at+5,y+1+std::clamp(t.job.y-105,0,std::max(0,label_h-3-t.job.h)));
+constexpr int steps = 10;         // pictures in which the queue moves on by one place, as long as the DS strip takes
+constexpr int arrival_frames = 6; // pictures in which the last figure fades in at a turn's end
+
+inline int tab_width(const Tab& tab) {
+    const int icon = tab.icon.empty() ? 0 : 3 + tab.icon.w;
+    return 4 + tab.level.w + icon + 5 + tab.job.w + 4;
 }
 
-struct Names {
-    Tab name,status;
-    Bits left,right;                  // the L / R badges
-    int place=1;                      // of the unit in the ring, 1 = acting
-    std::vector<uint32_t> last;       // the strip's rows of the previous frame
-    std::array<Bits,10> digit;        // the game's own figures, taken from numbers seen whole
-    std::map<int,viewer_hud::Sprite> figures; // the small ones by place, as the queue draws them
-    viewer_hud::Sprite actor;
-    std::vector<viewer_hud::Sprite> free; // small figures seen standing free, in this battle
-    std::vector<int> centers;         // of the previous frame
-    bool waiting=true;                // the DS shows no name: the next one waits for its figure in the queue
-    // The queue as a tape of the places whose figures are known (1 = the acting unit), in order: a jump to a far
-    // unit runs over those alone, never over a hole. `scroll`: the first small figure, `mark`: the marker; each a
-    // place and the steps already gone towards the next one on the tape.
-    struct At {int place=1,part=0;bool operator==(const At&) const=default;};
-    At scroll{2,0},mark;
-    int pace_scroll=0,pace_mark=0;    // steps in the last frame, below 0: towards place 1
-    bool away=false;                  // the marker is a whole place or more from the named unit: no name under another one
-    bool mine=false;                  // the queue holds figures put there by this code
-    bool standing=false,resting=false; // a doubled figure in the ring; and nothing on the strip moves
-    bool changed=false;                // the queue needs a new picture
-    // The next turn: the DS strip slides one place on, three pixels a frame, then its new unit grows in the ring.
-    // The queue slides in the same frames: all but the last figure are known, and that one fades in once the strip
-    // has it whole. `moved`: the strip has slid without the queue; it follows when the new figures are known.
-    bool moved=false;
-    int turning=0,arrived=0;           // frames of the slide begun, and of the last figure's coming (0: none)
-    viewer_hud::Sprite acted,called;   // the unit whose turn is over; the new acting unit's small figure
-    viewer_strip::Strip strip;
-    uint64_t serial=0,taken=0;
-    int placed=-1,placed_for=0;       // while units are placed: the place shown, and for how many frames
-    Canvas canvas;
+// The point at the upper edge that stands under a marker.
+inline void draw_tail(Canvas& canvas, const Tab& tab, int x, int y) {
+    for (int i = 0; i < 3; ++i) {
+        canvas.rect(x - i, y - 2 + i, 2 * i + 1, 1, tab.fill);
+        canvas.put(x - i - 1, y - 2 + i, tab.line);
+        canvas.put(x + i + 1, y - 2 + i, tab.line);
+    }
+    canvas.put(x, y - 3, tab.line);
+}
 
-    void reset(){const auto keep=digit;*this=Names{};digit=keep;}
-    // A new turn: the DS writes the next name into its bubble in the strip's first moving frame, over the unit that
-    // leaves. Here the bubble stays as well, and the words change when the new figure is the clearer one of the two,
-    // so no name stands under another unit. Its width goes over in steps, and is never too small for its words.
-    bool holding=false;
-    Tab held,held_status;             // the words of the unit that still stands in the queue
-    int wide=0,aim=0;                 // the bubble's width (0: not shown), and the one it goes to
-    static constexpr int half=5;      // the slide's frame from which the new figure is the clearer one
-    const Tab& words() const{return holding?held:name;}
-    const Tab& below() const{return holding?held_status:status;}
-    bool visible() const{return (holding || (name.shown && !waiting)) && !away;}
-    int bubble() const{return std::max(wide,tab_width(words()));}
-    // The keys come out from the edge (L) and from behind the bubble (R) and go back the same way: the room beside the
-    // bubble opens in the bubble's steps, and its words and the number are never pushed aside in one picture.
-    // (The DS takes a key away for three frames when the player goes from one menu to the next: it stays here.)
-    struct Key {Bits face;int open=0,away=0;}; // the last badge seen; the columns it and its gap take now; frames without it
-    Key key_l,key_r;
-    bool badges_pending_after_load = false;
-    uint64_t last_actor_frame = 0;
-    uint64_t last_strip_key = 0;
+// One row: level, picture (if there is one), job. `tail` is the column of its point, or -1.
+inline void draw_tab(Canvas& canvas, const Tab& tab, int x, int y, int tail, int least_width = 0) {
+    const int width = std::max(least_width, tab_width(tab));
+    canvas.rect(x + 1, y, width - 2, 1, tab.line);
+    canvas.rect(x, y + 1, width, label_h - 2, tab.line);
+    canvas.rect(x + 1, y + label_h - 1, width - 2, 1, tab.line);
+    canvas.rect(x + 1, y + 1, width - 2, label_h - 3, tab.fill);
+    if (tail >= 0) {
+        draw_tail(canvas, tab, std::clamp(tail, x + 4, x + width - 5), y);
+    }
+    int column = x + 4;
+    canvas.bits(tab.level, column, y + 3);
+    column += tab.level.w;
+    if (!tab.icon.empty()) {
+        column += 3;
+        canvas.bits(tab.icon, column, y + (label_h - tab.icon.h) / 2);
+        column += tab.icon.w;
+    }
+    // The job keeps the height it has in the DS bubble, whose words begin in row 105.
+    const int job_row = std::clamp(tab.job.y - 105, 0, std::max(0, label_h - 3 - tab.job.h));
+    canvas.bits(tab.job, column + 5, y + 1 + job_row);
+}
 
-    static bool is_actor_view(const viewer_hud::Tracker& hud) {
-        return hud.memory.known && hud.memory.page == viewer_hud::Page::battle &&
-               hud.page == viewer_hud::Page::battle && hud.phase.turns &&
-               !hud.fading && !hud.leaving && !hud.deploy && !hud.inspect;
+// A position in the row of figures: a place in the turn order, and the steps already gone towards the next one.
+struct Position {
+    int place = 1;
+    int part = 0;
+
+    bool operator==(const Position&) const = default;
+};
+
+// The places whose figures are known (1 is the acting unit), in order. A jump to a far unit runs over these alone,
+// never over a hole.
+struct Tape {
+    std::vector<int> places;
+
+    int steps_to(Position position) const {
+        const auto found = std::lower_bound(places.begin(), places.end(), position.place);
+        const int last = static_cast<int>(places.size()) - 1;
+        const int index = std::min(static_cast<int>(found - places.begin()), last);
+        return index * steps + (index < last ? position.part : 0);
     }
 
+    Position after(int count) const { return {places[static_cast<size_t>(count / steps)], count % steps}; }
+};
+
+struct Names {
+    // What the DS shows for the unit in the ring.
+    Tab name;
+    Tab status;
+    Bits badge_l;
+    Bits badge_r;
+    int place = 1; // in the turn order, 1 is the acting unit
+    PlaceDigits::Number place_number; // the same as the label shows it
+    uint32_t place_colour = viewer_strip::k_number;
+
+    std::map<int, viewer_hud::Sprite> figures; // the small figures by place, as the queue draws them
+
+    // An L or R badge. It comes out from the edge (L) or from behind the bubble (R) and goes back the same way. The
+    // room beside the bubble opens in the bubble's steps, so words and number are never pushed aside in one picture.
+    struct Key {
+        Bits picture;        // of the last badge seen
+        int open = 0;        // the columns that the badge and its gap take now
+        int missing_for = 0; // pictures
+    };
+
+    Key key_l;
+    Key key_r;
+
+    void reset() {
+        const PlaceDigits known_digits = digits;
+        const StatusCounter known_counter = status_counter;
+        *this = Names{};
+        digits = known_digits;
+        status_counter = known_counter;
+    }
+
+    const Tab& words() const { return is_name_held ? held_name : name; }
+
+    const Tab& below() const { return is_name_held ? held_status : status; }
+
+    // Not at a turn's end, where the old name stays for some pictures while the DS has the next one already.
+    bool names_ds_unit() const { return visible() && !is_name_held; }
+
+    bool visible() const { return (is_name_held || (name.shown && !is_name_waiting)) && !is_marker_away; }
+
+    // The width of the bubble with level and job.
+    int bubble() const { return std::max(bubble_width, tab_width(words())); }
+
+    // The first column behind the label, with the place number.
+    int label_right() const { return bubble_left() + bubble() + badge_gap + key_r.open + (place > 0 ? 16 : 0); }
+
+    // Remembers for a saved state whether this picture shows the acting unit at rest.
     void record_turn(uint64_t frame, const viewer_hud::Tracker& hud) {
-        const bool observed = is_actor_view(hud) && strip.ok && standing && place == 1 && !mine && !turning;
-        // The queue can be one pose behind the upper screen. Only trust it when the previous
-        // frame was an acting turn and its strip is exactly the source of the visible figures.
-        const bool confirmed = observed && last_actor_frame && frame == last_actor_frame + 1 &&
-                               hud.queue.count > 0 && hud.queue.key == last_strip_key &&
-                               resting && visible() && !holding;
-        video_resume::turn_strip.settled_frame = confirmed ? frame : 0;
-        last_actor_frame = observed ? frame : 0;
+        const bool shows_actor =
+            is_actor_view(hud) && strip.ok && is_unit_in_ring && place == 1 && !is_queue_ours && !slide_frame;
+        // The queue can be one pose behind the upper screen. We only trust it if the picture before showed the acting
+        // unit too, and if its strip is exactly the one that the visible figures come from.
+        const bool follows_actor = last_actor_frame && frame == last_actor_frame + 1;
+        const bool is_queue_current = hud.queue.count > 0 && hud.queue.key == last_strip_key;
+        const bool is_settled =
+            shows_actor && follows_actor && is_queue_current && is_resting && visible() && !is_name_held;
+        video_resume::turn_strip.settled_frame = is_settled ? frame : 0;
+        last_actor_frame = shows_actor ? frame : 0;
         last_strip_key = hud.strip;
     }
 
-    // Run before the window matches its optional sprite pack against the queue.
+    // Brings the queue back that a saved state has kept. It must run before the window matches its better pictures of
+    // the units with the queue.
     bool restore_turn(uint64_t frame, const uint32_t* upper, viewer_hud::Tracker& hud) {
         const auto pose = video_resume::turn_strip.take(frame, upper, viewer_strip::art_y0);
         if (pose.empty() || !is_actor_view(hud)) {
             return false;
         }
-        // A failed crop may have stamped the new key on the previous figures.
-        viewer_hud::Queue fresh;
-        if (!viewer_hud::snapshot(pose.data(), fresh, viewer_hud::strip_key(pose.data()))) {
+        // Not directly into hud.queue: if it fails, the new key would stand on the old figures.
+        viewer_hud::Queue queue;
+        if (!viewer_hud::snapshot(pose.data(), queue, viewer_hud::strip_key(pose.data()))) {
             return false;
         }
-        hud.queue = std::move(fresh);
+        hud.queue = std::move(queue);
         ++hud.version;
         reset();
         read(pose.data());
-        // This pose was already on screen. Its name stays visible while the next step settles.
-        waiting = !name.shown;
-        last.assign(pose.begin() + viewer_strip::art_y0 * viewer_strip::screen_w, pose.end());
+        is_name_waiting = !name.shown; // this pose was already on the screen, and its name with it
+        last_rows.assign(pose.begin() + viewer_strip::art_y0 * viewer_strip::screen_w, pose.end());
         return true;
     }
 
-    // Keep the figures and words through Unit Info. The restored badges belong to a different moment.
+    // Figures and words stay when Unit Info opens. After loading a state the badges belong to another moment.
     void align_badges_after_load() {
-        badges_pending_after_load = true;
+        are_badges_restored = true;
         last_actor_frame = 0;
     }
 
-    int label_right() const{return tab_left()+bubble()+3+key_r.open+(place>0?16:0);}
-    // Where the label covers a picture of w x h: nothing under it takes a touch, the Judge card stands below it.
-    viewer_layout::Rect cover(int w,int h) const{
-        if(!visible())return {};
-        const viewer_layout::Rect a=viewer_layout::fit_aspect(0,0,w,h,16,9);
-        const int rows=below().shown?label_rows:label_h,x1=std::max(label_right(),below().shown?tab_left()+tab_width(below()):0);
-        const int t=a.y+label_y*a.h/viewer_roster::grid_h;
-        return {a.x,t,x1*a.w/viewer_roster::grid_w,a.y+(label_y+rows)*a.h/viewer_roster::grid_h-t};
+    // Where the label covers a picture of width x height. Nothing under it takes a touch, and the Judge card stands
+    // below it.
+    viewer_layout::Rect cover(int width, int height) const {
+        if (!visible()) {
+            return {};
+        }
+        const viewer_layout::Rect view = viewer_layout::fit_aspect(0, 0, width, height, 16, 9);
+        const int rows = below().shown ? label_rows : label_h;
+        const int right = std::max(label_right(), below().shown ? bubble_left() + tab_width(below()) : 0);
+        const int top = view.y + label_y * view.h / viewer_roster::grid_h;
+        const int bottom = view.y + (label_y + rows) * view.h / viewer_roster::grid_h;
+        return {view.x, top, right * view.w / viewer_roster::grid_w, bottom - top};
     }
 
-    // The Judge card opens below the label when the two would meet.
-    static void make_room(viewer_hud::Plan& p){
-        const viewer_layout::Rect& a=p.panels[0];
-        for(viewer_layout::Rect* r:{&p.law_home,&p.law})
-            if(a.w>0 && r->w>0 && r->x<a.x+a.w && a.x<r->x+r->w && r->y<a.y+a.h && a.y<r->y+r->h)r->y=a.y+a.h+viewer_hud::ds_to_px(p,2);
-    }
-    // A figure that touches its neighbour or the edge of the DS screen is shown as it was seen standing free.
-    void mend(viewer_hud::Sprite& s){
-        constexpr size_t most=48;
-        if(s.empty())return;
-        if(s.whole){
-            for(const auto& f:free)if(f.w==s.w && f.h==s.h){ // the ring's figure halved can be off by a pixel or two: one picture for both
-                int off=0;for(size_t i=0;i<s.px.size() && off<=4;++i)off+=f.px[i]!=s.px[i];
-                if(off<=4){s=f;return;}
+    // The Judge card opens below the label if the two would meet.
+    static void make_room(viewer_hud::Plan& plan) {
+        const viewer_layout::Rect& label = plan.panels[0];
+        for (viewer_layout::Rect* card : {&plan.law_home, &plan.law}) {
+            if (label.w > 0 && card->w > 0 && card->x < label.x + label.w && label.x < card->x + card->w &&
+                card->y < label.y + label.h && label.y < card->y + card->h) {
+                card->y = label.y + label.h + viewer_hud::ds_to_px(plan, 2);
             }
-            if(free.size()>=most)free.erase(free.begin());
-            free.push_back(s);
-            for(auto& [at,k]:figures)if(!k.whole && &k!=&s){(void)at;mend(k);changed=true;}
+        }
+    }
+
+    // A figure that touches its neighbour or the edge of the DS screen is shown as it was seen standing free.
+    void mend(viewer_hud::Sprite& figure) {
+        if (figure.empty()) {
             return;
         }
-        const viewer_hud::Sprite* best=nullptr;int most_equal=0;
-        for(const auto& f:free){
-            if(f.w!=s.w || f.h!=s.h)continue;
-            int all=0,equal=0;
-            for(int y=0;y<f.h;++y)for(int x=0;x<f.w;++x)if(const uint32_t v=f.get(x,y)){++all;equal+=s.get(x,y)==v;}
-            if(equal*100>=80*all && equal>most_equal){most_equal=equal;best=&f;}
+        if (!figure.whole) {
+            if (const viewer_hud::Sprite* known = free_figures.find_under(figure)) {
+                figure = add_status_picture(*known, figure);
+            }
+            return;
         }
-        if(!best)return;
-        viewer_hud::Sprite r=*best; // and the picture a status puts above it
-        for(int y=0;y<r.oy0;++y)for(int x=s.left;x<s.w-s.left;++x)if(const uint32_t v=s.get(x,y)){
-            r.px[static_cast<size_t>(y)*viewer_hud::sprite_max+static_cast<size_t>(x)]=v;r.ox0=std::min(r.ox0,x);r.ox1=std::max(r.ox1,x);s.oy0=std::min(s.oy0,y);}
-        r.oy0=std::min(r.oy0,s.oy0);s=r;
+        if (const viewer_hud::Sprite* known = free_figures.find_same(figure)) {
+            figure = *known;
+            return;
+        }
+        free_figures.add(figure);
+        for (auto& [at_place, other] : figures) {
+            if (!other.whole && &other != &figure) {
+                mend(other);
+                is_queue_outdated = true;
+            }
+        }
     }
-    // After Tracker::update(). `on`: a battle page in 16:9; `placing`: units are still being placed, also while the
-    // strip leaves after "Begin Battle" (the badge is gone then): that strip is no turn order.
-    void update(const uint32_t* upper,viewer_hud::Tracker& hud,bool on,bool placing){
-        using namespace viewer_strip;
-        if(on && placing){if(hud.queue.count>0){hud.queue=viewer_hud::Queue{};++hud.version;}mine=false;on=false;}
-        if(placing && upper){ // the figures stand free there: learn them for the battle, once the strip rests
-            const int at=viewer_strip::marks_left(upper);
-            if(at!=placed){placed=at;placed_for=0;}
-            else if(++placed_for==2*steps && at<marks_left_max){const Strip s=read_strip(upper);if(s.ok)learn(s,at+1);}
+
+    // Call it after Tracker::update(). `is_battle_page`: a battle in 16:9. `is_placing`: units are still being placed,
+    // also while the strip leaves after "Begin Battle". That strip is no turn order.
+    void update(const uint32_t* upper, viewer_hud::Tracker& hud, bool is_battle_page, bool is_placing) {
+        if (is_battle_page && is_placing) {
+            if (hud.queue.count > 0) {
+                hud.queue = viewer_hud::Queue{};
+                ++hud.version;
+            }
+            is_queue_ours = false;
+            is_battle_page = false;
         }
-        // Unit Info lies over the battle: no turn passes there. The words wait for the way back, where the DS brings the
-        // whole page out of the dark at once; in full light they are read again.
-        if(!on && upper && hud.page==viewer_hud::Page::info && hud.battle_open && (name.shown || mine)){if(turning>0)settle(hud);return;}
-        if(!on || !upper){if(name.shown || mine || !figures.empty()){release(hud);reset();}return;}
-        if(hud.fading || hud.leaving>0){if(turning>0)slide(hud);return;} // the strip goes dark: name and queue stay as they were and go
-                                                        // dark with it; a slide under way goes on with what is known
-        const uint32_t* from=upper+art_y0*screen_w;
-        const size_t n=static_cast<size_t>((screen_h-art_y0)*screen_w);
-        const bool same=last.size()==n && std::equal(from,from+n,last.begin());
-        // Only a changed strip needs reading again.
-        if(!same){last.assign(from,from+n);read(upper);}
-        else if(standing && !resting){resting=true;if(const int m=viewer_strip::marks_left(upper);m<marks_left_max)learn(strip,m+1);take(strip);} // the same picture twice
+        if (is_placing && upper) {
+            learn_while_placing(upper);
+        }
+        // Unit Info lies over the battle, and no turn passes there. The words wait for the way back, where the DS
+        // brings the whole page out of the dark at once.
+        const bool is_info_over_battle = upper && hud.page == viewer_hud::Page::info && hud.battle_open;
+        if (!is_battle_page && is_info_over_battle && (name.shown || is_queue_ours)) {
+            if (slide_frame > 0) {
+                end_slide(hud);
+            }
+            return;
+        }
+        if (!is_battle_page || !upper) {
+            if (name.shown || is_queue_ours || !figures.empty()) {
+                release_queue(hud);
+                reset();
+            }
+            return;
+        }
+        // The strip goes dark. Name and queue stay as they are and go dark with it. A slide goes on with what is known.
+        if (hud.fading || hud.leaving > 0) {
+            if (slide_frame > 0) {
+                show_slide(hud);
+            }
+            return;
+        }
+        read_if_changed(upper);
         follow(hud);
         widen();
     }
-    // `cx`: where the marker over the label stands, in card pixels.
-    const Canvas& draw(int cx){
-        std::fill(canvas.px.begin(),canvas.px.end(),viewer_roster::clear);
-        if(!visible())return canvas;
-        const int y=label_y;int x=tab_left();
-        const auto key=[&](const Key& k,int end){if(k.open>0)canvas.bits(k.face,end-3-k.face.w,y+(label_h-k.face.h)/2);};
-        key(key_l,x);key(key_r,x+bubble()+3+key_r.open); // the bubble lies over them
-        if(below().shown)draw_tab(canvas,below(),x,y+label_h+1,-1);
-        draw_tab(canvas,words(),x,y,cx,bubble());
-        draw_number(x+bubble()+3+key_r.open,y+4);
+
+    // `marker_x`: where the marker over the label stands, in card pixels.
+    const Canvas& draw(int marker_x) {
+        std::fill(canvas.px.begin(), canvas.px.end(), viewer_roster::clear);
+        if (!visible()) {
+            return canvas;
+        }
+        const int left = bubble_left();
+        const int right = left + bubble() + badge_gap + key_r.open;
+        // The badges first: the bubble lies over them.
+        draw_key(key_l, left);
+        draw_key(key_r, right);
+        if (below().shown) {
+            draw_tab(canvas, below(), left, label_y + label_h + 1, -1);
+        }
+        draw_tab(canvas, words(), left, label_y, marker_x, bubble());
+        PlaceDigits::draw(canvas, right, label_y + 4, place_number, place_colour);
         return canvas;
     }
+
 private:
-    int tab_left() const{return label_x+key_l.open;}
-    static constexpr int stride=5;    // columns a frame
-    static void draw_out(Key& k,const Bits& now,bool at_once){
-        if(now.empty())++k.away;else{k.face=now;k.away=0;}
-        const int to=now.empty() && (at_once || k.away>4)?0:k.face.empty()?0:k.face.w+3;
-        if(at_once)k.open=to;else if(!now.empty() || to==0)k.open+=std::clamp(to-k.open,-stride,stride);
-    }
-    void widen(){
-        if(!visible()){wide=0;return;}
-        const bool restored = badges_pending_after_load && strip.ok;
-        const bool show_at_once = wide == 0 || restored;
-        draw_out(key_l, left, show_at_once);
-        draw_out(key_r, right, show_at_once);
-        if (restored) {
-            badges_pending_after_load = false;
+    // ---- what is known ----
+    viewer_strip::Strip strip;
+    std::vector<uint32_t> last_rows; // the strip's rows in the picture before
+    std::vector<int> last_centers;   // of the figures in the picture before
+    PlaceDigits digits;
+    StatusCounter status_counter;
+    FreeFigures free_figures;
+    viewer_hud::Sprite actor;
+    std::array<uint32_t, 3> tone{}; // the name bubble's outline, fill and shade, for the second marker
+    bool is_unit_in_ring = false;   // at its full size
+    bool is_resting = false;        // and nothing on the strip moves
+
+    // While units are placed: how many marks there are, and for how many pictures.
+    int marks_while_placing = -1;
+    int marks_unchanged_for = 0;
+
+    // ---- the queue that follows the look at other units ----
+    Position scroll{2, 0}; // the first small figure
+    Position marker;
+    int scroll_pace = 0; // steps in the last picture, below 0 towards the acting unit
+    int marker_pace = 0;
+    bool is_marker_away = false;    // a whole place or more from the named unit: no name under another one
+    bool is_queue_ours = false;     // hud.queue holds figures that this code put there
+    bool is_queue_outdated = false; // and it needs new ones
+    uint64_t our_key = 0;           // of the queue we made last
+    uint64_t taken_key = 0;         // of the acting unit's own queue that we took last
+
+    // ---- the next turn ----
+    // The DS strip slides one place on, three pixels a picture, then its new unit grows in the ring. The queue slides
+    // in the same pictures. All figures but the last one are known, and that one fades in once the strip has it whole.
+    int slide_frame = 0;             // counts from 1, 0 without a slide
+    int arrival_frame = 0;           // the same for the last figure
+    bool has_missed_slide = false;   // the strip has slid without us: we follow when the new figures are known
+    viewer_hud::Sprite last_actor;   // the unit whose turn is over
+    viewer_hud::Sprite called_small; // the new acting unit's small figure
+
+    // The DS writes the next name into its bubble in the first picture of the slide, while the bubble is still over the
+    // unit that leaves. Here the old words stay until the new figure is the clearer one of the two, so no name stands
+    // under another unit.
+    static constexpr int new_name_frame = 5; // the picture of the slide in which the words change
+    bool is_name_waiting = true;             // the name is known, but its figure is not in the queue yet
+    bool is_name_held = false;
+    Tab held_name;
+    Tab held_status;
+
+    // The bubble grows and shrinks in steps, and it is never too small for its words. 0 while it is not shown.
+    int bubble_width = 0;
+    int wanted_width = 0;
+    bool are_badges_restored = false;
+
+    // For record_turn.
+    uint64_t last_actor_frame = 0;
+    uint64_t last_strip_key = 0;
+
+    Canvas canvas;
+
+    // ---- the label --------------------------------------------------------------------------------------------------
+    int bubble_left() const { return label_x + key_l.open; }
+
+    // `right` is the column behind the badge's gap.
+    void draw_key(const Key& key, int right) {
+        if (key.open > 0) {
+            canvas.bits(key.picture, right - badge_gap - key.picture.w, label_y + (label_h - key.picture.h) / 2);
         }
-        if(name.shown || wide==0)aim=holding?std::max(tab_width(held),tab_width(name)):tab_width(name); // room for the longer words first
-        if(wide==0)wide=aim;
-        const int d=aim-wide,frames_left=std::max(1,half+1-turning),step=holding?(std::abs(d)+frames_left-1)/frames_left:stride; // ready when the words change
-        wide=std::max(wide+std::clamp(d,-step,step),tab_width(words()));
     }
-    void release(viewer_hud::Tracker& hud){
-        if(turning>0)settle(hud); // the page goes: no slide stays standing
-        if(mine){hud.queue.key=0;hud.queue.shift=0;hud.queue.browse=-1;mine=false;}
+
+    static constexpr int columns_per_frame = 5;
+
+    // When the player goes from one menu to the next, the DS takes a badge away for three pictures. Here it stays.
+    static void move_key(Key& key, const Bits& badge, bool at_once) {
+        constexpr int longest_gap = 4;
+        if (badge.empty()) {
+            ++key.missing_for;
+        } else {
+            key.picture = badge;
+            key.missing_for = 0;
+        }
+        const bool is_gone = badge.empty() && (at_once || key.missing_for > longest_gap);
+        const int wanted = is_gone || key.picture.empty() ? 0 : key.picture.w + badge_gap;
+        if (at_once) {
+            key.open = wanted;
+        } else if (!badge.empty() || wanted == 0) {
+            key.open += std::clamp(wanted - key.open, -columns_per_frame, columns_per_frame);
+        }
     }
-    // The figures 0..9 of the place number, learned where the marks give the place.
-    static constexpr int digit_w=8,digit_h=8,digit_x=120,digit_y=176; // the first one's cell on the page
-    void learn(const viewer_strip::Strip& s,int at){
-        const Bits& number=s.number;
-        if(number.empty() || number.h!=digit_h || at>99)return;
-        for(int y=digit_y;y<digit_y+digit_h;++y)for(int x=digit_x;x<digit_x+2*digit_w;++x) // a big figure stands over it
-            if(s.art[static_cast<size_t>((y-viewer_strip::art_y0)*viewer_strip::screen_w+x)])return;
-        for(int k=0;k<2;++k){
-            Bits& d=digit[static_cast<size_t>(k==0?at/10:at%10)];
-            if(!d.empty())continue;
-            Bits b;b.w=digit_w;b.h=digit_h;b.px.assign(static_cast<size_t>(digit_w*digit_h),0u);int count=0;
-            for(int y=0;y<digit_h;++y)for(int x=0;x<digit_w;++x){
-                const int nx=digit_x+digit_w*k+x-number.x;
-                if(nx>=0 && nx<number.w)if(const uint32_t v=number.get(nx,y)){b.px[static_cast<size_t>(y*digit_w+x)]=v;++count;}
+
+    // Moves badges and bubble towards the width that they need.
+    void widen() {
+        if (!visible()) {
+            bubble_width = 0;
+            return;
+        }
+        const bool is_first_after_load = are_badges_restored && strip.ok;
+        const bool at_once = bubble_width == 0 || is_first_after_load;
+        move_key(key_l, badge_l, at_once);
+        move_key(key_r, badge_r, at_once);
+        if (is_first_after_load) {
+            are_badges_restored = false;
+        }
+        if (name.shown || bubble_width == 0) {
+            // Make room for the longer words first.
+            wanted_width = is_name_held ? std::max(tab_width(held_name), tab_width(name)) : tab_width(name);
+        }
+        if (bubble_width == 0) {
+            bubble_width = wanted_width;
+        }
+        const int missing = wanted_width - bubble_width;
+        int step = columns_per_frame;
+        if (is_name_held) {
+            // The width must be reached when the words change.
+            const int frames_left = std::max(1, new_name_frame + 1 - slide_frame);
+            step = (std::abs(missing) + frames_left - 1) / frames_left;
+        }
+        bubble_width = std::max(bubble_width + std::clamp(missing, -step, step), tab_width(words()));
+    }
+
+    // ---- reading the strip ------------------------------------------------------------------------------------------
+    static bool is_actor_view(const viewer_hud::Tracker& hud) {
+        return hud.memory.known && hud.memory.page == viewer_hud::Page::battle &&
+               hud.page == viewer_hud::Page::battle && hud.phase.turns && !hud.fading && !hud.leaving && !hud.deploy &&
+               !hud.inspect;
+    }
+
+    // The digits of the place number stand free while units are placed. We learn them there once the strip rests.
+    void learn_while_placing(const uint32_t* upper) {
+        const int marks = viewer_strip::marks_left(upper);
+        if (marks != marks_while_placing) {
+            marks_while_placing = marks;
+            marks_unchanged_for = 0;
+        } else if (++marks_unchanged_for == 2 * steps && marks < viewer_strip::marks_left_max) {
+            const viewer_strip::Strip resting_strip = viewer_strip::read_strip(upper);
+            if (resting_strip.ok) {
+                digits.learn(resting_strip, marks + 1);
             }
-            if(count>=7)d=b;
         }
     }
-    void draw_number(int x,int y){
-        if(place<1 || place>99)return;
-        const std::array<const Bits*,2> d{&digit[static_cast<size_t>(place/10)],&digit[static_cast<size_t>(place%10)]};
-        if(d[0]->empty() || d[1]->empty())return;
-        for(int pass=0;pass<2;++pass)for(int k=0;k<2;++k)for(int j=0;j<digit_h;++j)for(int i=0;i<digit_w;++i)if(const uint32_t v=d[static_cast<size_t>(k)]->get(i,j)){
-            if(pass==1)canvas.put(x+digit_w*k+i,y+j,v);
-            else canvas.rect(x+digit_w*k+i-1,y+j-1,3,3,0x182038); // the game's own dark outline colour
-        }
-    }
-    // A small figure of the queue from one place of the strip (`center`: its DS column).
-    static viewer_hud::Sprite window(const std::vector<uint32_t>& art,const std::vector<int>& middle,int center){
-        viewer_hud::Sprite s;
-        viewer_hud::cut(art,middle,viewer_hud::Box{center-15,178-small_ground,center+17,178-small_ground+small_h,178},s);
-        return s;
-    }
-    // A small figure at the acting unit's size: every pixel doubled, as the DS draws it in the ring.
-    static viewer_hud::Sprite doubled(const viewer_hud::Sprite& a){
-        viewer_hud::Sprite s;s.left=viewer_hud::reach_actor;s.w=actor_w+2*s.left;s.whole=a.whole;s.h=actor_h;s.ground=actor_ground;s.ox0=s.w;s.oy0=s.h;
-        for(int y=0;y<s.h;++y)for(int x=0;x<s.w;++x){
-            const int ax=(x-s.left+1000)/2-500+a.left,ay=small_ground+(y>=actor_ground?(y-actor_ground)/2:-((actor_ground-y+1)/2));
-            const uint32_t v=ax>=0 && ax<a.w && ay>=0 && ay<a.h?a.get(ax,ay):0u;
-            if(!v)continue;
-            s.px[static_cast<size_t>(y)*viewer_hud::sprite_max+static_cast<size_t>(x)]=v;
-            s.ox0=std::min(s.ox0,x);s.ox1=std::max(s.ox1,x);s.oy0=std::min(s.oy0,y);
-        }
-        if(s.ox1<0){s.ox0=0;s.oy0=0;}
-        return s;
-    }
-    void read(const uint32_t* upper){
+
+    // Only a changed strip needs reading. The same picture twice means that it rests.
+    void read_if_changed(const uint32_t* upper) {
         using namespace viewer_strip;
-        strip=read_strip(upper);const Strip& s=strip;
-        resting=standing=false;
-        const bool stood=visible();
-        if(stood && !holding){held=name;held_status=status;}
-        if(!s.ok){name.shown=status.shown=false;waiting=true;holding=turning>0 && (holding || stood);centers.clear();return;}
-        const bool other=!(name.job==s.tab.job && name.level==s.tab.level && name.fill==s.tab.fill);
-        name=s.tab;status=s.status;left=s.badge_l;right=s.badge_r;
-        if(name.shown)tone={name.line,name.fill,name.shade};
-        const int before=place,marks=viewer_strip::marks_left(upper);
-        if(marks<marks_left_max)place=marks+1;
-        else place=by_digits(s.number,before);
-        // At rest: a doubled figure in the ring, and nothing moved farther than a figure sways.
-        bool rest=false;std::vector<int> now;
-        for(const Unit& u:s.units){now.push_back(u.center);rest|=u.big && std::abs(u.center-2*viewer_roster::ds_ring)<=28;}
-        standing=rest;rest=rest && now.size()==centers.size();
-        for(size_t i=0;rest && i<now.size();++i)rest=std::abs(now[i]-centers[i])<=8;
-        if(before==1 && place==1 && marks==0 && slides(now))begin();
-        centers=std::move(now);
-        // The next turn: its name may stand there while its figure is still on the way.
-        if(!name.shown || (other && before==1 && place==1 && turning<=half))waiting=true;
-        // (A big figure on its way out can hide the DS bubble for a frame: the words held stay for the slide.)
-        holding=waiting && place==1 && ((name.shown && (holding || (stood && before==1))) || (turning>0 && (holding || stood)));
-        resting=rest;moved=(moved || !standing) && place==1 && !mine && turning==0;
-        if(rest){if(marks<marks_left_max)learn(s,place);take(s);}
-        else if(marks<marks_left_max)pass(s);
+        const uint32_t* rows = upper + art_y0 * screen_w;
+        const size_t size = static_cast<size_t>((screen_h - art_y0) * screen_w);
+        const bool is_same = last_rows.size() == size && std::equal(rows, rows + size, last_rows.begin());
+        if (!is_same) {
+            last_rows.assign(rows, rows + size);
+            read(upper);
+        } else if (is_unit_in_ring && !is_resting) {
+            is_resting = true;
+            if (const int marks = marks_left(upper); marks < marks_left_max) {
+                digits.learn(strip, marks + 1);
+            }
+            take_resting_figures();
+        }
     }
-    // While the DS strip runs past, every other frame stands exactly on its places: the figures not known yet are
-    // taken there, so the queue can run over them too. The ring's own one is a neighbour two frames earlier or later.
-    void pass(const viewer_strip::Strip& s){
+
+    void read(const uint32_t* upper) {
+        strip = viewer_strip::read_strip(upper);
+        is_resting = is_unit_in_ring = false;
+        const bool was_visible = visible();
+        if (was_visible && !is_name_held) {
+            hold_name();
+        }
+        if (!strip.ok) {
+            name.shown = status.shown = false;
+            is_name_waiting = true;
+            is_name_held = slide_frame > 0 && (is_name_held || was_visible);
+            last_centers.clear();
+            return;
+        }
+        const bool is_other_name =
+            !(name.job == strip.tab.job && name.level == strip.tab.level && name.fill == strip.tab.fill);
+        name = strip.tab;
+        status = strip.status;
+        status_counter.complete(status);
+        badge_l = strip.badge_l;
+        badge_r = strip.badge_r;
+        if (name.shown) {
+            tone = {name.line, name.fill, name.shade};
+        }
+        const int last_place = place;
+        const int marks = viewer_strip::marks_left(upper);
+        const bool is_place_marked = marks < viewer_strip::marks_left_max;
+        place = is_place_marked ? marks + 1 : digits.read(strip.number, last_place);
+        if (is_place_marked) {
+            place_number = digits.find_number(place, strip);
+        } else if (!strip.number.empty()) {
+            // `place` is a guess if a figure is not known yet, but the strip's number is right.
+            place_number = PlaceDigits::cut_number(strip);
+        }
+        place_colour = strip.number_colour;
+        const bool is_still = read_centers(last_place == 1 && marks == 0);
+        const bool was_actor = last_place == 1 && place == 1;
+        // In the next turn the name may be there while its figure is still on the way.
+        if (!name.shown || (is_other_name && was_actor && slide_frame <= new_name_frame)) {
+            is_name_waiting = true;
+        }
+        // A big figure on its way out can hide the DS bubble for a picture. The words stay until the slide is over.
+        const bool is_next_name = name.shown && (is_name_held || (was_visible && last_place == 1));
+        const bool is_sliding = slide_frame > 0 && (is_name_held || was_visible);
+        is_name_held = is_name_waiting && place == 1 && (is_next_name || is_sliding);
+        is_resting = is_still;
+        has_missed_slide = (has_missed_slide || !is_unit_in_ring) && place == 1 && !is_queue_ours && slide_frame == 0;
+        if (is_still) {
+            if (is_place_marked) {
+                digits.learn(strip, place);
+            }
+            take_resting_figures();
+        } else if (is_place_marked) {
+            take_passing_figures();
+        }
+    }
+
+    // Looks how far the figures have moved. Returns whether they rest: a big one stands in the ring, and none moved
+    // farther than a figure sways. `can_turn_end`: the acting unit was and is in the ring, so a slide may begin.
+    bool read_centers(bool can_turn_end) {
+        constexpr int sway = 8;
+        std::vector<int> centers;
+        for (const viewer_strip::Unit& unit : strip.units) {
+            centers.push_back(unit.center);
+            is_unit_in_ring |= unit.big && is_in_ring(unit.center);
+        }
+        bool is_still = is_unit_in_ring && centers.size() == last_centers.size();
+        for (size_t i = 0; is_still && i < centers.size(); ++i) {
+            is_still = std::abs(centers[i] - last_centers[i]) <= sway;
+        }
+        if (can_turn_end && starts_slide(centers)) {
+            begin_slide();
+        }
+        last_centers = std::move(centers);
+        return is_still;
+    }
+
+    void hold_name() {
+        held_name = name;
+        held_status = status;
+    }
+
+    // ---- the figures ------------------------------------------------------------------------------------------------
+    // The small figure in one of the strip's places. `offset` counts from the ring.
+    viewer_hud::Sprite cut_figure(int offset) const {
+        return cut_small_figure(strip.art, strip.middle, viewer_roster::ds_slot[static_cast<size_t>(4 + offset)]);
+    }
+
+    // While the acting unit is in the ring this is not needed: the tracker cuts that queue itself.
+    void take_resting_figures() {
+        if (place == 1) {
+            return;
+        }
+        for (int offset = -3; offset <= 3; ++offset) {
+            if (offset != 0 && place + offset >= 2) {
+                mend(figures[place + offset] = cut_figure(offset));
+            }
+        }
+        if (place <= 4) {
+            viewer_hud::Sprite small_actor = cut_figure(1 - place);
+            mend(small_actor);
+            actor = draw_big(small_actor);
+        }
+        for (const viewer_strip::Unit& unit : strip.units) {
+            // If a badge lies over it, we keep the whole one from before.
+            const bool is_known = unit.hidden && figures.count(place);
+            if (unit.big && is_in_ring(unit.center) && !is_known) {
+                mend(figures[place] = cut_ring_figure(unit));
+            }
+        }
+        is_queue_outdated = true;
+    }
+
+    // While the DS strip runs past, every other picture has all figures exactly on their places.
+    bool are_figures_on_places() const {
         using viewer_roster::ds_slot;
-        int on=0;
-        for(const viewer_strip::Unit& u:s.units){
-            bool at=false;for(size_t k=1;k<8;++k)at|=std::abs(u.center-2*ds_slot[k])<=6;
-            if(at)++on;else if(u.center>2*ds_slot[1] && u.center<2*ds_slot[7] && !u.big)return; // between two places
-        }
-        if(on<4)return;
-        for(int k=-3;k<=3;++k)if(k!=0 && place+k>=2 && !figures.count(place+k)){
-            const auto at=[&](const viewer_strip::Unit& u){return !u.hidden && std::abs(u.center-2*ds_slot[static_cast<size_t>(4+k)])<=6;};
-            if(std::any_of(s.units.begin(),s.units.end(),at)){mend(figures[place+k]=window(s.art,s.middle,ds_slot[static_cast<size_t>(4+k)]));changed=true;}
-        }
-    }
-    int by_digits(const Bits& number,int before) const{ // past the marks' edge the number itself decides
-        if(number.empty() || number.h!=digit_h)return before;
-        int v=0;
-        for(int k=0;k<2;++k){
-            int found=-1;
-            for(int n=0;n<10 && found<0;++n){
-                const Bits& d=digit[static_cast<size_t>(n)];if(d.empty())continue;
-                bool ok=true;
-                for(int y=0;ok && y<digit_h;++y)for(int x=0;ok && x<digit_w;++x){
-                    const int nx=digit_x+digit_w*k+x-number.x;
-                    ok=(d.get(x,y)!=0)==(nx>=0 && nx<number.w && number.get(nx,y)!=0);
-                }
-                if(ok)found=n;
+        int on_place = 0;
+        for (const viewer_strip::Unit& unit : strip.units) {
+            bool is_on_place = false;
+            for (size_t slot = 1; slot < 8; ++slot) {
+                is_on_place |= std::abs(unit.center - 2 * ds_slot[slot]) <= 6;
             }
-            if(found<0)return std::max(before,viewer_strip::marks_left_max+1);
-            v=v*10+found;
-        }
-        return v;
-    }
-    // The figures of a resting strip. The acting unit's own turn needs none of this: the tracker cuts that queue.
-    void take(const viewer_strip::Strip& s){
-        using namespace viewer_strip;
-        if(place==1)return;
-        for(int k=-3;k<=3;++k)if(k!=0 && place+k>=2)mend(figures[place+k]=window(s.art,s.middle,viewer_roster::ds_slot[static_cast<size_t>(4+k)]));
-        if(place<=4){auto a=window(s.art,s.middle,viewer_roster::ds_slot[static_cast<size_t>(5-place)]);mend(a);actor=doubled(a);}
-        for(const Unit& u:s.units){ // the ring's figure at its small size, standing where a small one stands
-            if(!u.big || std::abs(u.center-2*viewer_roster::ds_ring)>28)continue;
-            if(u.hidden && figures.count(place))continue; // a badge lies over it: the whole one from before
-            std::vector<uint32_t> one(s.art.size(),0u);
-            for(int y=0;y<u.px.h;++y)for(int x=0;x<u.px.w;++x)if(const uint32_t v=u.px.get(x,y)){
-                const int dx=u.px.x+2*x-128,dy=u.px.y+2*y-170;
-                const int tx=128+(dx>=0?dx/2:-((1-dx)/2)),ty=178+(dy>=0?dy/2:-((1-dy)/2));
-                if(tx>=0 && tx<screen_w && ty>=art_y0 && ty<art_y1)one[static_cast<size_t>((ty-art_y0)*screen_w+tx)]=v;
+            const bool is_between = unit.center > 2 * ds_slot[1] && unit.center < 2 * ds_slot[7];
+            if (is_on_place) {
+                ++on_place;
+            } else if (is_between && !unit.big) {
+                return false;
             }
-            mend(figures[place]=window(one,{},viewer_roster::ds_ring));
         }
-        changed=true;
+        return on_place >= 4;
     }
-    // One place takes as long as on the DS; a far jump runs as fast as there (a place in two frames), faster and
-    // slower by one step a frame.
-    static void glide(int& v,int to,int& pace){
-        const int d=to-v,away=std::abs(d);
-        if(d==0){pace=0;return;}
-        const int now=std::min({away<=steps?1:std::min(steps/2,1+(away-1)/8),(pace!=0 && (pace>0)==(d>0)?std::abs(pace):0)+1,away});
-        pace=d>0?now:-now;v+=pace;
-    }
-    // The first frame of a turn's end: the unit in the ring has left it and those behind have come 5 and 3 pixels nearer.
-    bool slides(const std::vector<int>& now) const{
-        if(mine || turning>0 || actor.empty() || centers.size()<2 || now.size()<centers.size())return false;
-        const auto went=[&](size_t i,int from,int to){const int d=centers[i]-now[i];return d>=from && d<=to;}; // half pixels
-        if(std::abs(centers[0]-2*viewer_roster::ds_ring)>28 || !went(0,20,40) || !went(1,6,14))return false;
-        for(size_t i=2;i<centers.size();++i)if(!went(i,2,10))return false;
-        const auto it=figures.find(2);return it!=figures.end() && !it->second.empty();
-    }
-    // The figures known from before move up: the next unit at the size of the acting one, the others one place on.
-    void begin(){
-        acted=actor;called=figures[2];actor=doubled(called);turning=1;arrived=0;
-        std::map<int,viewer_hud::Sprite> on;
-        for(int k:{3,4})if(const auto it=figures.find(k);it!=figures.end())on[k-1]=it->second;
-        figures=std::move(on);scroll={2,0};mark={};pace_scroll=pace_mark=0;
-    }
-    // The new turn's queue as far as it is known, every figure whole and in its place.
-    void settle(viewer_hud::Tracker& hud){
-        viewer_hud::Queue q;q.slot[0]=actor;q.count=1;
-        for(int k=2;k<=4;++k)if(const auto it=figures.find(k);it!=figures.end())q.slot[static_cast<size_t>(q.count++)]=it->second;
-        turning=0;show(hud,q);
-    }
-    void show(viewer_hud::Tracker& hud,viewer_hud::Queue& q){
-        changed=false;q.key=serial=(serial+1)|(uint64_t{1}<<63);hud.queue=q;++hud.version;mine=true;
-    }
-    void slide(viewer_hud::Tracker& hud){
-        const int t=std::min(turning,steps);
-        const auto last_figure=figures.find(4);
-        if(t==steps && last_figure!=figures.end()){
-            arrived=last_figure->second.empty()?coming:std::min(coming,arrived+1);
+
+    // Takes the figures that are not known yet out of a running strip, so the queue can run over them too. The ring's
+    // own one is a neighbour two pictures earlier or later.
+    void take_passing_figures() {
+        if (!are_figures_on_places()) {
+            return;
         }
-        if(t==1 && name.shown && !waiting){waiting=holding=true;held=name;held_status=status;} // the same words again (two of a kind)
-        if(t>=half && name.shown)waiting=holding=false;
-        if((arrived==coming && resting) || place>1 || turning>120){settle(hud);return;}
-        viewer_hud::Queue q;q.slot[0]=actor;q.count=static_cast<int>(viewer_hud::queue_slots);q.shift=small_w*t/steps;
-        if(t<steps){ // the one that acted lies over the new one
-            q.slot[0].alpha=std::min(254,2*255*t/steps);
-            q.slot[5]=acted;q.slot[5].alpha=255*(steps-t)/steps;
-        }
-        q.slot[1]=called;q.slot[1].alpha=std::clamp(255*(2*steps-3*t)/(2*steps),0,255);
-        for(int k=2;k<=4;++k){
-            if(const auto it=figures.find(k);it!=figures.end())q.slot[static_cast<size_t>(k)]=it->second;
-        }
-        q.slot[4].alpha=255*arrived/coming;
-        ++turning;show(hud,q);
-    }
-    void follow(viewer_hud::Tracker& hud){
-        if(!hud.inspect && hud.queue.count>0 && !(mine && hud.queue.key==serial) && hud.queue.key!=taken){ // the acting unit's own picture
-            if(moved && resting && place==1 && !mine && turning==0 && !actor.empty())if(const auto it=figures.find(2);it!=figures.end() && !it->second.empty()){acted=actor;called=it->second;turning=1;arrived=0;}
-            moved=false;taken=hud.queue.key;actor=hud.queue.slot[0];
-            for(int k=1;k<=3;++k){
-                if(k>=hud.queue.count){figures[k+1]=viewer_hud::Sprite{};continue;}
-                viewer_hud::Sprite& q=hud.queue.slot[static_cast<size_t>(k)];
-                const bool cut=!q.whole;mend(q);if(cut && q.whole)++hud.version;
-                figures[k+1]=q;
+        for (int offset = -3; offset <= 3; ++offset) {
+            if (offset == 0 || place + offset < 2 || figures.count(place + offset)) {
+                continue;
             }
-            if(scroll.place<=2 && scroll.part==0)figures.erase(figures.upper_bound(4),figures.end());
-            changed=true;
+            const int center = 2 * viewer_roster::ds_slot[static_cast<size_t>(4 + offset)];
+            const bool is_visible = std::any_of(strip.units.begin(), strip.units.end(), [&](const auto& unit) {
+                return !unit.hidden && std::abs(unit.center - center) <= 6;
+            });
+            if (is_visible) {
+                mend(figures[place + offset] = cut_figure(offset));
+                is_queue_outdated = true;
+            }
         }
-        if(turning>0){slide(hud);return;}
-        if(place==1 && resting && !hud.inspect && hud.queue.count>0 && (mine || hud.queue.key==hud.strip))waiting=holding=false;
-        if(place>1 && resting)waiting=holding=false;
-        const int first=std::max(0,place-4);
-        bool known=!actor.empty();
-        for(int k=2;k<=4;++k)known=known && figures.count(first+k)>0;
-        std::vector<int> tape{1};
-        for(const auto& s:figures)tape.push_back(s.first);
-        const auto where=[&](At p){ // on the tape, in steps
-            const auto it=std::lower_bound(tape.begin(),tape.end(),p.place);
-            const int i=static_cast<int>(std::min<ptrdiff_t>(it-tape.begin(),static_cast<ptrdiff_t>(tape.size())-1));
-            return i*steps+(i+1<static_cast<int>(tape.size())?p.part:0);
+    }
+
+    // ---- the next turn ----------------------------------------------------------------------------------------------
+    // Whether this is the first picture of a turn's end: the unit in the ring has left it by 10 to 20 pixels, the next
+    // one has come 3 to 7 pixels nearer, the others 1 to 5. (Centers are doubled.)
+    bool starts_slide(const std::vector<int>& centers) const {
+        if (is_queue_ours || slide_frame > 0 || actor.empty() || last_centers.size() < 2 ||
+            centers.size() < last_centers.size()) {
+            return false;
+        }
+        const auto has_gone = [&](size_t i, int least, int most) {
+            const int distance = last_centers[i] - centers[i];
+            return distance >= least && distance <= most;
         };
-        const auto spot=[&](int v){return At{tape[static_cast<size_t>(v/steps)],v%steps};};
-        {
-            const At a=scroll,b=mark;
-            int s=where(scroll),m=where(mark);
-            // A wanted figure is not known: the step begun is finished, the queue waits on a whole place.
-            const auto whole=[](int v,int pace){return v%steps==0?v:pace<0?v-v%steps:v-v%steps+steps;};
-            glide(s,known?where({first+2,0}):whole(s,pace_scroll),pace_scroll);glide(m,known?where({place,0}):whole(m,pace_mark),pace_mark);
-            scroll=spot(s);mark=spot(m);
-            changed|=!(a==scroll) || !(b==mark);
+        if (!is_in_ring(last_centers[0]) || !has_gone(0, 20, 40) || !has_gone(1, 6, 14)) {
+            return false;
         }
-        const int at_scroll=std::max(0,where(scroll)-steps),at_mark=where(mark);
-        away=std::abs(at_mark-where({place,0}))>=steps;
-        if(actor.empty() || (place==1 && at_scroll==0 && at_mark==0)){
-            if(mine){ // back on the acting unit: the tracker's queue again
-                for(int k=1;k<hud.queue.count;++k)if(const auto it=figures.find(k+1);it!=figures.end())hud.queue.slot[static_cast<size_t>(k)]=it->second;
-                mine=false;hud.queue.shift=0;hud.queue.browse=-1;hud.queue.key=0;++hud.version;taken=0;
+        for (size_t i = 2; i < last_centers.size(); ++i) {
+            if (!has_gone(i, 2, 10)) {
+                return false;
             }
-            changed=false;return;
         }
-        if(!changed && mine && hud.queue.key==serial)return;
-        changed=false;
-        viewer_hud::Queue q;q.slot[0]=actor;q.count=1;
-        const int from=at_scroll/steps,part=at_scroll%steps,sub=small_w*part/steps;
-        q.shift=sub;
-        for(int k=0;k<(sub>0?4:3);++k){
-            const size_t i=static_cast<size_t>(1+from+k);if(i>=tape.size())break;
-            viewer_hud::Sprite& to=q.slot[static_cast<size_t>(q.count++)];to=figures.at(tape[i]);
-            // The one leaving is gone after two thirds of the way, the one arriving begins after one third.
-            if(sub>0 && (k==0 || k==3))to.alpha=std::clamp(255*(k==0?2*steps-3*part:3*part-steps)/(2*steps),0,255);
-        }
-        const int centre=(actor.ox0+actor.ox1+1)/2,first_small=actor_w+small_w/2,at=at_mark-at_scroll;
-        q.browse=at_mark==0?-1:at<=0?centre:at<steps?centre+(first_small-centre)*at/steps:first_small+(at-steps)*small_w/steps;
-        q.tone=tone;q.key=serial=(serial+1)|(uint64_t{1}<<63);
-        hud.queue=q;++hud.version;mine=true;
+        const auto next = figures.find(2);
+        return next != figures.end() && !next->second.empty();
     }
-    std::array<uint32_t,3> tone{};
+
+    // The figures known from before move up: the next unit at the acting one's size, the others by one place.
+    void begin_slide() {
+        last_actor = actor;
+        called_small = figures[2];
+        actor = draw_big(called_small);
+        slide_frame = 1;
+        arrival_frame = 0;
+        std::map<int, viewer_hud::Sprite> moved_up;
+        for (const int old_place : {3, 4}) {
+            if (const auto figure = figures.find(old_place); figure != figures.end()) {
+                moved_up[old_place - 1] = figure->second;
+            }
+        }
+        figures = std::move(moved_up);
+        scroll = {2, 0};
+        marker = {};
+        scroll_pace = marker_pace = 0;
+    }
+
+    // Shows the new turn's queue as far as it is known, every figure whole and in its place.
+    void end_slide(viewer_hud::Tracker& hud) {
+        viewer_hud::Queue queue;
+        queue.slot[0] = actor;
+        queue.count = 1;
+        for (int at_place = 2; at_place <= 4; ++at_place) {
+            if (const auto figure = figures.find(at_place); figure != figures.end()) {
+                queue.slot[static_cast<size_t>(queue.count++)] = figure->second;
+            }
+        }
+        slide_frame = 0;
+        show_queue(hud, queue);
+    }
+
+    void show_queue(viewer_hud::Tracker& hud, viewer_hud::Queue& queue) {
+        constexpr uint64_t ours = uint64_t{1} << 63;
+        is_queue_outdated = false;
+        queue.key = our_key = (our_key + 1) | ours;
+        hud.queue = queue;
+        ++hud.version;
+        is_queue_ours = true;
+    }
+
+    void show_slide(viewer_hud::Tracker& hud) {
+        constexpr int longest_wait = 120; // pictures for the last figure
+        const int step = std::min(slide_frame, steps);
+        const auto last_figure = figures.find(4);
+        if (step == steps && last_figure != figures.end()) {
+            arrival_frame = last_figure->second.empty() ? arrival_frames : std::min(arrival_frames, arrival_frame + 1);
+        }
+        // The same words again: the next unit has the same level and job.
+        if (step == 1 && name.shown && !is_name_waiting) {
+            is_name_waiting = is_name_held = true;
+            hold_name();
+        }
+        if (step >= new_name_frame && name.shown) {
+            is_name_waiting = is_name_held = false;
+        }
+        const bool is_complete = arrival_frame == arrival_frames && is_resting;
+        if (is_complete || place > 1 || slide_frame > longest_wait) {
+            end_slide(hud);
+            return;
+        }
+        viewer_hud::Queue queue = make_slide_queue(step);
+        ++slide_frame;
+        show_queue(hud, queue);
+    }
+
+    // The queue after so many steps of a slide. (What each slot is for: viewer_hud::Queue.)
+    viewer_hud::Queue make_slide_queue(int step) const {
+        viewer_hud::Queue queue;
+        queue.count = static_cast<int>(viewer_hud::queue_slots);
+        queue.shift = small_w * step / steps;
+        queue.slot[0] = actor;
+        if (step < steps) {
+            // The unit that acted lies over the new one and fades out.
+            queue.slot[0].alpha = std::min(254, 2 * 255 * step / steps);
+            queue.slot[5] = last_actor;
+            queue.slot[5].alpha = 255 * (steps - step) / steps;
+        }
+        queue.slot[1] = called_small;
+        queue.slot[1].alpha = std::clamp(255 * (2 * steps - 3 * step) / (2 * steps), 0, 255);
+        for (int at_place = 2; at_place <= 4; ++at_place) {
+            if (const auto figure = figures.find(at_place); figure != figures.end()) {
+                queue.slot[static_cast<size_t>(at_place)] = figure->second;
+            }
+        }
+        queue.slot[4].alpha = 255 * arrival_frame / arrival_frames;
+        return queue;
+    }
+
+    // ---- following the look at another unit -------------------------------------------------------------------------
+    // The page goes: no slide stays standing, and the tracker makes the next queue.
+    void release_queue(viewer_hud::Tracker& hud) {
+        if (slide_frame > 0) {
+            end_slide(hud);
+        }
+        if (is_queue_ours) {
+            hud.queue.key = 0;
+            hud.queue.shift = 0;
+            hud.queue.browse = -1;
+            is_queue_ours = false;
+        }
+    }
+
+    // The tracker has cut a new queue for the acting unit: we take its figures.
+    void take_queue(viewer_hud::Tracker& hud) {
+        if (has_missed_slide && is_resting && place == 1 && !is_queue_ours && slide_frame == 0 && !actor.empty()) {
+            if (const auto next = figures.find(2); next != figures.end() && !next->second.empty()) {
+                last_actor = actor;
+                called_small = next->second;
+                slide_frame = 1;
+                arrival_frame = 0;
+            }
+        }
+        has_missed_slide = false;
+        taken_key = hud.queue.key;
+        actor = hud.queue.slot[0];
+        for (int slot = 1; slot <= 3; ++slot) {
+            if (slot >= hud.queue.count) {
+                figures[slot + 1] = viewer_hud::Sprite{};
+                continue;
+            }
+            viewer_hud::Sprite& figure = hud.queue.slot[static_cast<size_t>(slot)];
+            const bool was_covered = !figure.whole;
+            mend(figure);
+            if (was_covered && figure.whole) {
+                ++hud.version;
+            }
+            figures[slot + 1] = figure;
+        }
+        if (scroll.place <= 2 && scroll.part == 0) {
+            figures.erase(figures.upper_bound(4), figures.end());
+        }
+        is_queue_outdated = true;
+    }
+
+    // Back on the acting unit: the queue is the tracker's again.
+    void give_queue_back(viewer_hud::Tracker& hud) {
+        for (int slot = 1; slot < hud.queue.count; ++slot) {
+            if (const auto figure = figures.find(slot + 1); figure != figures.end()) {
+                hud.queue.slot[static_cast<size_t>(slot)] = figure->second;
+            }
+        }
+        is_queue_ours = false;
+        hud.queue.shift = 0;
+        hud.queue.browse = -1;
+        hud.queue.key = 0;
+        ++hud.version;
+        taken_key = 0;
+    }
+
+    // Moves `position` towards `target`. One place takes as long as on the DS. A far jump runs as fast as there, a
+    // place in two pictures, and gets faster and slower by one step a picture.
+    static void glide(int& position, int target, int& pace) {
+        const int distance = target - position;
+        if (distance == 0) {
+            pace = 0;
+            return;
+        }
+        const int length = std::abs(distance);
+        const int fastest = length <= steps ? 1 : std::min(steps / 2, 1 + (length - 1) / 8);
+        const bool keeps_direction = pace != 0 && (pace > 0) == (distance > 0);
+        const int next_pace = (keeps_direction ? std::abs(pace) : 0) + 1;
+        const int step = std::min({fastest, next_pace, length});
+        pace = distance > 0 ? step : -step;
+        position += pace;
+    }
+
+    // The end of the step that has begun: the whole place in the direction of `pace`.
+    static int next_whole_place(int position, int pace) {
+        if (position % steps == 0) {
+            return position;
+        }
+        const int place_before = position - position % steps;
+        return pace < 0 ? place_before : place_before + steps;
+    }
+
+    // Moves the small figures and the marker one picture on.
+    void move_along(const Tape& tape) {
+        const int before_scroll = std::max(0, place - 4);
+        bool are_figures_known = !actor.empty();
+        for (int slot = 2; slot <= 4; ++slot) {
+            are_figures_known = are_figures_known && figures.count(before_scroll + slot) > 0;
+        }
+        int scroll_steps = tape.steps_to(scroll);
+        int marker_steps = tape.steps_to(marker);
+        // If a wanted figure is not known, the queue waits on a whole place.
+        const int scroll_target =
+            are_figures_known ? tape.steps_to({before_scroll + 2, 0}) : next_whole_place(scroll_steps, scroll_pace);
+        const int marker_target =
+            are_figures_known ? tape.steps_to({place, 0}) : next_whole_place(marker_steps, marker_pace);
+        glide(scroll_steps, scroll_target, scroll_pace);
+        glide(marker_steps, marker_target, marker_pace);
+        const Position new_scroll = tape.after(scroll_steps);
+        const Position new_marker = tape.after(marker_steps);
+        is_queue_outdated |= !(new_scroll == scroll) || !(new_marker == marker);
+        scroll = new_scroll;
+        marker = new_marker;
+    }
+
+    // The queue with its small figures scrolled and the second marker over the unit that the player looks at. Both are
+    // given in steps on the tape.
+    viewer_hud::Queue make_scrolled_queue(const Tape& tape, int scrolled, int marked) const {
+        const int first = scrolled / steps;
+        const int part = scrolled % steps;
+        viewer_hud::Queue queue;
+        queue.slot[0] = actor;
+        queue.count = 1;
+        queue.shift = small_w * part / steps;
+        const int shown = queue.shift > 0 ? 4 : 3;
+        for (int i = 0; i < shown; ++i) {
+            const size_t index = static_cast<size_t>(1 + first + i);
+            if (index >= tape.places.size()) {
+                break;
+            }
+            viewer_hud::Sprite& figure = queue.slot[static_cast<size_t>(queue.count++)];
+            figure = figures.at(tape.places[index]);
+            // The one that leaves is gone after two thirds of the way. The one that arrives begins after one third.
+            if (queue.shift > 0 && (i == 0 || i == 3)) {
+                const int visible_part = i == 0 ? 2 * steps - 3 * part : 3 * part - steps;
+                figure.alpha = std::clamp(255 * visible_part / (2 * steps), 0, 255);
+            }
+        }
+        if (marked > 0) {
+            queue.browse = marker_column(marked - scrolled);
+        }
+        queue.tone = tone;
+        return queue;
+    }
+
+    // Where the second marker stands: over the acting unit, over a small figure, or between them.
+    int marker_column(int position) const {
+        const int actor_center = (actor.ox0 + actor.ox1 + 1) / 2;
+        const int first_small = actor_w + small_w / 2;
+        if (position <= 0) {
+            return actor_center;
+        }
+        if (position < steps) {
+            return actor_center + (first_small - actor_center) * position / steps;
+        }
+        return first_small + (position - steps) * small_w / steps;
+    }
+
+    void follow(viewer_hud::Tracker& hud) {
+        const bool is_our_queue = is_queue_ours && hud.queue.key == our_key;
+        if (!hud.inspect && hud.queue.count > 0 && !is_our_queue && hud.queue.key != taken_key) {
+            take_queue(hud);
+        }
+        if (slide_frame > 0) {
+            show_slide(hud);
+            return;
+        }
+        const bool is_actor_shown =
+            place == 1 && !hud.inspect && hud.queue.count > 0 && (is_queue_ours || hud.queue.key == hud.strip);
+        if (is_resting && (is_actor_shown || place > 1)) {
+            is_name_waiting = is_name_held = false;
+        }
+        Tape tape{{1}};
+        for (const auto& figure : figures) {
+            tape.places.push_back(figure.first);
+        }
+        move_along(tape);
+        const int scrolled = std::max(0, tape.steps_to(scroll) - steps);
+        const int marked = tape.steps_to(marker);
+        is_marker_away = std::abs(marked - tape.steps_to({place, 0})) >= steps;
+        if (actor.empty() || (place == 1 && scrolled == 0 && marked == 0)) {
+            if (is_queue_ours) {
+                give_queue_back(hud);
+            }
+            is_queue_outdated = false;
+            return;
+        }
+        if (is_queue_outdated || !is_queue_ours || hud.queue.key != our_key) {
+            viewer_hud::Queue queue = make_scrolled_queue(tape, scrolled, marked);
+            show_queue(hud, queue);
+        }
+    }
 };
 
 } // namespace viewer_names

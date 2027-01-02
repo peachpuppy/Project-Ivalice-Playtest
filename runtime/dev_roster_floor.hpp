@@ -146,3 +146,5 @@ inline void draw(Beyond& out,Pieces& p,bool whole=false){
 } // namespace roster_floor
 // The pieces of the picture whose 16:9 rows are ready (dev_geometry.cpp); empty where the scene has no such floor.
 const roster_floor::Pieces& dev_geometry_roster_floor();
+// Those of the saved picture after a state was loaded; empty if it had none (dev_video_states.inc).
+const roster_floor::Pieces& dev_video_restored_floor();

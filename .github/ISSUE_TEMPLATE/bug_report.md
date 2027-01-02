@@ -9,7 +9,7 @@ labels: bug
 user name and folder names. If we need more detail we'll ask for a short excerpt, with personal
 folder names replaced by "...". Security problems: see .github/SECURITY.md (report privately). -->
 
-**Version:** (e.g. v0.2.0) — Widescreen or Standard?
+**Version:** (first line of VERSION.txt in the game folder, e.g. v0.4.10) — Widescreen or Standard?
 
 **What I did:**
 
@@ -17,4 +17,6 @@ folder names replaced by "...". Security problems: see .github/SECURITY.md (repo
 
 **What happened (exact error message, or a screenshot of the game):**
 
-**Windows version and CPU (if Setup failed):**
+**Controller (if a button is the problem):**
+
+**Windows version, processor and memory (if Setup failed):**

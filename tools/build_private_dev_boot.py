@@ -78,6 +78,8 @@ def main():
     parser.add_argument('--split-bank', action='append', default=[], metavar='BANK=N',
                         help='compile copy bank BANK as BANK_part_00..N-1.c (tools/split_cpu0_body.py, already in '
                              'the package) instead of BANK.c; repeatable')
+    parser.add_argument('--light-rows', action='store_true',
+                        help='compile the single instructions with called helpers (tools/prepare_dev_row_header.py)')
     parser.add_argument('--generated-opt', default='', choices=('', '-O0', '-O1', '-O2', '-O3', '-Os', '-Og'),
                         help='optimisation level for the generated guest code only (dev_cpu0/dev_cpu1), GCC/Clang '
                              'Release builds; default: the configuration level')
@@ -200,6 +202,7 @@ def build(args):
                      # Always explicit, so a reused CMake cache never keeps an earlier run's choice.
                      '-DIVALICE_DEV_BOOT_CPU0_PARTS:STRING=' + str(part_count),
                      '-DIVALICE_DEV_BOOT_SPLIT_BANKS:STRING=' + ';'.join(split_banks),
+                     '-DIVALICE_DEV_BOOT_LIGHT_ROWS=' + ('ON' if getattr(args, 'light_rows', False) else 'OFF'),
                      '-DIVALICE_DEV_BOOT_GENERATED_OPT:STRING=' + (getattr(args, 'generated_opt', '') or ''),
                      '-DIVALICE_DEV_SOFTWARE_3D=' + ('ON' if args.software_3d else 'OFF'),
                      '-DIVALICE_DEV_RUNTIME_IPO=' + ('ON' if runtime_ipo else 'OFF'),
@@ -224,7 +227,7 @@ def build(args):
             with (output / name).open('xb') as log:
                 result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, env=build_environment())
             if result.returncode:
-                print('Private native build failed; full details remain in its private build log.')
+                print('Private native build failed. See ' + name + ' in the build folder.')
                 return result.returncode
             if name == 'configure.log':
                 audio_backend = mixer_identity(args.source, build)
@@ -281,6 +284,7 @@ def build(args):
         if shard_receipt is not None:record['cpu0_shards'] = shard_receipt
         if part_count:record['cpu0_parts'] = part_count
         if split_banks:record['split_banks'] = split_banks
+        if getattr(args, 'light_rows', False):record['light_rows'] = True
         if getattr(args, 'generated_opt', ''):record['generated_opt'] = args.generated_opt
         (output / 'build.json').write_text(json.dumps(record, indent=2))
         print('Private native profile compiled with standard dependency tracking; %d source/data files verified, %d compatibility edits recorded. NOT RUN.' % (len(source_hashes), len(migrations)))

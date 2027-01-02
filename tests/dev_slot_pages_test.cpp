@@ -29,13 +29,32 @@ void test_other_pages_are_not_taken_for_a_slot_page() {
     memory.leave(); // the record and the line are still there
     CHECK(pages::read_page(memory.view()).kind == Kind::none);
 
-    SlotPageMemory other_line;
-    other_line.write(SlotPageMemory::line_part + pages::line_text_offset, 1234);
-    CHECK(pages::read_page(other_line.view()).kind == Kind::none);
+    SlotPageMemory mixed;
+    mixed.write(SlotPageMemory::second_piece + 0x18, 0x3534);
+    CHECK(pages::read_page(mixed.view()).kind == Kind::none);
+
+    SlotPageMemory broken_table;
+    broken_table.write(SlotPageMemory::page_part + 0x2c, 2);
+    CHECK(pages::read_page(broken_table.view()).kind == Kind::none);
+    broken_table.write(SlotPageMemory::page_part + 0x2c, 17);
+    broken_table.write(SlotPageMemory::pieces + 4, 0xfffffffc);
+    CHECK(pages::read_page(broken_table.view()).kind == Kind::none);
+    broken_table.write(SlotPageMemory::page_part + 0x28, SlotPageMemory::pieces + 1);
+    CHECK(pages::read_page(broken_table.view()).kind == Kind::none);
 
     SlotPageMemory other_record;
     other_record.write(SlotPageMemory::record + pages::record_part_offset, SlotPageMemory::line_part);
     CHECK(pages::read_page(other_record.view()).kind == Kind::none);
+}
+
+void test_entering_at_different_times() {
+    for (const auto kind : {Kind::save, Kind::load}) {
+        SlotPageMemory memory(kind);
+        for (const uint32_t value : {2011u, 2046u, 2241u, 2341u}) {
+            memory.write(SlotPageMemory::line_part + 0x5c, value);
+            CHECK(pages::read_page(memory.view()).kind == kind);
+        }
+    }
 }
 
 void test_page_slot_and_light() {
@@ -89,6 +108,7 @@ void test_question_over_the_page() {
 
 int main() {
     test_other_pages_are_not_taken_for_a_slot_page();
+    test_entering_at_different_times();
     test_page_slot_and_light();
     test_empty_slots();
     test_question_over_the_page();

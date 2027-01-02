@@ -9,7 +9,55 @@ static void check(bool good,int line){
 }
 #define CHECK(value) check((value),__LINE__)
 
+// The words PASS and Retire in the three languages, at the columns measured on the DS, stand whole in the middle of their
+// buttons. The colon that Spanish has before the word is left out.
+static void test_button_words_in_every_language() {
+    constexpr uint32_t ground = 0xaaa2c3, surround = 0x69519a, board_ground = 0x493879, ink = 0x000000, brown = 0x381818;
+    struct Words {
+        int key, pass, pass_width, retire, retire_width;
+        bool colon;
+    };
+    for (const Words& word : {Words{216, 213, 22, 184, 26, false}, Words{218, 210, 31, 184, 50, false},
+                              Words{218, 213, 26, 190, 45, true}}) {
+        Canvas arena(256 * 192, 0x204060), board(256 * 192, board_ground);
+        const auto fill = [&](int x, int y, int columns, int rows, uint32_t colour) {
+            for (int j = 0; j < rows; ++j) {
+                std::fill_n(board.begin() + (y + j) * 256 + x, columns, colour);
+            }
+        };
+        fill(200, 10, 48, 50, surround);
+        fill(word.key - 1, 10, 18, 50, ground);
+        fill(word.key, 20, 17, 11, ink);
+        fill(word.pass, 33, word.pass_width, 9, ink);
+        fill(word.retire, 179, word.retire_width, 10, brown);
+        if (word.colon) {
+            fill(184, 181, 3, 8, brown);
+        }
+        Card card;
+        card.draw(arena.data(), board.data());
+        const auto extent = [&](Rect in, uint32_t colour) {
+            int first = viewer_clan::width, last = -1;
+            for (int y = in.y; y < in.y + in.h; ++y) {
+                for (int x = in.x; x < in.x + in.w; ++x) {
+                    if (card.canvas[y * viewer_clan::width + x] == colour) {
+                        first = std::min(first, x);
+                        last = std::max(last, x);
+                    }
+                }
+            }
+            return Rect{first, 0, last - first + 1, 0};
+        };
+        const auto in_the_middle = [](Rect shown, Rect slot, int columns) {
+            return shown.w == columns && shown.x == slot.x + (slot.w - columns) / 2;
+        };
+        CHECK(in_the_middle(extent({pass_slot.x, 190, pass_slot.w, 11}, ink), pass_slot, 17));
+        CHECK(in_the_middle(extent({pass_slot.x, 201, pass_slot.w, 10}, ink), pass_slot, word.pass_width));
+        CHECK(in_the_middle(extent({retire_slot.x, 201, retire_slot.w, 10}, brown), retire_slot, word.retire_width));
+    }
+}
+
 int main(){
+    test_button_words_in_every_language();
     constexpr int native_w=256,wide_w=viewer_clan::width;
     Canvas upper(native_w*192,0x204060),lower(native_w*192,0x493879);
     // Authored markers near all corners of the full animated plane (including
@@ -171,4 +219,9 @@ int main(){
         list+=card.canvas[9*wide_w+x]==0xffdb8b && x>=196;
     }
     CHECK(name==114 && round==4 && list==63);
+    // The longest French name ends with its outline in column 110; it still stands beside the whole round number.
+    std::fill_n(board.begin()+30*256+8,120,0x301869);
+    board[30*256+110]=drawing::outline;
+    card.draw(upper.data(),board.data());
+    CHECK(card.canvas[8*wide_w+196]==drawing::outline);
 }

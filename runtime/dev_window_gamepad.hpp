@@ -155,11 +155,17 @@ struct PadMap {
     }
 };
 
+// Update hysteresis for every accepted report, even when several arrive between polls.
+inline uint32_t dualsense_stick(const DualSenseState& state, uint32_t previous) {
+    constexpr int center = 128;
+    return stick_dpad(state.lx - center, state.ly - center, previous);
+}
+
 // `stick` keeps the previous stick-derived D-pad bits for hysteresis.
 inline uint32_t dualsense_to_ds(const DualSenseState& state,uint32_t& stick,const PadMap& map=PadMap{}){
     if(state.layout==Layout::none){stick=0;return 0;}
     const uint32_t out=map.apply(state.buttons);
-    stick=stick_dpad(static_cast<int>(state.lx)-128,static_cast<int>(state.ly)-128,stick);
+    stick = dualsense_stick(state, stick);
     return out|stick;
 }
 
@@ -169,6 +175,27 @@ enum : uint16_t {
     XI_DPAD_UP=0x0001,XI_DPAD_DOWN=0x0002,XI_DPAD_LEFT=0x0004,XI_DPAD_RIGHT=0x0008,
     XI_START=0x0010,XI_BACK=0x0020,XI_LEFT_THUMB=0x0040,XI_RIGHT_THUMB=0x0080,XI_LEFT_SHOULDER=0x0100,XI_RIGHT_SHOULDER=0x0200,
     XI_A=0x1000,XI_B=0x2000,XI_X=0x4000,XI_Y=0x8000,
+};
+// An analog trigger (0..255) as a button. Two things must not switch fast-forward, and with it the sound, on and off by
+// themselves: a finger that rests right at the threshold, and a worn trigger that never comes back to zero.
+class Trigger {
+public:
+    // The pad has just been plugged in. Whatever it says now counts as let go until it gives less.
+    void connect(int value) {
+        rest = value;
+        held = false;
+    }
+    bool update(int value) {
+        constexpr int press = 30; // XInput's own threshold
+        constexpr int release = 20;
+        rest = std::min(rest, value);
+        held = value - rest > (held ? release : press);
+        return held;
+    }
+
+private:
+    int rest = 0;
+    bool held = false;
 };
 // XInput face buttons by position -> PAD_* bits. Triggers are analog
 // (0..255); they count as L2/R2 beyond XInput's own threshold (30).

@@ -69,6 +69,18 @@ struct Pacer {
     // key remains in control and its eventual release also starts a new timeline.
     void snapshot_loaded(){fast_rebase=true;if(mode!=Mode::fast_forward)mode=Mode::resume;}
 
+    // The same time as deadline(), but only looked up: the schedule stays as it is. `now` where a new one begins.
+    typename Clock::time_point planned_end(uint64_t frame, typename Clock::time_point now) const {
+        const bool is_fast = mode == Mode::fast_forward;
+        const uint64_t first = is_fast ? fast_origin_frame : origin_frame;
+        if (frame < first || mode == Mode::resume || (is_fast && fast_rebase)) {
+            return now;
+        }
+        const std::chrono::nanoseconds period = is_fast ? fast_period : frame_period;
+        return (is_fast ? fast_origin : origin) +
+               std::chrono::duration_cast<typename Clock::duration>(static_cast<int64_t>(frame - first) * period);
+    }
+
     // Time at which `frame` may be followed by the next one. `now` is the
     // time the frame finished presenting. Returns `now` when no wait applies.
     typename Clock::time_point deadline(uint64_t frame,typename Clock::time_point now){

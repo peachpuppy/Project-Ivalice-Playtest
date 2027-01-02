@@ -27,6 +27,7 @@ struct Scene {
     int gone=0;                       // the unit that acted, on its way out: its distance left of the ring (0: none)
     bool tab=true,status=false,foe=false,l=false,r=true;
     bool teal=false; // the page after a broken law
+    int foot=0; // 1: the big figure's foot stands between the number's two figures; 2: it also hides their first row
     int level_w=23,job_w=40,status_w=50;
 };
 constexpr uint32_t cyan=0x79cbd3,cyan_line=0x102051,pink=0xd3aaaa,pink_line=0x592020,orange=0xdb6138,orange_line=0x491008;
@@ -57,6 +58,7 @@ static Screen page(const Scene& p){
         box(s,121+8*k,176,6,8,p.teal?viewer_strip::k_teal_number:viewer_strip::k_number); // 8 rows, as in the game
         for(int b=0;b<4;++b)if(d[k]>>b&1)box(s,122+8*k+b,179,1,3,viewer_strip::ground(122+8*k+b,179,p.teal).rgb);
     }
+    if(p.foot)box(s,p.foot==1?127:119,176,p.foot==1?2:18,1,0x101008);
     box(s,124,184,8,8,0x10baf3);
     for(int i=1;i<p.place && i<=15;++i)box(s,124-8*i,189,8,3,0x2059c3);
     for(int i=0;i<p.many-p.place;++i)box(s,132+8*i,189,8,3,0xcb4951);
@@ -267,8 +269,175 @@ static void check_restored_queue_pixels() {
     CHECK(hud.queue.key == key && hud.version == version + 1 && hud.queue.slot[0].px == actor);
 }
 
+// After a broken law the number under the ring is teal. Beside our label it is too, with every figure: those known from
+// before the violation (0 and 1), and those seen for the first time after it (3).
+static void check_number_colour_after_a_broken_law() {
+    constexpr int marker_x = 20;
+    constexpr uint32_t cream = viewer_strip::k_number, teal = viewer_strip::k_teal_number;
+    Game game;
+    Scene scene;
+    const auto count = [&](uint32_t colour) { return seen(game.names->draw(marker_x), colour); };
+    game.show(scene, 20);
+    const int pixels_of_01 = count(cream);
+    CHECK(pixels_of_01 > 0 && count(teal) == 0);
+
+    scene.teal = true;
+    game.show(scene, 3);
+    CHECK(count(cream) == 0 && count(teal) == pixels_of_01);
+    scene.place = 3;
+    game.show(scene, 14);
+    CHECK(game.names->place == 3 && count(cream) == 0 && count(teal) > 0);
+
+    // The next battle has its law again, and all three figures are known.
+    game.names->reset();
+    scene.teal = false;
+    game.show(scene, 20);
+    CHECK(game.names->visible() && count(cream) > 0 && count(teal) == 0);
+}
+
+// The strip has not rested since the player looked at this unit, so its figure 2 was never learned. The number stands beside
+// the label all the same, and does not change when the strip comes to rest.
+static void check_number_before_the_strip_rests() {
+    constexpr int marker_x = 20;
+    Game game;
+    Scene scene;
+    const auto count_pixels = [&] { return seen(game.names->draw(marker_x), viewer_strip::k_number); };
+    game.show(scene, 20);
+    scene.place = 2;
+    std::vector<int> moving;
+    for (scene.shift = 8; scene.shift > 0; scene.shift -= 2) {
+        game.show(scene);
+        CHECK(game.names->visible() && game.names->place == 2);
+        moving.push_back(count_pixels());
+    }
+    game.show(scene, 10);
+    const int pixels_at_rest = count_pixels();
+    CHECK(pixels_at_rest > 0);
+    for (const int pixels : moving) {
+        CHECK(pixels == pixels_at_rest);
+    }
+}
+
+// Some units stand with a foot in the number's cells for as long as the strip shows them. Nothing is learned from such a
+// strip, but the number is there: whole, or without the row that the foot hides on the DS as well.
+static void check_number_with_a_foot_in_its_cells() {
+    constexpr int marker_x = 20;
+    Game game;
+    Scene scene;
+    const auto count_pixels = [&] { return seen(game.names->draw(marker_x), viewer_strip::k_number); };
+    game.show(scene, 20);
+    scene.place = 2;
+    scene.foot = 1;
+    game.show(scene, 20);
+    CHECK(game.names->visible() && game.names->place == 2);
+    const int whole = count_pixels();
+    scene.foot = 2;
+    game.show(scene, 20);
+    const int without_first_row = count_pixels();
+    scene.foot = 0;
+    game.show(scene, 20);
+    CHECK(whole == count_pixels());
+    CHECK(without_first_row > 0);
+    CHECK(whole - without_first_row == 6); // the 0 is known by now and whole, the 2 is one row of six pixels short
+}
+
+// Place 18 is behind the marks and its 8 was never seen, but 1 and 6 were. The label must not say 16.
+static void check_number_behind_the_marks() {
+    constexpr int marker_x = 20;
+    Game game;
+    Scene scene;
+    const auto count_pixels = [&] { return seen(game.names->draw(marker_x), viewer_strip::k_number); };
+    scene.many = 20;
+    for (const int place : {1, 6}) {
+        scene.place = place;
+        game.show(scene, 20);
+    }
+    scene.place = 18;
+    game.show(scene, 20);
+    constexpr int pixels_of_1 = 6 * 8 - 3, pixels_of_8 = 6 * 8 - 3; // one hole each, the 6 has two
+    CHECK(game.names->visible());
+    CHECK(count_pixels() == pixels_of_1 + pixels_of_8);
+}
+
+// A status bubble with the game's own counter, "01/02" for the figures 0, 1, 0 and 2, and the picture of Silence.
+static Screen page_with_status_counter(const Scene& scene, const std::array<int, 4>& figures, bool has_picture) {
+    constexpr uint32_t dark = 0x182028;
+    constexpr uint32_t slash = 0x712818;
+    constexpr uint32_t picture_rim = 0x183038;
+    constexpr uint32_t white = 0xfbfbeb;
+    constexpr std::array<std::array<const char*, 6>, 3> shapes{{
+        {"####", "##.#", "##.#", "##.#", "##.#", "####"},
+        {"##..", "##..", "##..", "##..", "##..", "##.."},
+        {"####", "..##", "####", "##..", "##..", "####"},
+    }};
+    constexpr std::array<int, 4> first_columns{20, 26, 34, 40};
+    Screen screen = page(scene);
+    box(screen, 18, 99, 40, 6, orange);
+    for (size_t i = 0; i < figures.size(); ++i) {
+        for (int row = 0; row < 6; ++row) {
+            for (int column = 0; column < 4; ++column) {
+                if (shapes[static_cast<size_t>(figures[i])][static_cast<size_t>(row)][column] == '#') {
+                    box(screen, first_columns[i] + column, 99 + row, 1, 1, dark);
+                }
+            }
+        }
+    }
+    for (int row = 0; row < 6; ++row) {
+        box(screen, 32 - row / 2, 99 + row, 1, 1, slash);
+    }
+    if (has_picture) {
+        box(screen, 20, 105, 17, 15, orange);
+        box(screen, 22, 104, 12, 1, picture_rim);
+        box(screen, 20, 106, 16, 11, picture_rim);
+        box(screen, 21, 105, 14, 13, white);
+    }
+    return screen;
+}
+
+// Silence has a picture that hides a part of the counter's last row on the DS. Our label shows the counter whole, and the
+// picture without the counter's pixels.
+static void check_counter_of_a_status_with_a_picture() {
+    Game game;
+    Scene scene;
+    scene.status = true;
+    const auto read_label = [&](const std::array<int, 4>& figures, bool has_picture) {
+        const Screen screen = page_with_status_counter(scene, figures, has_picture);
+        for (int i = 0; i < 20; ++i) {
+            game.hud->update(screen.data());
+            game.names->update(screen.data(), *game.hud, true, false);
+        }
+        CHECK(game.names->status.shown && game.names->status.icon.empty() == !has_picture);
+        return game.names->status;
+    };
+    const auto read_whole_counter = [&](const std::array<int, 4>& figures) {
+        return viewer_strip::read_tab(page_with_status_counter(scene, figures, false).data(), true).level;
+    };
+
+    // The only status: the second "01" shows what the first one lacks.
+    const Tab silence = read_label({0, 1, 0, 1}, true);
+    CHECK(silence.level == read_whole_counter({0, 1, 0, 1}));
+    CHECK(silence.icon.w == 16);
+    for (const uint32_t pixel : silence.icon.px) {
+        CHECK((pixel & 0xffffffu) != 0x182028u);
+    }
+
+    // The first of two: the 1 is known from before.
+    CHECK(read_label({0, 1, 0, 2}, true).level == read_whole_counter({0, 1, 0, 2}));
+
+    // Nothing is invented for a figure that was never seen whole, and it is right as soon as it was.
+    game.names = std::make_unique<Names>();
+    CHECK(!(read_label({0, 2, 0, 1}, true).level == read_whole_counter({0, 2, 0, 1})));
+    read_label({0, 2, 0, 2}, false);
+    CHECK(read_label({0, 2, 0, 1}, true).level == read_whole_counter({0, 2, 0, 1}));
+}
+
 int main(){
     check_pose_change();
+    check_counter_of_a_status_with_a_picture();
+    check_number_before_the_strip_rests();
+    check_number_with_a_foot_in_its_cells();
+    check_number_behind_the_marks();
+    check_number_colour_after_a_broken_law();
     check_restored_queue_pixels();
     check_loaded_turn();
     check_loaded_badges(true);

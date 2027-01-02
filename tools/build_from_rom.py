@@ -1,7 +1,14 @@
 """Build the native game from your own cartridge dump (docs/PLAYTESTING.md).
 
-usage: build_from_rom.py --rom PATH --ndsrecomp PATH [--out DIR] [--recipe DIR]
-                         [--translator EXE] [--no-build] [--jobs N]
+Who calls it: Setup on Windows, tools/launcher/linux/setup.sh on Linux, and developers by hand.
+
+What goes in
+    --rom         your copy of the game. It is only read.
+    --ndsrecomp   the pinned ndsrecomp source, which holds the translator (ARM machine code to C)
+    --recipe      which bytes to take from the ROM and the SHA-256 of every result (default release/recipe-966)
+What comes out
+    --out         the finished game and everything made on the way, by default ivalice-build next to this
+                  checkout. Never inside the repository. Nothing is downloaded.
 
 Steps, each checked before the next:
 1. the ROM is the supported FFTA2 USA dump (size and sha256);
@@ -12,14 +19,12 @@ Steps, each checked before the next:
 4. the region blocks are stitched with tools/prepare_region_blocks.py and checked;
    the 172 MB ARM9 body is then cut into equal parts (tools/split_cpu0_body.py) so it
    compiles in parallel, and each part is checked;
-5. the executable is compiled with tools/build_private_dev_boot.py (Release,
-   software 3D, runtime IPO), from this checkout as it is. On Linux the parts are
-   compiled instead of the one big file, with --jobs compilers at once; on Windows the
-   tester route (--portable-toolchain) compiles the parts through the build plan.
-   While the compiler runs, a "still compiling" line is printed every few minutes.
+5. the game is compiled from this checkout as it is. The Windows Setup names a compiler with
+   --portable-toolchain and uses tools/build_game_portable.py. Linux and developers use
+   tools/build_private_dev_boot.py (CMake). While the compiler runs, a "still compiling" line
+   is printed every few minutes. With --cache (Linux), compiled files are kept for the next Setup.
 
-Nothing is downloaded and the ROM is only read. Output goes to --out (default
-./ivalice-build next to this checkout's parent), never into the repository.
+--no-build stops after step 4.
 """
 import argparse
 import concurrent.futures
@@ -37,8 +42,9 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from full_speed import run_at_full_speed  # noqa: E402
 from python_command import python_command  # noqa: E402
-import tester_recipe as R  # noqa: E402
+import tester_recipe  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_RECIPE = REPO / 'release' / 'recipe-966'
@@ -55,6 +61,13 @@ def low_priority():
     return {'preexec_fn': lambda: os.nice(5)}
 
 
+def run_in_background(command, **options):
+    """Run one of Setup's own long steps behind the player's programs, and keep what it prints."""
+    if os.name == 'nt':
+        return run_at_full_speed(command, **options)
+    return subprocess.run(command, capture_output=True, **options, **low_priority())
+
+
 def git(path, *args):
     return subprocess.run(['git', '-C', str(path), *args], capture_output=True, text=True, check=True).stdout.strip()
 
@@ -65,12 +78,12 @@ UPSTREAM_FILES = 'IVALICE_UPSTREAM_FILES.json'
 def check_upstream_subset(path):
     """Playtest package: a file subset of the pinned ndsrecomp source, checked by SHA-256 (no git)."""
     record = json.loads((path / UPSTREAM_FILES).read_text(encoding='utf-8'))
-    if record.get('commit') != R.NDSRECOMP_COMMIT:
+    if record.get('commit') != tester_recipe.NDSRECOMP_COMMIT:
         raise SystemExit('bundled ndsrecomp files are for commit %s; the recipe needs %s'
-                         % (record.get('commit'), R.NDSRECOMP_COMMIT))
+                         % (record.get('commit'), tester_recipe.NDSRECOMP_COMMIT))
     for name, want in record['files'].items():
-        f = path / name
-        if not f.is_file() or hashlib.sha256(f.read_bytes()).hexdigest() != want:
+        file = path / name
+        if not file.is_file() or hashlib.sha256(file.read_bytes()).hexdigest() != want:
             raise SystemExit('bundled ndsrecomp file missing or changed: ' + name)
 
 
@@ -82,15 +95,15 @@ def check_ndsrecomp(path):
         head = git(path, 'rev-parse', 'HEAD')
     except (OSError, subprocess.CalledProcessError):
         raise SystemExit('ndsrecomp at %s is not a git clone; clone %s and check out %s'
-                         % (path, R.NDSRECOMP_URL, R.NDSRECOMP_COMMIT))
-    if head != R.NDSRECOMP_COMMIT:
+                         % (path, tester_recipe.NDSRECOMP_URL, tester_recipe.NDSRECOMP_COMMIT))
+    if head != tester_recipe.NDSRECOMP_COMMIT:
         raise SystemExit('ndsrecomp is at %s; the recipe needs commit %s (git checkout %s; '
-                         'git submodule update --init --recursive)' % (head, R.NDSRECOMP_COMMIT, R.NDSRECOMP_COMMIT[:7]))
+                         'git submodule update --init --recursive)' % (head, tester_recipe.NDSRECOMP_COMMIT, tester_recipe.NDSRECOMP_COMMIT[:7]))
     for line in git(path, 'submodule', 'status', '--recursive').splitlines():
         if line[:1] in ('-', '+', 'U'):
             raise SystemExit('ndsrecomp submodule not at its pinned revision: ' + line.strip()
                              + ' (run git submodule update --init --recursive)')
-    dirty = [l for l in git(path, 'status', '--porcelain', '--untracked-files=no', '--ignore-submodules=all').splitlines()]
+    dirty = git(path, 'status', '--porcelain', '--untracked-files=no', '--ignore-submodules=all').splitlines()
     if dirty:
         raise SystemExit('ndsrecomp has local source edits; the recipe needs a clean checkout: ' + '; '.join(dirty))
 
@@ -118,9 +131,9 @@ def translate(translator, work, entry, rom_files, patches):
         out = folder / 'out'
         out.mkdir()
         # Names inside its own folder: the translator cannot open a path with a letter such as é or Ł on Windows.
-        result = subprocess.run([str(translator), '--config', config.name, '--bin', binary.name, '--out', out.name,
-                                 '--bank', bank, *R.TRANSLATOR_FLAGS], capture_output=True, timeout=600, cwd=folder,
-                                env=dict(os.environ, **R.TRANSLATOR_ENV), **low_priority())
+        result = run_in_background([str(translator), '--config', config.name, '--bin', binary.name, '--out', out.name,
+                                    '--bank', bank, *tester_recipe.TRANSLATOR_FLAGS], timeout=600, cwd=folder,
+                                   env=dict(os.environ, **tester_recipe.TRANSLATOR_ENV))
         if result.returncode:
             raise RuntimeError('translator failed for %s: %s' % (bank, result.stdout[-400:] + result.stderr[-400:]))
         made = {}
@@ -129,12 +142,12 @@ def translate(translator, work, entry, rom_files, patches):
             data = (out / name).read_bytes().replace(b'\r\n', b'\n')
             if rule.get('restrict'):
                 if entries is None:
-                    entries = R.toml_entries(rom_files[entry['config']].decode('utf-8'))
+                    entries = tester_recipe.toml_entries(rom_files[entry['config']].decode('utf-8'))
                 text, _ = restrict_dispatch(data.decode('utf-8'), bank, entries)
                 data = text.encode('utf-8')
             if rule.get('patch'):
-                data = R.apply_line_patch(data, json.loads(patches[rule['patch']]))
-            made[name] = R.apply_newlines(data, rule['newline'])
+                data = tester_recipe.apply_line_patch(data, json.loads(patches[rule['patch']]))
+            made[name] = tester_recipe.apply_newlines(data, rule['newline'])
         return made
     finally:
         shutil.rmtree(folder, ignore_errors=True)
@@ -146,26 +159,33 @@ def restrict_dispatch(source, bank, entries):
     return restrict(source, bank, keyed)
 
 
+def compare_with_recipe(data, entry, values):
+    """-> (found, expected): two SHA-256, equal when these are the bytes the recipe describes.
+
+    Some files name the folders of this installation. The recipe has their hash with a token in place of each
+    folder (template_sha256); values says which folder each token stands for."""
+    expected = entry.get('template_sha256')
+    if not expected:
+        return tester_recipe.sha256(data), entry['sha256']
+    if tester_recipe.template_matches(data, values, expected):
+        return expected, expected
+    return tester_recipe.sha256(tester_recipe.scrub(data, values)), expected
+
+
 def checked_write(path, data, entry, values, name):
-    if entry.get('template_sha256'):
-        got = R.sha256(R.scrub(data, values))
-        want = entry['template_sha256']
-        if R.template_matches(data, values, want):
-            got = want  # Linux: one spelling per path, token form chosen by the exact hash
-    else:
-        got, want = R.sha256(data), entry['sha256']
-    if got != want:
+    found, expected = compare_with_recipe(data, entry, values)
+    if found != expected:
         raise SystemExit('MISMATCH %s: regenerated sha256 %s, recipe expects %s. Stopping; nothing will be built.'
-                         % (name, got, want))
+                         % (name, found, expected))
     path.write_bytes(data)
 
 
 def read_recipe_archive(recipe, manifest):
     """Check the exact bytes that will be unpacked, even if the file changes during setup."""
     archive = (recipe / manifest['archive']).read_bytes()
-    if R.sha256(archive) != manifest['archive_sha256']:
+    if tester_recipe.sha256(archive) != manifest['archive_sha256']:
         raise SystemExit('recipe archive differs from its manifest')
-    stored = R.read_tar(archive)
+    stored = tester_recipe.read_tar(archive)
     expected = {name for name, entry in manifest['files'].items() if entry['kind'] == 'text'}
     expected.update(rule['patch'] for bank in manifest['banks']
                     for rule in bank['files'].values() if rule.get('patch'))
@@ -194,7 +214,7 @@ def reuse_translation(source, output, bank, files):
             data = path.read_bytes()
         except OSError:
             return False
-        if R.sha256(data) != entry.get('sha256'):
+        if tester_recipe.sha256(data) != entry.get('sha256'):
             return False
         verified[name] = data
 
@@ -204,103 +224,146 @@ def reuse_translation(source, output, bank, files):
     return bool(verified)
 
 
-def regenerate(recipe, rom, ndsrecomp, translator, out, jobs, cached_source=None):
-    manifest = R.load_manifest(recipe)
-    stored = read_recipe_archive(recipe, manifest)
-    header = R.verify_rom(rom)
-    say('ROM verified (FFTA2 USA, sha256 ok)')
-    devboot = out / 'DevBoot'
-    pre, final = devboot / manifest['pre_package'], devboot / manifest['package']
-    for folder in (pre, final):
-        if folder.exists():
-            raise SystemExit('output already exists: %s (choose a new --out or delete it)' % folder)
-    devboot.mkdir(parents=True, exist_ok=True)
-    roms = out / 'ROMs'
-    roms.mkdir(exist_ok=True)
-    rom_copy = roms / 'FFTA2_USA.nds'
+def keep_rom_copy(rom, out):
+    """Put the player's ROM into the output folder (as a hard link where possible). -> its new path"""
+    folder = out / 'ROMs'
+    folder.mkdir(exist_ok=True)
+    rom_copy = folder / 'FFTA2_USA.nds'
     if not rom_copy.exists():
         try:
             os.link(rom, rom_copy)
         except OSError:
             shutil.copyfile(rom, rom_copy)
-    R.verify_rom(rom_copy)
-    values = {'@IVALICE_PRIVATE@': out.resolve(), '@IVALICE_NDSRECOMP@': ndsrecomp.resolve(),
-              '@IVALICE_HOME@': (out / 'home').resolve()}
-    pre.mkdir()
-    files = manifest['files']
+    tester_recipe.verify_rom(rom_copy)
+    return rom_copy
+
+
+def prepare_files(rom_copy, header, files, stored, values):
+    """Every file that needs no translator. -> {name: bytes}"""
     made = {}
-    with rom_copy.open('rb') as f:
+    with rom_copy.open('rb') as rom:
         for name, entry in files.items():
             kind = entry['kind']
             if kind == 'rom':
-                f.seek(entry['offset'])
-                made[name] = f.read(entry['length'])
+                rom.seek(entry['offset'])
+                made[name] = rom.read(entry['length'])
             elif kind == 'card_boot':
-                made[name] = R.card_boot(header, R.ROM_SIZE)
+                made[name] = tester_recipe.card_boot(header, tester_recipe.ROM_SIZE)
             elif kind == 'text':
-                made[name] = R.unscrub(stored[name], values)
+                made[name] = tester_recipe.unscrub(stored[name], values)
             elif kind != 'translate' and kind != 'render':
                 raise SystemExit('unknown recipe file kind %s for %s' % (kind, name))
     for name, entry in files.items():
-        if entry['kind'] == 'render':
-            made[name] = R.apply_newlines(R.render_inc(entry['array'], made[entry['source']], entry['style']),
-                                          entry['newline'])
-    for name, data in made.items():
-        checked_write(pre / name, data, files[name], values, name)
-    say('wrote %d ROM-derived and recipe files' % len(made))
-    banks = manifest['banks']
-    if cached_source is not None and not cached_source.is_symlink() and cached_source.is_dir():
-        pending = [bank for bank in banks if not reuse_translation(cached_source, pre, bank, files)]
-        say('reused %d/%d translated banks after checking every file' % (len(banks) - len(pending), len(banks)))
-        banks = pending
-    work = out / 'tmp-translate'
-    work.mkdir(exist_ok=True)
-    done = 0
+        if entry['kind'] == 'render':  # the bytes of another file of this package as a C array
+            array = tester_recipe.render_inc(entry['array'], made[entry['source']], entry['style'])
+            made[name] = tester_recipe.apply_newlines(array, entry['newline'])
+    return made
+
+
+def banks_left_to_translate(banks, cached_source, package, files):
+    """Take over what an earlier Setup translated. -> the banks the translator still has to do"""
+    if cached_source is None or cached_source.is_symlink() or not cached_source.is_dir():
+        return banks
+    pending = [bank for bank in banks if not reuse_translation(cached_source, package, bank, files)]
+    say('reused %d/%d translated banks after checking every file' % (len(banks) - len(pending), len(banks)))
+    return pending
+
+
+def write_translated_banks(translate_bank, banks, jobs, package, files, values):
+    """Translate several banks at once and write each file after checking it."""
+    # A future owns its output bytes. Let as_completed release each one after
+    # verification, and drop the last loop variables before the stitcher starts.
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = {pool.submit(translate, translator, work, entry, made, stored): entry for entry in banks}
-        for future in concurrent.futures.as_completed(futures):
+        futures = (pool.submit(translate_bank, bank) for bank in banks)
+        for done, future in enumerate(concurrent.futures.as_completed(futures), 1):
             for name, data in future.result().items():
-                checked_write(pre / name, data, files[name], values, name)
-            done += 1
+                checked_write(package / name, data, files[name], values, name)
             if done % 50 == 0 or done == len(banks):
                 say('translated %d/%d banks' % (done, len(banks)))
-    shutil.rmtree(work, ignore_errors=True)
-    stitch = manifest['stitch']
-    command = python_command(REPO / 'tools' / 'prepare_region_blocks.py', '--package', pre, '--out', final)
+
+
+def stitch_regions(stitch, package, final, jobs):
+    """Write the final package: the same code with its busiest parts joined (tools/prepare_region_blocks.py)."""
+    command = python_command(REPO / 'tools' / 'prepare_region_blocks.py', '--package', package, '--out', final)
     for counts in stitch['counts']:
-        command += ['--counts', str(pre / counts)]
-    command += stitch['options']
+        command += ['--counts', str(package / counts)]
+    command += stitch['options'] + ['--jobs', str(jobs)]
     say('stitching region blocks')
-    result = subprocess.run(command, capture_output=True, text=True, **low_priority())
+    result = run_in_background(command, text=True)
     if result.returncode:
         raise SystemExit('region stitcher failed:\n' + result.stdout[-2000:] + result.stderr[-2000:])
-    present = {p.name for p in final.iterdir() if p.is_file()}
-    notes = crlf_files = 0
-    for name, entry in manifest['stitched'].items():
+
+
+def give_windows_line_ends(path, data, entry, values):
+    """-> True when the file is the recipe's once it has Windows line ends; it is then rewritten that way.
+
+    The stitcher writes text files with the platform's line ends; the recipe records the Windows (CRLF) bytes."""
+    if os.name == 'nt' or b'\r' in data:
+        return False
+    converted = tester_recipe.apply_newlines(data, 'crlf')
+    found, expected = compare_with_recipe(converted, entry, values)
+    if found != expected:
+        return False
+    path.write_bytes(converted)
+    return True
+
+
+def check_stitched(stitched, final, values):
+    """Compare every file of the stitcher with the recipe. -> how many files that are not compiled differ"""
+    present = {path.name for path in final.iterdir() if path.is_file()}
+    notes = converted = 0
+    for name, entry in stitched.items():
         if name not in present:
             raise SystemExit('stitcher did not write ' + name)
         data = (final / name).read_bytes()
-        got = R.sha256(R.scrub(data, values)) if entry.get('template_sha256') else R.sha256(data)
-        want = entry.get('template_sha256') or entry['sha256']
-        if got != want and os.name != 'nt' and b'\r' not in data:
-            # The stitcher writes text files with the platform's line ends; the recipe records the Windows
-            # (CRLF) bytes. Give the file the Windows line ends so the package is byte-identical, then check.
-            crlf = R.apply_newlines(data, 'crlf')
-            ok = (R.template_matches(crlf, values, want) if entry.get('template_sha256')
-                  else R.sha256(crlf) == want)
-            if ok:
-                (final / name).write_bytes(crlf)
-                data, got, crlf_files = crlf, want, crlf_files + 1
-        if got != want and entry.get('template_sha256') and R.template_matches(data, values, want):
-            got = want  # Linux: one spelling per path, token form chosen by the exact hash
-        if got != want:
-            if entry.get('metadata'):
-                say('note: %s (metadata, not compiled) differs from the reference: %s' % (name, got))
-                notes += 1
-                continue
-            raise SystemExit('MISMATCH %s after stitching: %s, recipe expects %s' % (name, got, want))
-    if crlf_files:
-        say('%d stitched text file(s) given Windows line ends (CRLF) to match the recipe bytes' % crlf_files)
+        found, expected = compare_with_recipe(data, entry, values)
+        if found == expected:
+            continue
+        if give_windows_line_ends(final / name, data, entry, values):
+            converted += 1
+        elif entry.get('metadata'):
+            say('note: %s (metadata, not compiled) differs from the reference: %s' % (name, found))
+            notes += 1
+        else:
+            raise SystemExit('MISMATCH %s after stitching: %s, recipe expects %s' % (name, found, expected))
+    if converted:
+        say('%d stitched text file(s) given Windows line ends (CRLF) to match the recipe bytes' % converted)
+    return notes
+
+
+def regenerate(recipe, rom, ndsrecomp, translator, out, jobs, cached_source=None):
+    """Steps 1, 3 and 4: write the package with all code of the game. -> (its parent folder, the package folder)"""
+    manifest = tester_recipe.load_manifest(recipe)
+    stored = read_recipe_archive(recipe, manifest)
+    header = tester_recipe.verify_rom(rom)
+    say('ROM verified (FFTA2 USA, sha256 ok)')
+    devboot = out / 'DevBoot'
+    unstitched, final = devboot / manifest['pre_package'], devboot / manifest['package']
+    for folder in (unstitched, final):
+        if folder.exists():
+            raise SystemExit('output already exists: %s (choose a new --out or delete it)' % folder)
+    devboot.mkdir(parents=True, exist_ok=True)
+    rom_copy = keep_rom_copy(rom, out)
+    values = {'@IVALICE_PRIVATE@': out.resolve(), '@IVALICE_NDSRECOMP@': ndsrecomp.resolve(),
+              '@IVALICE_HOME@': (out / 'home').resolve()}
+
+    unstitched.mkdir()
+    files = manifest['files']
+    made = prepare_files(rom_copy, header, files, stored, values)
+    for name in made:
+        checked_write(unstitched / name, made[name], files[name], values, name)
+    say('wrote %d ROM-derived and recipe files' % len(made))
+
+    work = out / 'tmp-translate'
+    banks = banks_left_to_translate(manifest['banks'], cached_source, unstitched, files)
+    work.mkdir(exist_ok=True)
+    write_translated_banks(lambda bank: translate(translator, work, bank, made, stored),
+                           banks, jobs, unstitched, files, values)
+    del made, stored  # a few hundred MB the stitcher can use
+    shutil.rmtree(work, ignore_errors=True)
+
+    stitch_regions(manifest['stitch'], unstitched, final, jobs)
+    notes = check_stitched(manifest['stitched'], final, values)
     say('all %d compiled package files match the recipe; %d metadata note(s)'
         % (len(files) + len(manifest['stitched']) - notes, notes))
     split = manifest.get('split')
@@ -479,11 +542,11 @@ def build_settings_identity():
                 driver = shlex.split(settings[key])[0]
                 path = Path(shutil.which(driver) or driver)
             if path.is_file():
-                settings[key + '_file'] = [str(path.resolve()), R.sha256(path.read_bytes())]
+                settings[key + '_file'] = [str(path.resolve()), tester_recipe.sha256(path.read_bytes())]
         except (OSError, ValueError, IndexError):
             # Keep the raw selection in the digest. CMake diagnoses an invalid setting.
             continue
-    return R.sha256(json.dumps(settings, sort_keys=True).encode('utf-8'))
+    return tester_recipe.sha256(json.dumps(settings, sort_keys=True).encode('utf-8'))
 
 
 DEFAULT_SETTINGS = 'build settings default\n'
@@ -501,7 +564,7 @@ def compiler_identity():
         try:
             found = subprocess.run(['cc', '-print-prog-name=' + prog], capture_output=True, text=True).stdout.strip()
             path = Path(found) if os.path.isabs(found) else Path(shutil.which(found) or found)
-            lines.append('%s %s' % (prog, R.sha256(path.read_bytes())))
+            lines.append('%s %s' % (prog, tester_recipe.sha256(path.read_bytes())))
         except OSError:
             lines.append(prog + ' missing')
     settings = build_settings_identity()
@@ -615,7 +678,8 @@ def compile_package(devboot, final, ndsrecomp, jobs=2, cpu0_parts=0, linux=os.na
         command.append('--sdl-window')
         # The ARM9 body as equal parts (split_body above), compiled side by side instead of one
         # 172 MB file on one core; and as many compilers at once as the caller asked for.
-        command += ['--jobs', str(max(1, jobs)), '--generated-opt=' + LINUX_GENERATED_OPT]
+        command += ['--jobs', str(max(1, jobs)), '--generated-opt=' + LINUX_GENERATED_OPT,
+                    '--light-rows']
         if cpu0_parts:
             command += ['--cpu0-parts', str(cpu0_parts)]
         for entry in split_banks:
@@ -626,81 +690,122 @@ def compile_package(devboot, final, ndsrecomp, jobs=2, cpu0_parts=0, linux=os.na
             % (max(1, jobs), ', ARM9 body as %d parts' % cpu0_parts if cpu0_parts else ''))
     else:
         say('compiling (this takes a while)')
-    code = run_with_heartbeat(command, 'compiling', final / 'native-build-01' / 'build.log',
-                              cache_lock=cache_lock)
+    output = final / 'native-build-01'
+    code = run_with_heartbeat(command, 'compiling', output / 'build.log', cache_lock=cache_lock)
     if code:
-        raise SystemExit('compile failed; see %s' % (final / 'native-build-01' / 'build.log'))
-    exe = final / 'native-build-01' / ('ivalice_dev_boot' if linux else 'ivalice_dev_boot.exe')
+        # CMake writes configure.log first. A failed configuration never opens build.log.
+        for name in ('build.log', 'configure.log'):
+            if (output / name).is_file():
+                raise SystemExit('compile failed. See native-build-01/' + name)
+        raise SystemExit('compile failed. Check the earlier Setup output for the cause.')
+    exe = output / ('ivalice_dev_boot' if linux else 'ivalice_dev_boot.exe')
     say('built', exe)
     return exe
 
 
+class SetupCache:
+    """A folder outside the install that keeps compiled files for the next Setup (--cache, CMake route only).
+
+    The game source and ndsrecomp are copied into it. Their paths are then the same every time, so the compiler
+    commands do not change between versions and unchanged object files stay valid."""
+
+    def __init__(self, folder, ndsrecomp):
+        self.folder = folder
+        self.lock = open_cache(folder)  # held until this program ends
+        self.repo, self.ndsrecomp, self.workspace = folder / 'repo', folder / 'ndsrecomp', folder / 'work'
+        sync_tree(REPO, self.repo)
+        sync_tree(ndsrecomp, self.ndsrecomp)
+
+
+def cache_folder(options, out):
+    """-> the folder named with --cache, or None"""
+    if not options.cache or options.no_build:
+        return None
+    if options.portable_toolchain:
+        raise SystemExit('--cache works with the CMake route only')
+    folder = Path(os.path.abspath(options.cache))
+    if folder in (out, REPO) or out in folder.parents or REPO in folder.parents or folder in out.parents:
+        raise SystemExit('--cache must be a folder of its own, outside --out and the game folder')
+    return folder
+
+
+def compile_portable(final, ndsrecomp, toolchain, out, jobs):
+    """The Windows Setup: the compiler comes with the package."""
+    command = python_command(REPO / 'tools' / 'build_game_portable.py', '--package', final,
+                             '--upstream', ndsrecomp, '--toolchain', toolchain.resolve(),
+                             '--build', out / 'portable-build', '--jobs', jobs)
+    code = run_with_heartbeat(command, 'compiling')
+    if code:
+        raise SystemExit('portable compile failed (exit %d)' % code)
+
+
+def compile_with_cmake(devboot, final, ndsrecomp, recipe, jobs, cache):
+    """Linux, and Windows developers with Visual Studio."""
+    linux = os.name != 'nt'
+    cpu0_parts = (tester_recipe.load_manifest(recipe).get('split') or {}).get('parts', 0)
+    split_banks = split_copy_banks(final) if linux else ()
+    if cache is not None:
+        tidy_cache(cache.folder, final)
+    compile_package(devboot, final, ndsrecomp, jobs, cpu0_parts if linux else 0, split_banks=split_banks,
+                    repo=cache.repo if cache else REPO, workspace=cache.workspace if cache else None,
+                    cache_lock=cache.lock if cache else None)
+
+
+def write_optional_files(rom, final):
+    """Texts and pictures the widescreen panels read from a private file beside the game. The viewer keeps its
+    simpler panels without them, so a failure here never fails the build."""
+    assets = subprocess.run(python_command(REPO / 'tools' / 'make_widescreen_assets.py', '--rom', rom,
+                                           '--out', final / 'wide-assets.ivwa'), **low_priority())
+    say('widescreen assets', 'written' if assets.returncode == 0 else 'skipped (exit %d)' % assets.returncode)
+    catalog = subprocess.run(python_command(REPO / 'tools' / 'make_clan_quest_catalog.py', '--rom', rom,
+                                            '--out', final / 'clan-quests.bin'), **low_priority())
+    say('Clan quest previews', 'written' if catalog.returncode == 0 else 'skipped')
+
+
+def parse_arguments(argv):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--rom', type=Path, required=True)
+    parser.add_argument('--ndsrecomp', type=Path, required=True)
+    parser.add_argument('--out', type=Path, default=REPO.parent / 'ivalice-build')
+    parser.add_argument('--recipe', type=Path, default=DEFAULT_RECIPE)
+    parser.add_argument('--translator', type=Path)
+    parser.add_argument('--no-build', action='store_true', help='regenerate and check the package only')
+    parser.add_argument('--jobs', type=int, default=4)
+    parser.add_argument('--portable-toolchain', type=Path,
+                        help='compile with this llvm-mingw folder (tools/build_game_portable.py) instead of CMake/MSVC')
+    parser.add_argument('--cache', type=Path,
+                        help='keep compiled files in this folder (outside the install) and reuse them next time: '
+                             'a new version then recompiles only the files whose source changed')
+    return parser.parse_args(argv)
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--rom', type=Path, required=True)
-    ap.add_argument('--ndsrecomp', type=Path, required=True)
-    ap.add_argument('--out', type=Path, default=REPO.parent / 'ivalice-build')
-    ap.add_argument('--recipe', type=Path, default=DEFAULT_RECIPE)
-    ap.add_argument('--translator', type=Path)
-    ap.add_argument('--no-build', action='store_true', help='regenerate and check the package only')
-    ap.add_argument('--jobs', type=int, default=4)
-    ap.add_argument('--portable-toolchain', type=Path,
-                    help='compile with this llvm-mingw folder (tools/build_game_portable.py) instead of CMake/MSVC')
-    ap.add_argument('--cache', type=Path,
-                    help='keep compiled files in this folder (outside the install) and reuse them next time: '
-                         'a new version then recompiles only the files whose source changed')
-    a = ap.parse_args(argv)
-    out = a.out.resolve()
+    options = parse_arguments(argv)
+    jobs = max(1, options.jobs)
+    out, rom, recipe = options.out.resolve(), options.rom.resolve(), options.recipe.resolve()
     if out == REPO or REPO in out.parents:
         raise SystemExit('--out must be outside the repository (game-derived files never go into git)')
     started = time.time()
-    ndsrecomp = a.ndsrecomp.resolve()
+    ndsrecomp = options.ndsrecomp.resolve()
     check_ndsrecomp(ndsrecomp)
-    repo, workspace, cache_lock = REPO, None, None
-    if a.cache and not a.no_build:
-        if a.portable_toolchain:
-            raise SystemExit('--cache works with the CMake route only')
-        cache = Path(os.path.abspath(a.cache))
-        if cache in (out, REPO) or out in cache.parents or REPO in cache.parents or cache in out.parents:
-            raise SystemExit('--cache must be a folder of its own, outside --out and the game folder')
-        cache_lock = open_cache(cache)
-        # Same paths every time: the game source and translator are mirrored into the cache, so the
-        # compiler commands do not change between versions and unchanged objects stay valid.
-        sync_tree(REPO, cache / 'repo')
-        sync_tree(ndsrecomp, cache / 'ndsrecomp')
-        repo, ndsrecomp, workspace = cache / 'repo', cache / 'ndsrecomp', cache / 'work'
-    translator = find_translator(ndsrecomp, a.translator)
+
+    folder = cache_folder(options, out)
+    cache = SetupCache(folder, ndsrecomp) if folder else None
+    if cache:
+        ndsrecomp = cache.ndsrecomp
+    translator = find_translator(ndsrecomp, options.translator)
     say('ndsrecomp checkout ok; translator', translator)
-    cached_source = workspace / 'source' if workspace is not None and sys.platform.startswith('linux') else None
-    devboot, final = regenerate(a.recipe.resolve(), a.rom.resolve(), ndsrecomp, translator, out,
-                                max(1, a.jobs), cached_source=cached_source)
-    cpu0_parts = (R.load_manifest(a.recipe.resolve()).get('split') or {}).get('parts', 0)
+    cached_source = cache.workspace / 'source' if cache and sys.platform.startswith('linux') else None
+    devboot, final = regenerate(recipe, rom, ndsrecomp, translator, out, jobs, cached_source=cached_source)
     say('package ready in %.0f s: %s' % (time.time() - started, final))
-    if a.no_build:
+    if options.no_build:
         return
-    if a.portable_toolchain:
-        command = python_command(REPO / 'tools' / 'build_game_portable.py', '--package', final,
-                                 '--upstream', ndsrecomp, '--toolchain', a.portable_toolchain.resolve(),
-                                 '--build', out / 'portable-build', '--jobs', max(1, a.jobs))
-        code = run_with_heartbeat(command, 'compiling')
-        if code:
-            raise SystemExit('portable compile failed (exit %d)' % code)
+
+    if options.portable_toolchain:
+        compile_portable(final, ndsrecomp, options.portable_toolchain, out, jobs)
     else:
-        linux = os.name != 'nt'
-        banks = split_copy_banks(final) if linux else ()
-        if workspace is not None:
-            tidy_cache(cache, final)
-        compile_package(devboot, final, ndsrecomp, max(1, a.jobs), cpu0_parts if linux else 0,
-                        split_banks=banks, repo=repo, workspace=workspace, cache_lock=cache_lock)
-    # Widescreen panels: names the game does not keep in memory (the battle laws), read from this cartridge dump
-    # into a private file beside the game (tools/make_widescreen_assets.py). Optional: without it the viewer keeps
-    # its previous panels, so a failure here never fails the build.
-    assets = subprocess.run(python_command(REPO / 'tools' / 'make_widescreen_assets.py', '--rom', a.rom.resolve(),
-                                           '--out', final / 'wide-assets.ivwa'), **low_priority())
-    say('widescreen assets', 'written' if assets.returncode == 0 else 'skipped (exit %d)' % assets.returncode)
-    catalog = subprocess.run(python_command(REPO / 'tools' / 'make_clan_quest_catalog.py', '--rom', a.rom.resolve(),
-                                            '--out', final / 'clan-quests.bin'), **low_priority())
-    say('Clan quest previews', 'written' if catalog.returncode == 0 else 'skipped')
+        compile_with_cmake(devboot, final, ndsrecomp, recipe, jobs, cache)
+    write_optional_files(rom, final)
     say('total %.0f s' % (time.time() - started))
 
 

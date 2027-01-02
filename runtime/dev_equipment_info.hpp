@@ -162,7 +162,7 @@ inline void changes(Canvas& c,const uint32_t* upper,Rect stats){
 }
 constexpr Rect info_word{0,177,78,13};
 inline Rect info_pill(const uint32_t* lower,bool wide){
-    return fitted({4,wide?178:196,94,16},info_word,shoulder_label(lower,info_word),false);
+    return fitted({4,wide?shared::buttons_upper:196,94,16},info_word,shoulder_label(lower,info_word),false);
 }
 inline void buttons(Canvas& c,Layout& hits,const uint32_t* lower,bool wide){
     const auto info=shoulder_label(lower,info_word),help=round_label(lower,help_key);

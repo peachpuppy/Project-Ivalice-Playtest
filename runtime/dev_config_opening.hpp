@@ -3,6 +3,7 @@
 #include "dev_slot_pages.hpp"
 #include "dev_system_config.hpp"
 #include "dev_system_menu.hpp"
+#include "dev_window_hud.hpp"
 
 // The Config page while it opens and closes. The game lets two empty boxes grow over the map, a help bar
 // and the settings, and writes their words when they have their full size. Everything these words say is
@@ -65,7 +66,16 @@ struct Boxes {
     bool is_moving() const { return is_open() && !is_whole() && settings_scale + help_scale > 0; }
 };
 
-inline Boxes read_boxes(Ram ram) {
+// In a battle our page stays away on purpose. The game's own two boxes show everything there, the battle stays visible
+// around them, and they look like the other boxes of that menu (Quick Save, Return to Title). In memory the two
+// windows are the same as on the map, and the settled page also expects the map's red box: in the teal one of a battle
+// it copied pieces of the ground and lost the help text.
+inline bool is_in_battle(Ram ram) {
+    return viewer_hud::battle_phase(ram.u32(viewer_hud::battle_phase_addr)).known;
+}
+
+// The two boxes wherever they are open, in a battle as well.
+inline Boxes find_boxes(Ram ram) {
     constexpr uint16_t four_rows = 0x0404;
     Boxes found;
     uint32_t window = ram.u32(ram.u32(window_list_address));
@@ -93,6 +103,9 @@ inline Boxes read_boxes(Ram ram) {
     const bool has_chosen_row = found.chosen_row >= 0 && found.chosen_row < setting_count;
     return has_chosen_row ? found : Boxes{};
 }
+
+// The boxes that our own page takes the place of.
+inline Boxes read_boxes(Ram ram) { return is_in_battle(ram) ? Boxes{} : find_boxes(ram); }
 
 struct Message {
     uint32_t address = 0;
@@ -355,12 +368,19 @@ struct Motion {
     Boxes in_memory;
     bool has_words = false; // the game writes them into the boxes one picture after both have their full size
 
-    void read(Ram ram) {
+    bool show_after_load = false;
+
+    void read(Ram ram, bool first_picture = false) {
         const bool was_whole = on_screen.is_whole();
         on_screen = in_memory;
         in_memory = read_boxes(ram);
         has_words = was_whole && on_screen.is_whole();
+        show_after_load = first_picture && in_memory.is_whole() && in_memory.light == viewer_slot_pages::full_light;
     }
+
+    // F8 can start inside Config, with no preceding picture. Draw its complete boxes from memory once.
+    // Keep the real one-picture delay for reading the text, which may still be appearing.
+    const Boxes& boxes_to_draw() const { return show_after_load ? in_memory : on_screen; }
 
     // The page stands and takes input. While the game fades with the menu open, the picture stays the game's.
     bool is_settled() const { return has_words && on_screen.light == viewer_slot_pages::full_light; }

@@ -38,6 +38,10 @@ inline Canvas copy_rows_coming_up(Screen lower, int rows_below) {
     return picture;
 }
 
+// No arrow, letter or icon of the bar uses the first row of the screen (viewer_kind_bar::KindBar::is_part). So nothing is
+// missing one row above its place, where the bar still is for two pictures.
+inline bool is_bar_whole(int rim_y) { return rim_y >= bar_rest_y - 1; }
+
 // The bar with the categories as it stands at rest, from a picture where its lower rim is on rim_y.
 inline Canvas copy_bar(Screen lower, int rim_y) {
     Canvas bar((bar_rest_y + 1) * ds_width, empty_bar);

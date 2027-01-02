@@ -17,6 +17,12 @@ inline constexpr std::array<Rect,4> face_slots{{
     {304,0,31,17},{270,8,31,17},{338,8,31,17},{304,17,31,16}
 }};
 inline constexpr Rect pass_slot{262,189,43,25},retire_slot{307,189,67,25};
+// Where the DS board writes the words of these two buttons, wide enough for all three languages: PASS, PASSER, PASAR;
+// Retire, Abandonner, ": Abandonar".
+inline constexpr Rect pass_word{206, 33, 40, 10}, retire_word{184, 179, 57, 10};
+// The R key over PASS. French and Spanish have it two columns further right.
+inline constexpr Rect pass_key{216, 20, 17, 11};
+inline constexpr int pass_key_shift = 2;
 
 namespace drawing {
 constexpr int w=viewer_clan::width,h=viewer_clan::height;
@@ -76,6 +82,46 @@ struct Paint {
     void token(int index,int x,int y){
         stamp(tokens[index],x,y,[&](uint32_t p){return p!=button_surround && p!=ledger_ground;});
     }
+    // The part of `area` between its first and its last column with ink; w is 0 when there is none.
+    template <class Filter>
+    Rect ink_in(Rect area, Filter filter) const {
+        int first = area.x + area.w, last = area.x - 1;
+        for (int y = area.y; y < area.y + area.h; ++y) {
+            for (int x = area.x; x < area.x + area.w; ++x) {
+                if (filter(pixel(lower, x, y))) {
+                    first = std::min(first, x);
+                    last = std::max(last, x);
+                }
+            }
+        }
+        return {first, area.y, std::max(0, last - first + 1), area.h};
+    }
+    template <class Filter>
+    void centred(Rect word, Rect slot, int y, Filter filter) {
+        stamp(word, slot.x + (slot.w - word.w) / 2, y, filter);
+    }
+    void pass_button() {
+        const auto ink = [&](uint32_t v) { return v != button_ground && v != button_surround; };
+        const bool shifted = !ink_in({pass_key.x, pass_key.y, pass_key_shift, pass_key.h}, ink).w;
+        const Rect key{pass_key.x + (shifted ? pass_key_shift : 0), pass_key.y, pass_key.w, pass_key.h};
+        centred(key, pass_slot, 190, ink);
+        centred(ink_in(pass_word, ink), pass_slot, 201, ink);
+    }
+    void retire_button() {
+        constexpr int colon_width = 4;
+        const auto ink = [&](uint32_t v) { return v != ledger_ground; };
+        stamp({136, 179, 42, 10}, 319, 190, ink); // START
+        Rect word = ink_in(retire_word, ink);
+        // Spanish has a colon between START and the word. Here they stand on two lines, without it.
+        int gap = 0;
+        while (gap < word.w && ink_in({word.x + gap, word.y, 1, word.h}, ink).w) {
+            ++gap;
+        }
+        if (gap <= colon_width) {
+            word = ink_in({word.x + gap, word.y, word.w - gap, word.h}, ink);
+        }
+        centred(word, retire_slot, 201, ink);
+    }
     void button(Rect r,int x,int y){
         stamp(r,x,y,[&](uint32_t p){return p!=button_ground && p!=button_surround;});
     }
@@ -96,7 +142,7 @@ struct Paint {
         for(int y=24;y<40 && !wide;++y)for(int x=110;x<128;++x)wide|=pixel(lower,x,y)==name_ink;
         if(!wide){
             type({12,11,76,12},8,4,0xffdb8b);
-            stamp({0,24,110,16},86,2,[&](uint32_t v){return v!=header_ground;});
+            stamp({0,24,111,16},86,2,[&](uint32_t v){return v!=header_ground;});
             return;
         }
         type({12,11,42,12},8,4,0xffdb8b);
@@ -243,11 +289,9 @@ private:
         p.header();
         p.type({20,65,63,11},196,4,0xffdb8b);
         p.controls(token_keys,pad);p.ledger();
-        p.button({216,20,17,11},275,190);
-        p.button({213,33,22,10},272,201);
+        p.pass_button();
         if(preview)return; // the board has no START / Retire yet
-        p.stamp({136,179,42,10},319,190,[&](uint32_t v){return v!=p.ledger_ground;});
-        p.stamp({184,179,26,10},327,201,[&](uint32_t v){return v!=p.ledger_ground;});
+        p.retire_button();
     }
 };
 }

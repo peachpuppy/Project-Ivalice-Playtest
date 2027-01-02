@@ -61,7 +61,9 @@ void test_change_jobs() {
 
         Picture page(viewer_clan::width * viewer_clan::height);
         viewer_clan::Layout hits;
-        viewer_jobs_cards::list(page, {}, hits, screen.data(), menu, false);
+        viewer_jobs_cards::RowMarks marks;
+        marks.follow(screen.data(), rows, 71, {});
+        viewer_jobs_cards::draw_list(page, {}, hits, menu, {{"A"}, {"B"}, {"C"}, {"D"}, {"E"}}, marks, false);
         CHECK(dot_pixels_on_page(page, dot_edge, dot_middle) == pixels_in_dot);
     }
 }

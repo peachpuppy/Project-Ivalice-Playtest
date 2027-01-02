@@ -113,9 +113,7 @@ inline bool unobstructed(const viewer_shop::Ram& r,Asked* asked=nullptr){
         const bool ordinary=mode==0x600 && node!=modal && r.u16(node+0x10)==256;
         const bool focused=mode==0x610 && node==modal &&
             r.u32(node+0x10)==0x00480100 && r.u32(node+0x288)==0;
-        // 100 rows high; as wide as its longest name (100 in English, 98 in Spanish).
-        const auto wide=r.u16(node+0x14);
-        const bool parked=(ordinary || focused) && r.u16(node+0x16)==100 && wide>=60 && wide<=180;
+        const bool parked=(ordinary || focused) && viewer_selected_unit::command_count(r,node)!=0;
         if(mode && !parked)return false;
         if(node==modal && parked)modal_accounted_for=true;
         if(r.u32(node+0x274)==node)return false;

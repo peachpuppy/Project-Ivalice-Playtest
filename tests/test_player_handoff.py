@@ -2,6 +2,7 @@
 import contextlib
 import io
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -27,7 +28,7 @@ class PlayerHandoff(unittest.TestCase):
         self.package = self.build / 'DevBoot/startup-20260101-001'
         native = self.package / 'native-build-01'
         native.mkdir(parents=True)
-        (native / ('ivalice_dev_boot.exe' if os.name == 'nt' else 'ivalice_dev_boot')).touch()
+        (native / ('ivalice_dev_boot.exe' if os.name == 'nt' else 'ivalice_dev_boot')).touch(mode=0o700)
         self.args = ['--build', str(self.build), '--saves', str(self.saves)]
         self.new = bytes(authored(seq1=12))
         self.before = self.current.read_bytes()
@@ -102,7 +103,7 @@ class PlayerHandoff(unittest.TestCase):
     def test_marker_access_failure_protects_the_run_from_cleanup(self):
         oldest = self.package / 'run-20250101-120000'
         oldest.mkdir()
-        for day in range(2, play.KEEP_RUNS + 2):
+        for day in range(2, play.KEEP_RUNS + 3):
             (self.package / f'run-202501{day:02d}-120000').mkdir()
         marker = play.marker_path(self.package, oldest)
         marker.write_text('{}')
@@ -117,9 +118,45 @@ class PlayerHandoff(unittest.TestCase):
         def hidden(path, *args, **kwargs):
             return False if path == marker else original_exists(path, *args, **kwargs)
 
-        with patch.object(Path, 'lstat', denied), patch.object(Path, 'exists', hidden):
+        # During recovery the launcher cannot know whether this marker holds pending progress.
+        with patch.object(Path, 'lstat', denied), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.start(self.fake), play.BLOCKED_EXIT)
+        self.assertEqual(self.paths, [])
+        self.assertEqual(self.current.read_bytes(), self.before)
+
+        # Once recovery has read the marker, a later access error only prevents deletion.
+        can_prune = play.can_prune_run
+
+        def check_during_cleanup(package, run):
+            with patch.object(Path, 'lstat', denied), patch.object(Path, 'exists', hidden):
+                return can_prune(package, run)
+
+        with patch.object(play, 'can_prune_run', check_during_cleanup):
             self.assertEqual(self.start(self.fake), 0)
         self.assertTrue(oldest.is_dir())
+        self.assertFalse((self.package / 'run-20250102-120000').exists())
+
+    def test_cleanup_skips_inaccessible_runs_without_blocking_another_profile(self):
+        pending = self.package / 'run-20250101-120000'
+        finished = self.package / 'run-20250101-120001'
+        pending.mkdir()
+        finished.mkdir()
+        other = self.base / 'other' / 'current.bin'
+        marker = play.write_marker(self.package, pending, other, None)
+        original = Path.resolve
+
+        def denied(path, *args, **kwargs):
+            if path == pending:
+                self.fail('Cleanup inspected a run with a pending session')
+            if path == finished:
+                raise PermissionError('Temporary run folder failure')
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, 'resolve', denied):
+            self.assertEqual(self.start(self.fake), 0)
+            self.assertFalse(play.can_prune_run(self.package, finished))
+        self.assertEqual(self.current.read_bytes(), self.new)
+        self.assertTrue(marker.exists() and pending.exists() and finished.exists())
 
     def test_two_opens_same_second_stale_progress_goes_to_review(self):
         def stale(argv, **kw):
@@ -159,9 +196,10 @@ class PlayerHandoff(unittest.TestCase):
     def test_uncommitted_or_blank_writes_never_replace_save(self):
         partial = authored()
         partial[REGULAR + 2 * 0x3408] ^= 1
-        for candidate in [partial, bytes(65536), bytes([255])*65536, bytes(12)]:
+        # A write that was cut off is normal. A result that is no save at all is reported (code 1).
+        for candidate, code in [(partial, 0), (bytes(65536), 1), (bytes([255])*65536, 1), (bytes(12), 1)]:
             self.new = candidate
-            self.assertEqual(self.start(self.fake), 0)
+            self.assertEqual(self.start(self.fake), code)
             self.assertEqual(self.current.read_bytes(), self.before)
         self.assertFalse((self.saves/'backups').exists())
 
@@ -202,6 +240,32 @@ with play.save_transaction(folder):
         self.assertFalse(list(self.saves.glob('.saving-*')))
         self.assertTrue(play.recover(self.package, self.saves, self.current))
         self.assertEqual(self.current.read_bytes(), self.new)
+
+    def test_a_new_save_reaches_the_disk_before_its_session_is_forgotten(self):
+        # The save folder and the game can be on two disks. Each writes its changes when it likes.
+        steps = []
+
+        def note(name, action):
+            def noted(*args, **kwargs):
+                result = action(*args, **kwargs)
+                steps.append((name, str(args[-1])))
+                return result
+            return noted
+
+        for run, newer_current, folder in (('run-20261221-120000', None, self.saves),
+                                           ('run-20261221-130000', bytes(authored(seq1=40)), self.saves / 'review')):
+            self.dead_session(run, self.before, self.new)
+            self.current.write_bytes(newer_current or self.before)
+            steps.clear()
+            with patch.object(play.os, 'replace', note('name', os.replace)), \
+                 patch.object(play.os, 'rename', note('name', os.rename)), \
+                 patch.object(play.os, 'fsync', note('to disk', os.fsync)), \
+                 patch.object(play, 'retire', note('forget', play.retire)):
+                self.assertTrue(play.recover(self.package, self.saves, self.current))
+            names = [name for name, _ in steps]
+            forgotten = names.index('forget')
+            self.assertEqual(names[forgotten - 2:forgotten], ['name', 'to disk'])
+            self.assertEqual(Path(steps[forgotten - 2][1]).parent, folder)
 
     def test_repeated_failures_do_not_push_out_older_backups(self):
         # Found with the real game: every start with a read-only current.bin added one more
@@ -352,6 +416,44 @@ with play.save_transaction(folder):
         self.assertEqual(self.review(), [older])
         self.assertFalse(list(self.package.glob('session-*')))
 
+    def assert_same_second_recovery(self, *, legacy):
+        # Both windows start from the same save. The older one's random suffix sorts first in reverse order.
+        older = bytes(authored(seq1=16))
+        earlier_name = 'run-20261221-120000-' + 'f' * 32
+        later_name = 'run-20261221-120000-' + '0' * 32
+        earlier_ns = 1_800_000_000_100_000_000
+        later_ns = earlier_ns + 500_000_000
+        times = []
+        for name, output, started in [(earlier_name, older, earlier_ns), (later_name, self.new, later_ns)]:
+            self.dead_session(name, self.before, output)
+            run = self.package / name
+            marker = play.marker_path(self.package, run)
+            if not legacy:
+                with patch.object(play.time, 'time_ns', return_value=started):
+                    play.write_marker(self.package, run, self.current, play.digest(self.current))
+                # A restored folder can have file times in the opposite order.
+                started = later_ns if started == earlier_ns else earlier_ns
+            os.utime(marker, ns=(started, started))
+            times.append(marker.stat().st_mtime_ns)
+        if legacy and times[0] == times[1]:
+            self.skipTest('The filesystem cannot distinguish these legacy marker times')
+
+        preview = play.recover(self.package, self.saves, self.current, apply=False)
+        self.assertIn('(%s) has newer progress' % later_name, preview)
+        self.assertEqual(self.current.read_bytes(), self.before)
+        self.assertEqual(self.review(), [])
+        self.assertEqual(len(list(self.package.glob('session-*.json'))), 2)
+        play.recover(self.package, self.saves, self.current)
+        self.assertEqual(self.current.read_bytes(), self.new)
+        self.assertEqual(self.review(), [older])
+        self.assertIsNone(play.recover(self.package, self.saves, self.current))
+
+    def test_same_second_recovery_uses_recorded_start_before_random_suffix_or_file_time(self):
+        self.assert_same_second_recovery(legacy=False)
+
+    def test_same_second_legacy_recovery_uses_marker_time_before_random_suffix(self):
+        self.assert_same_second_recovery(legacy=True)
+
     def test_scratch_copy_of_a_dead_session_is_removed(self):
         name = 'run-20261221-120000-' + 'a' * 32
         self.dead_session(name, self.before, self.new)
@@ -386,7 +488,8 @@ with play.save_transaction(folder):
         self.assertNotIn(play.REVIEW_EXIT, (0, 1, 2, play.BLOCKED_EXIT))
         c = (Path(play.__file__).parent / 'launcher/ivalice_launcher.c').read_text(encoding='utf-8')
         self.assertIn('code == %d) { /* play.py REVIEW_EXIT */' % play.REVIEW_EXIT, c)
-        for name in ('BLOCKED_EXIT', 'KEPT_EXIT', 'DAMAGED_EXIT'):
+        for name in ('BLOCKED_EXIT', 'KEPT_EXIT', 'DAMAGED_EXIT', 'LOCKED_EXIT', 'UNREAD_EXIT', 'SETUP_EXIT',
+                     'TRADE_EXIT'):
             self.assertIn('code == %d) { /* play.py %s */' % (getattr(play, name), name), c)
 
     def test_blocked_save_folder_is_explained_and_picked_up_later(self):
@@ -412,6 +515,8 @@ with play.save_transaction(folder):
         # v0.4.6 stored the untouched save chip as current.bin when it was closed at the title.
         for blank in (b'\xff' * 65536, bytes(65536)):
             with self.subTest(blank=blank[:1]):
+                for earlier in self.package.glob('run-*'):
+                    shutil.rmtree(earlier)  # with a whole save in there, a blank current one would be a damaged one
                 self.current.write_bytes(blank)
                 self.assertEqual(self.start(self.fake), 0)
                 self.assertEqual(self.current.read_bytes(), self.new)
@@ -453,6 +558,46 @@ with play.save_transaction(folder):
         self.assertIn('review', str(play.recover(self.package, self.saves, self.current)))
         self.assertFalse(self.current.exists())
         self.assertEqual(self.review(), [bytes(authored(seq1=16))])
+
+    def test_a_stop_in_trade_is_told_apart_from_other_errors(self):
+        stops = {
+            'reason=missing native code cpu=1 pc=027f0fdc': play.TRADE_EXIT,
+            'reason=missing native code cpu=1 pc=037f92dc': play.TRADE_EXIT,
+            'reason=missing native code cpu=1 pc=02000000': play.KEPT_EXIT,
+            'reason=missing native code cpu=0 pc=027f0fdc': play.KEPT_EXIT,
+            'reason=another error cpu=1 pc=027f0fdc': play.KEPT_EXIT,
+        }
+        for number, (stop, expected) in enumerate(stops.items()):
+            with self.subTest(stop=stop):
+                self.new = authored(seq1=14 + number)
+                def stopped(argv, **kw):
+                    self.fake(argv, **kw)
+                    (self.paths[-1] / 'stderr.log').write_text('DEV_BOOT_STOP %s mode=Thumb instructions=5\n' % stop)
+                    return subprocess.CompletedProcess(argv, 1)
+                self.assertEqual(self.start(stopped), expected)
+                self.assertEqual(self.current.read_bytes(), self.new)
+        def unsaved(argv, **kw):
+            self.fake(argv, **kw)
+            (self.paths[-1] / 'save-memory.bin').write_bytes(self.new)
+            (self.paths[-1] / 'stderr.log').write_text(
+                'DEV_BOOT_STOP reason=missing native code cpu=1 pc=027f0fdc mode=Thumb instructions=5\n')
+            return subprocess.CompletedProcess(argv, 1)
+        self.assertEqual(self.start(unsaved), play.TRADE_EXIT)
+
+    def test_the_game_is_told_where_its_file_is_now(self):
+        seen = []
+        def look(argv, **kw):
+            seen.append(kw['env'].get('IVALICE_GAME_FILE'))
+            return self.fake(argv, **kw)
+        with patch.dict(play.os.environ):
+            play.os.environ.pop('IVALICE_GAME_FILE', None)
+            self.start(look)
+            roms = self.package.parent.parent / 'ROMs'
+            roms.mkdir(exist_ok=True)
+            (roms / 'FFTA2_USA.nds').write_bytes(b'authored')
+            self.new = authored(seq1=20)
+            self.start(look)
+        self.assertEqual(seen, [None, str((roms / 'FFTA2_USA.nds').resolve())])
 
     def test_helper_error_keeps_the_progress_and_is_still_reported(self):
         def failed(argv, **kw):
@@ -609,7 +754,7 @@ with play.save_transaction(folder):
                  patch.object(play.subprocess, 'run', side_effect=self.fake), contextlib.redirect_stdout(out):
                 return play.main(self.args)
         run()
-        self.assertNotIn('review', out.getvalue())
+        self.assertNotIn('the review folder holds', out.getvalue())
         play.preserve_copy(self.saves / 'review', self.before, 'review-')
         run()
         self.assertIn(str(self.saves / 'review'), out.getvalue())

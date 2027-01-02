@@ -455,6 +455,134 @@ void check_hud_restore(bool placed, bool requested) {
     dev_video_shutdown();
 }
 
+// A window that leaves the edge of the 16:9 picture goes back by a few columns in each picture. A loaded state goes on
+// with that.
+void check_sliding_window_restore() {
+    constexpr unsigned side_columns = 43;
+    constexpr int last_at_edge = 4;
+    constexpr uint32_t window_depth = static_cast<uint32_t>((70000 / 512 - 0x3fff) / 4) & 0xffffu;
+    constexpr uint32_t texture = 0x2ee00000;
+    start();
+    dev_video_write(0, 0x04000304, 0x020f, 2); // 3D below
+    dev_video_write(0, 0x04000000, 0x10108, 4);
+    dev_geometry_set_presented_ui(0);
+    dev_geometry_set_ui_shift(side_columns);
+    const auto draw_window = [] {
+        const int right = picture <= last_at_edge ? 256 : 240;
+        rectangle(right - 60, 30, right, 60, 0x001f, texture, window_depth);
+        command(0x50);
+    };
+    const auto moved_columns = [] {
+        const DevUiGroup* groups = nullptr;
+        return dev_geometry_ui_groups(&groups) ? groups[0].dx : 0;
+    };
+    const auto next_picture = [&] {
+        draw_window();
+        advance_to(vblank_line);
+        const int columns = moved_columns();
+        advance_to(render_line);
+        ++picture;
+        return columns;
+    };
+    int next_columns = 0;
+    picture = 1;
+    constexpr int latest_picture = 40; // the window waits for some pictures before it moves
+    while (picture < latest_picture && (picture <= last_at_edge || next_columns == int(side_columns))) {
+        next_columns = next_picture();
+    }
+    CHECK(next_columns > 0 && next_columns < int(side_columns)); // on its way
+    draw_window();
+    advance_to(vblank_line);
+    const int saved_columns = moved_columns();
+    CHECK(dev_video_window_wide(nullptr));
+    DeviceState video, pending;
+    video.saving = 1;
+    dev_video_snapshot(&video);
+    pending.save();
+    const int saved_at = picture;
+    advance_to(render_line);
+    ++picture;
+    next_columns = next_picture();
+    CHECK(next_columns < saved_columns);
+
+    dev_geometry_set_ui_shift(0); // another scene
+    next_picture();
+    next_picture();
+    picture = saved_at;
+    video.saving = 0;
+    dev_video_snapshot(&video);
+    pending.restore(false);
+    dev_video_snapshot_loaded(0);
+    dev_geometry_set_ui_shift(side_columns);
+    CHECK(moved_columns() == saved_columns);
+    advance_to(render_line);
+    ++picture;
+    CHECK(next_picture() == next_columns);
+    dev_geometry_set_ui_shift(0);
+    dev_video_shutdown();
+}
+
+// A page of ours hides the game's window in the 16:9 picture, in a second drawing that no state holds. When F5 came after
+// line 192, that drawing was already made for the next picture. Loading must make it again, or the window shows through.
+void check_page_restore() {
+    constexpr int window_row = 160;
+    constexpr int window_column = 50;
+    constexpr int scene_row = 50;
+    constexpr int scene_column = 200;
+    constexpr uint32_t window_depth = static_cast<uint32_t>((70000 / 512 - 0x3fff) / 4) & 0xffffu;
+    constexpr uint32_t rgb = 0xffffff;
+    start();
+    dev_video_write(0, 0x04000304, 0x020f, 2); // 3D below
+    dev_video_write(0, 0x04000000, 0x10108, 4);
+    dev_geometry_set_ui_shift(0);
+    dev_geometry_set_presented_ui(dev_bare_scene_mode);
+    const auto draw_page = [] {
+        rectangle(180, 30, 220, 70, 0x001f);
+        rectangle(20, 150, 100, 190, 0x03e0, 0, window_depth);
+        command(0x50);
+    };
+    const auto check_rows = [] {
+        constexpr int margin = 43;
+        const uint32_t* row = dev_geometry_wide_line(window_row);
+        CHECK(dev_geometry_line(window_row)[window_column] & rgb); // the game still has its window
+        CHECK(!(row[margin + window_column] & rgb));
+        CHECK(dev_geometry_wide_line(scene_row)[margin + scene_column] & rgb);
+        CHECK(dev_geometry_presented_mode() == dev_bare_scene_mode);
+    };
+    for (picture = 1; picture <= 2; ++picture) {
+        draw_page();
+        advance_to(render_line);
+    }
+    picture = 3;
+    draw_page();
+    advance_to(vblank_line);
+    check_rows();
+    CHECK(dev_video_window_wide(nullptr));
+    DeviceState video, pending;
+    video.saving = 1;
+    dev_video_snapshot(&video);
+    pending.save();
+    CHECK(pending.value_of<bool>("early_started"));
+
+    // Another scene without a page, as the title screen of a new process.
+    dev_geometry_set_presented_ui(0);
+    picture = 4;
+    draw_page();
+    advance_to(render_line);
+    picture = 3;
+    video.saving = 0;
+    dev_video_snapshot(&video);
+    pending.restore(false);
+    dev_video_snapshot_loaded(0);
+    CHECK(dev_video_restored_request() == dev_bare_scene_mode);
+    dev_geometry_set_presented_ui(dev_video_restored_request());
+    advance_to(render_line);
+    check_rows();
+    check_decision(pending, false);
+    dev_geometry_set_presented_ui(0);
+    dev_video_shutdown();
+}
+
 void check_restore(bool frozen) {
     auto expected = play(false, false);
     const auto restored = play(true, frozen);
@@ -573,6 +701,8 @@ int main(int argc, char** argv) {
             early_render::check_hud_restore(true, false);
             early_render::check_hud_restore(false, true);
             early_render::check_hud_restore(false, false);
+            early_render::check_page_restore();
+            early_render::check_sliding_window_restore();
         }
         std::puts("early device restore: ok");
         return 0;

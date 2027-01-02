@@ -13,10 +13,10 @@
 #include <array>
 #include <cstdint>
 #include <vector>
+#include "dev_window_affinity_reader.hpp"
 #include "dev_window_hud.hpp"
 
 namespace viewer_weak {
-using viewer_hud::close_to;
 
 constexpr int cell_w=9,cell_h=12;          // an element picture's place in the DS row (8 wide, 9 apart)
 constexpr int word_max=64;                 // the longest word so far: French "Vulnerabilite :", 48
@@ -46,41 +46,49 @@ struct Table {
     friend bool operator==(const Table&,const Table&)=default;
 };
 
-// One field of the box. The word has two colours only; the first other colour begins the elements, so the
-// word may start and end anywhere (Spanish "Vulnerable a:" starts at column 8, English "Weak:" at 32).
-inline Row read_field(const uint32_t* upper,uint32_t ground,int x0,int x1,int y0){
-    const bool teal=ground==viewer_hud::weak_ground_teal;
-    const uint32_t letter=teal?0x283049u:0x793818u,edge=teal?0x000000u:0xa26941u;
-    const auto px=[&](int x,int y){return upper[(y0+y)*viewer_hud::screen_w+x]&0xffffffu;};
-    const auto kind=[&](uint32_t c){return close_to(c,letter,14)?2:close_to(c,edge,14)?1:close_to(c,ground,10)?0:3;};
-    int first=-1,other=x1;                  // the word's first column; the first column with a colour of its own
-    for(int x=x0;x<x1 && other==x1;++x)for(int y=0;y<cell_h;++y){
-        const int k=kind(px(x,y));
-        if(k==3 && first>=0 && x>first){other=x;break;}
-        if((k==1 || k==2) && first<0)first=x;     // before it: the box's own frame, close to the longer words
+// One line of the box as the band draws it: the word in two tones, the elements one by one.
+inline Row row_of(const viewer_affinity::Line& line, const viewer_affinity::Colours& colours, int top) {
+    Row row;
+    row.word_w = line.label.w;
+    for (int y = 0; y < line.label.h; ++y) {
+        const int word_y = line.label.y + y - top;
+        for (int x = 0; x < line.label.w && word_y < cell_h; ++x) {
+            const uint32_t pixel = line.label.get(x, y);
+            if (pixel) {
+                const bool is_letter = viewer_affinity::ink_of(pixel, colours) == viewer_affinity::Ink::letter;
+                row.word[static_cast<size_t>(word_y * word_max + x)] = is_letter ? 2 : 1;
+            }
+        }
     }
-    Row r;
-    if(other==x1 || first<0)return r;       // no elements: the row is not shown
-    const auto blank=[&](int x){for(int y=0;y<cell_h;++y)if(kind(px(x,y)))return false;return true;};
-    int start=other;while(start>first && !blank(start-1))--start; // black edge columns belong to the element
-    int end=start;while(end>first && blank(end-1))--end;
-    if(end-first<4 || end-first>word_max)return {};
-    r.word_w=end-first;
-    for(int y=0;y<cell_h;++y)for(int x=first;x<end;++x)r.word[static_cast<size_t>(y*word_max+x-first)]=static_cast<uint8_t>(kind(px(x,y)));
-    for(int x=start;x<x1;x+=cell_w){
-        Element e;int n=0;
-        for(int y=0;y<cell_h;++y)for(int i=0;i<cell_w && x+i<x1;++i)if(const uint32_t c=px(x+i,y);!close_to(c,ground,10)){
-            e.px[static_cast<size_t>(y*cell_w+i)]=c;e.on[static_cast<size_t>(y)]|=static_cast<uint16_t>(1u<<i);++n;}
-        if(n>=12)r.elements.push_back(e);
+    constexpr int fewest_pixels = 12; // less is no element
+    for (int left = 0; left < line.icons.w; left += cell_w) {
+        Element element;
+        int pixels = 0;
+        for (int y = 0; y < line.icons.h; ++y) {
+            const int cell_y = line.icons.y + y - top;
+            for (int x = 0; x < cell_w && left + x < line.icons.w && cell_y < cell_h; ++x) {
+                const uint32_t pixel = line.icons.get(left + x, y);
+                if (pixel) {
+                    element.px[static_cast<size_t>(cell_y * cell_w + x)] = pixel & 0xffffffu;
+                    element.on[static_cast<size_t>(cell_y)] |= static_cast<uint16_t>(1u << x);
+                    ++pixels;
+                }
+            }
+        }
+        if (pixels >= fewest_pixels) {
+            row.elements.push_back(element);
+        }
     }
-    return r.elements.empty()?Row{}:r;
+    return row.elements.empty() ? Row{} : row;
 }
-inline Table read(const uint32_t* upper){
-    Table t;
-    if(const uint32_t ground=viewer_hud::weak_colour(upper))
-        t.rows={read_field(upper,ground,2,128,69),read_field(upper,ground,2,128,83),
-                read_field(upper,ground,128,244,69),read_field(upper,ground,128,244,83)};
-    return t;
+
+inline Table read(const uint32_t* upper) {
+    const viewer_affinity::Affinity affinity = viewer_affinity::read(upper);
+    Table table;
+    for (size_t i = 0; i < table.rows.size(); ++i) {
+        table.rows[i] = row_of(affinity.lines[i], affinity.colours(), viewer_affinity::line_places[i].top);
+    }
+    return table;
 }
 
 // Where the band stands in the widened picture. Its right side follows the slanted side of the target's

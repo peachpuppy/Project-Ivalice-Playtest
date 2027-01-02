@@ -1,7 +1,8 @@
 """Developer tool: turn a working clang/MinGW CMake+Ninja build of the game into a portable build plan.
 
 usage: export_build_plan.py --build B --repo R --package P --upstream U --toolchain T --out PLAN.json [--cpu0-parts N]
-       export_build_plan.py --from-plan OLD.json [--cpu0-parts N] [--no-auto-import] [--add-bank BANK ...] --out PLAN.json   (rewrite an existing plan)
+       export_build_plan.py --from-plan OLD.json [--cpu0-parts N] [--no-auto-import] [--add-bank BANK ...]
+                            [--light-rows] --out PLAN.json   (rewrite an existing plan)
 
 The plan is what tools/build_game_portable.py replays on a player's PC without CMake, Ninja or
 Visual Studio. It holds only file names, compiler flags and placeholders ({repo}, {package},
@@ -24,6 +25,7 @@ STAGE = [  # configure-time staging done by cmake/DevBoot.cmake (execute_process
     ['tools/prepare_dev_audio_source.py', '{upstream}', '{build}'],
     ['tools/prepare_dev_video_source.py', '{upstream}', '{build}'],
     ['tools/prepare_dev_soft3d_source.py', '{upstream}', '{build}'],
+    ['tools/prepare_dev_row_header.py', '{upstream}', '{build}'],
 ]
 
 
@@ -151,6 +153,23 @@ def add_bank(plan, bank):
     return plan
 
 
+# The files that hold one function for each instruction of the game. The regions, which run most of the time,
+# are not among them and keep their full optimisation.
+ROW_SOURCE = re.compile(r'\{package\}/(?:(?:copy|wram)_cpu[01]_[0-9]+|authored_cpu[01](?:_part_[0-9]{2})?)\.c')
+ROW_OPTIONS = ['-O1', '-iquote', '{build}/dev-row-source']
+
+
+def light_rows(plan):
+    """Compile the single instructions with called helpers (tools/prepare_dev_row_header.py) and at -O1."""
+    for job in plan['compile']:
+        command = job['argv']
+        if ROW_SOURCE.fullmatch(job['src']) and ROW_OPTIONS[1] not in command:
+            at = command.index('-o')
+            command[at:at] = ROW_OPTIONS
+    plan['stage'] = STAGE
+    return plan
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     for k in ('build', 'repo', 'package', 'upstream', 'toolchain'):
@@ -165,6 +184,8 @@ def main():
                     help='with --from-plan: add ' + NO_AUTO_IMPORT + ' to every clang compile step (see add_no_auto_import)')
     ap.add_argument('--add-bank', action='append', default=[], metavar='BANK',
                     help='with --from-plan: also compile and link this copied-code bank (see add_bank); repeatable')
+    ap.add_argument('--light-rows', action='store_true',
+                    help='with --from-plan: compile the single instructions the quick way (see light_rows)')
     a = ap.parse_args()
     if a.from_plan:
         plan = json.loads(a.from_plan.read_text(encoding='utf-8'))
@@ -176,6 +197,8 @@ def main():
             add_no_auto_import(plan)
         for bank in a.add_bank:
             add_bank(plan, bank)
+        if a.light_rows:
+            light_rows(plan)
         write_plan(plan, a.out)
         return
     missing = [k for k in ('build', 'repo', 'package', 'upstream', 'toolchain') if getattr(a, k) is None]

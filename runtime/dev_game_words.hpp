@@ -9,7 +9,7 @@
 // page. With an older file they are read from the text groups that the game has loaded: a page can need a word whose
 // group is not there ("None" on the Items page before the first visit to a shop).
 // Where the DS page has the word only as a picture (column heads, Lv., HP), it is written here in our letters, spelled
-// as on that picture (owner, Dec 22). Two words are on no DS page: "Select" and "was"; they are translated here.
+// as on that picture (owner, Dec 22). Three words are on no DS page: "Select", "was" and "Judge"; they are translated here.
 namespace viewer_words {
 using Ram=viewer_shop::Ram;
 using dev_game_language::Language;
@@ -20,7 +20,7 @@ enum Word {system,save,load,config,back,help,close_help,item_list,item_info,hp,m
            quest_list,quest_report,territory,primer,loot,privileges,laws,clan_info,rewards,name_character,
            nothing,ap,sort_by,
            auction_records,played,bonuses,first,second,third,coins_1,coins_2,coins_3,coins_5,passes,
-           delete_letter,done,select,was,quick_save,count};
+           delete_letter,done,select,was,quick_save,judge,count};
 // spanish / french: the word on the DS page's picture; none = the word of the text group (0: there is none).
 // "" = nothing is written there.
 struct Place {uint16_t group,number;const char* english;const char* spanish=nullptr;const char* french=nullptr;};
@@ -44,7 +44,7 @@ constexpr Place places[count]={
     {7,133,"1-Coin Tokens"},{7,134,"2-Coin Tokens"},{7,135,"3-Coin Tokens"},{7,136,"5-Coin Tokens"},{7,137,"Passes"},
     {0,0,"Delete","Borrar","Effacer"},{0,0,"Done","Aceptar","Valider"},
     {0,0,"Select","Elegir","Choisir"},{0,0,"was ","antes: ","avant : "}, // the item worn until now stands behind it
-    {9,113,"Quick Save"}};
+    {9,113,"Quick Save"},{0,0,"Judge","Juez","Juge"}};
 
 // Read again every picture while their group is loaded, and kept while it is not. The title's Language menu changes the
 // language first and loads the texts later: a word read only once would stay in the old language (Load, Dec 22).

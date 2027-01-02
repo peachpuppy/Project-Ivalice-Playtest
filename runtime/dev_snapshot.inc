@@ -15,6 +15,7 @@
 #include "dev_snapshot.h"
 #include "dev_snapshot_lean.h"
 #include "dev_replace_file.h"
+#include "dev_state_refusal.h"
 #include "dev_save.h"
 #if defined(_MSC_VER)
 #pragma warning(push)
@@ -274,8 +275,12 @@ static void snapshot_take(void){
  * Returns NULL (f holds the image, ready to apply) or why it cannot be loaded. */
 static const char* snapshot_open(DevSnapFile* f,const char* path){
     memset(f,0,sizeof(*f));f->base.saving=0;f->base.blob=snap_blob;f->base.vblob=snap_vblob;f->base.fail=snap_fail;
-    FILE* file=fopen(path,"rb");if(!file)return "no saved state";
-    for(;;){snap_need(f,1<<20);const size_t n=fread(f->data+f->size,1,f->capacity-f->size,file);f->size+=n;if(!n)break;}
+    FILE* file=fopen(path,"rb");if(!file)return dev_state_open_reason(errno);
+    for(;;){
+        snap_need(f,1<<20);const size_t n=fread(f->data+f->size,1,f->capacity-f->size,file);f->size+=n;if(!n)break;
+        /* Some other file of many gigabytes must not fill the memory: that would end the game. */
+        if(f->size<8 || memcmp(f->data,"IVSNAP01",8))break;
+    }
     const int bad=ferror(file);fclose(file);
     if(bad)return "the state file could not be read";
     if(f->size<32 || memcmp(f->data,"IVSNAP01",8))return "not a Project Ivalice state file";
@@ -302,8 +307,14 @@ static void snapshot_apply(DevSnapFile* f,int keep_save){
         dev_window_snapshot_loaded(host_window);
         /* A run can begin in the middle of a summon: its first picture is drawn before the window has shown anything. */
         dev_geometry_set_scene_view(dev_window_shows_scenes(host_window));
-        /* A page can need its first picture without the game's own windows. */
-        dev_geometry_set_presented_ui(dev_geometry_width() > 256u ? dev_window_presented_ui(host_window) : 0);
+        /* A page can need its first picture without the game's own windows. The window has not seen the page yet, so
+         * the state says what was asked for. */
+        int page = dev_window_presented_ui(host_window);
+        const int saved_page = dev_video_restored_request();
+        if (saved_page && dev_window_shows_scenes(host_window)) {
+            page = saved_page;
+        }
+        dev_geometry_set_presented_ui(dev_geometry_width() > 256u ? page : 0);
     }
 }
 /* Before the first turn: replace the freshly booted state with the snapshot's.
@@ -383,12 +394,11 @@ static void player_state(unsigned request){
         dev_window_notice(host_window,ok?"State saved":"Could not save the state (file not writable)");
         return;
     }
+    dev_bring_back_old_file(path);
     DevSnapFile f;const char* why=snapshot_open(&f,path);
     if(why){
         free(f.data);
-        /* Say how to carry on: the in-game save is untouched and is what continues a campaign. */
-        snprintf(message,sizeof(message),"Cannot load the state: %s%s",why,!strcmp(why,"no saved state")?" yet (save one first)":
-                 ". Your in-game save is not affected: to continue your campaign, use Load on the title screen.");
+        dev_state_refusal(message,sizeof(message),why);
         fprintf(stderr,"DEV_STATE_REFUSED reason=\"%s\" path=%s\n",why,path);
         dev_window_notice(host_window,message);return;
     }

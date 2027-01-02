@@ -77,6 +77,8 @@ static void simulate_launch(DWORD code, int with_log) {
         require_message(!wcsstr(dialog, L"Copies of earlier saves are in"), "no promise of backups");
         require_message(wcsstr(dialog, L"If no backup exists, keep the damaged file") != NULL, "first import");
         require_message(wcsstr(dialog, L"rename the damaged current.bin") != NULL, "keep rename instructions");
+        require_message(!wcsstr(dialog, L"newest backup"), "newest file may be damaged");
+        require_message(wcsstr(dialog, L"If available, check the log") != NULL, "optional recovery hint");
     }
     require_message(!wcsstr(dialog, L"include that file"), "no request for full log");
     require_message(!wcsstr(dialog, L"run Setup again"), "no in-place reinstall");
@@ -123,6 +125,20 @@ static void check_profile(DWORD code, wchar_t *arguments, int with_log, const wc
                     "profile log advice");
 }
 
+static void check_controls_option(DWORD code) {
+    wchar_t arguments[] = L"--controls \"Profiles\\\x03A9 layout.ini\"";
+    simulated_exit = code;
+    log_available = FALSE;
+    dialog_count = 0;
+    forwarded[0] = L'\0';
+    int status = wWinMain(NULL, NULL, arguments, 0);
+    require_message(status == (int)code && dialog_count == 1, "controls option status");
+    require_message(wcsstr(forwarded, arguments) != NULL, "preserve Unicode controls path");
+    require_message((wcsstr(dialog, L"Setup.cmd there") != NULL) == (code == 9), "fresh folder only for setup");
+    require_message(!wcsstr(dialog, L"--saves") && !wcsstr(dialog, L"Example data") &&
+                    !wcsstr(dialog, L"layout.ini"), "no profile assumptions or options in message");
+}
+
 static void check_oversized_command(void) {
     wchar_t arguments[2048] = L"--saves=";
     for (size_t i = wcslen(arguments); i + 1 < sizeof arguments / sizeof arguments[0]; ++i) {
@@ -148,12 +164,23 @@ int wmain(void) {
     check_session(4, L"reopen this installation");
     check_session(5, L"progress you saved was kept");
     check_session(6, L"\\saves\\backups");
+    check_session(7, L"not allowed to use the game folder");
+    require_message(wcsstr(dialog, L"Keep the old folder") != NULL, "progress can wait in the locked folder");
+    check_session(8, L"\\build\\DevBoot");
+    require_message(wcsstr(dialog, L"your own Windows account is an administrator") != NULL, "whose saves are opened");
+    check_session(1, L"code 1");
+    require_message(!wcsstr(dialog, L"Setup.cmd"), "generic errors keep generic advice");
+    check_session(9, L"writable folder and run Setup.cmd there");
+    require_message(wcsstr(dialog, L"wait for it to finish") && wcsstr(dialog, L"keep this folder") &&
+                    wcsstr(dialog, L"Do not run it as administrator"), "preserve the incomplete installation");
+    check_controls_option(1);
+    check_controls_option(9);
     check_session(42, L"code 42");
     check_profile(3, L"--saves \"Profiles\\Two Words\"", FALSE, L"review folder");
     check_profile(4, L"--saves=Profiles\\Other", TRUE, L"same options");
     check_profile(6, L"--s=\"Another Profile\"", FALSE, L"backups folder");
     check_profile(6, L"--sav Profile", TRUE, L"keep the damaged file");
     check_oversized_command();
-    puts("PASS Windows launcher messages (19 synthetic cases)");
+    puts("PASS Windows launcher messages (29 synthetic cases)");
     return EXIT_SUCCESS;
 }

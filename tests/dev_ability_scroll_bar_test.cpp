@@ -1,6 +1,7 @@
 // The scroll bar beside the list of Set Abilities and beside the choices for a reaction or passive ability: the game's
 // own, with both arrows. Authored pixels only. Their places are measured on the DS in English, French and Spanish.
 #include "dev_ability_pages.hpp"
+#include "outlined_letters_fixture.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -102,9 +103,8 @@ static const viewer_fitting_room::Tracker& empty_unit() {
 }
 
 // The list of Set Abilities with `count` sets.
-static Canvas draw_sets(const Screens& screens, int count, int row, Layout& hits) {
-    static const viewer_law::Assets assets = test_assets();
-    const auto& unit = empty_unit();
+static Canvas draw_sets(const Screens& screens, int count, int row, Layout& hits, const viewer_law::Assets& assets,
+                        const viewer_fitting_room::Tracker& unit) {
     Canvas canvas(wide * high, 0);
     std::vector<uint32_t> scratch;
     viewer_jobs::UnitMenuState page;
@@ -115,6 +115,10 @@ static Canvas draw_sets(const Screens& screens, int count, int row, Layout& hits
                                  true, true, nullptr, screens.at);
     CHECK(is_drawn);
     return canvas;
+}
+static Canvas draw_sets(const Screens& screens, int count, int row, Layout& hits) {
+    static const viewer_law::Assets assets = test_assets();
+    return draw_sets(screens, count, row, hits, assets, empty_unit());
 }
 static Screens set_list(Language language, int count, int chosen, int name_columns) {
     Screens screens(language);
@@ -250,7 +254,41 @@ static void test_longest_name_of_the_choices() {
     }
 }
 
+// A name and a job of any width are in our own letters, whole. Nothing of the DS page's header is copied.
+static void test_long_names_are_whole() {
+    constexpr uint32_t plate = 0x003051, ds_name = 0xcbe3db;
+    struct Names {
+        const char *unit, *job;
+    };
+    const Names all_names[] = {{"Smoldering Incubus the Elder", "Chocobo Knight"},
+                               {"S\xE9leb la Noctambule", "Ma\xEEtre-chocobo"},
+                               {"Guardi\xE1n del tesoro perdido", "Chocojinete marr\xF3n"},
+                               {"Al", "Ninja"}};
+    viewer_law::Assets assets = test_assets();
+    assets.font = outlined_letters();
+    const viewer_clan::DrawData data{&assets};
+    for (const auto& names : all_names) {
+        viewer_fitting_room::Tracker unit;
+        unit.unit.unit_number = 88;
+        std::snprintf(unit.name, sizeof unit.name, "%s", names.unit);
+        std::snprintf(unit.job_name, sizeof unit.job_name, "%s", names.job);
+        Screens screens = set_list(Language::english, 5, 1, 20);
+        Screens::fill(screens.upper, {18, 0, 100, 28}, ds_name);
+        Layout hits;
+        const Canvas canvas = draw_sets(screens, 5, 1, hits, assets, unit);
+        CHECK(extent_of(canvas, ds_name).count == 0);
+
+        const int x = extent_of(canvas, plate).left + 4, room = 272 - x;
+        const std::string numbered = std::string("88 ") + names.unit;
+        const bool is_one_line = std::string(names.job) == "Ninja";
+        const auto steps = viewer_jobs_cards::accept::name_steps(data, numbered, room);
+        check_whole_letters(canvas, assets.font, numbered, x, is_one_line ? 9 : 6, letter, &steps);
+        check_whole_letters(canvas, assets.font, names.job, is_one_line ? x + 57 : x, is_one_line ? 9 : 18, letter);
+    }
+}
+
 int main() {
+    test_long_names_are_whole();
     test_bar_beside_the_sets();
     test_longest_name_beside_the_bar();
     test_cursor_moves_nothing_beside_the_sets();

@@ -48,7 +48,7 @@ DsScreen empty_page(int down_by = 0) {
 Canvas draw(const DsScreen& screen, int down_by = 0) {
     Canvas canvas;
     Layout touches;
-    draw_notice(Src{screen.pixels.data(), 256, 0}, canvas, touches, {true, 0, 0}, {true, 0, down_by});
+    draw_notice(DsPicture{screen.pixels.data()}, canvas, touches, {true, 0, 0}, {true, 0, down_by});
     return canvas;
 }
 
@@ -77,10 +77,10 @@ void test_ground_is_not_copied() {
     screen.fill(23, 43, 2, 3, 0xae5538);
     const Canvas canvas = draw(screen);
     check(pixel_at(canvas, 21, 43 + notice_shift) == letter_ink, "the letter is there");
-    check(pixel_at(canvas, 23, 44 + notice_shift) == panel_ink, "inside a letter is our own ground");
+    check(pixel_at(canvas, 23, 44 + notice_shift) == panel_colour, "inside a letter is our own ground");
     int copied = 0;
     for (int y = 60; y < 160; ++y) {
-        for (int x = 8; x < 240; ++x) copied += pixel_at(canvas, x, y) != panel_ink;
+        for (int x = 8; x < 240; ++x) copied += pixel_at(canvas, x, y) != panel_colour;
     }
     check(copied == 0, "the ground of the DS page stays away");
 }
@@ -96,7 +96,7 @@ void test_destination_is_whole_and_slides_with_the_page() {
         DsScreen screen = empty_page(down_by);
         draw_destination(screen, down_by);
         const Canvas canvas = draw(screen, down_by);
-        const int row = 37 + notice_shift + Off{true, 0, down_by}.rise();
+        const int row = 37 + notice_shift + Offset{true, 0, down_by}.card_rise();
         check(pixel_at(canvas, 17, row) == card_outline, "the card of the destination has its outline");
         check(pixel_at(canvas, 244, row + 5) == card_outline, "the card of the destination is whole up to its right edge");
         check(pixel_at(canvas, 30, row + 5) == card_dark, "the card keeps its dark colour while it slides");
@@ -109,8 +109,8 @@ void test_scroll_bar_stands_only_at_the_right() {
     screen.fill(241, 52, 8, 80, viewer_scroll_bar::brown.thumb);
     screen.fill(241, 132, 8, 14, viewer_scroll_bar::brown.track);
     const Canvas canvas = draw(screen);
-    check(pixel_at(canvas, 242, 80 + notice_shift) == panel_ink, "no second scroll bar at its place on the DS");
-    check(pixel_at(canvas, 242 + shift - 1, 80 + notice_shift) == viewer_scroll_bar::brown.thumb,
+    check(pixel_at(canvas, 242, 80 + notice_shift) == panel_colour, "no second scroll bar at its place on the DS");
+    check(pixel_at(canvas, 242 + added_columns - 1, 80 + notice_shift) == viewer_scroll_bar::brown.thumb,
           "the scroll bar stands at the right");
 }
 

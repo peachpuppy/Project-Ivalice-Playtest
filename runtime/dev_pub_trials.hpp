@@ -1,92 +1,114 @@
 #pragma once
+// Pub > Clan Trials in 16:9. Both windows show the card (dev_menu_cards.hpp); how it comes and goes is in
+// dev_pub_trials_movement.hpp.
+//
+// On the DS the list of trials and each trial's notice are on the lower screen. The upper screen keeps the clan sheet:
+// its CLAN TALENTS and its CP decide every trial ("Eligibility: All clan talents must exceed 1"). So the card shows
+// both: the game's lower screen in a 4:3 frame at the left, and beside it that block of the clan sheet, at the game's
+// own size and in the sheet's own look, read live from the upper screen. The game keeps the list, cursor, scrolling,
+// L / R, pages and every choice; touches on the frame reach the game's lower screen.
+//
+// The game's memory says when the card is up (trials_page), never the pixels.
 #include "dev_picture_limits.hpp"
+#include "dev_pub_notice.hpp"
 #include "dev_window_clan.hpp"
 #include "dev_window_shop.hpp"
 
-// v0.4.3 top-screen audit gap 7 (owner choice B, Dec 8): Pub > Clan Trials.
-//
-// On the DS the trials list and each trial's notice are on the lower screen; the upper screen
-// keeps the clan sheet, whose CLAN TALENTS block and CP are what every trial is judged on
-// ("Eligibility: All clan talents must exceed 1"). Widescreen showed only the lower screen. This
-// card is a 16:9 page like the auction card: the game's lower screen in a 4:3 frame at the left
-// (the room is not widened while it is up), and beside it the sheet's CLAN TALENTS heading, the
-// four talent bars with their numbers, and CP, at the game's own size and in the sheet's own
-// look, read live from the upper screen. The game keeps the list, cursor, scrolling, L / R, pages
-// and every choice; stylus taps on the frame reach the game's lower screen.
-//
-// When it shows is decided from game memory (`trials_page`), never from pixels or frame counts.
 namespace viewer_pub_trials {
-using Canvas=std::vector<uint32_t>;
+using Canvas = std::vector<uint32_t>;
+using viewer_clan::height;
 using viewer_clan::Rect;
 using viewer_clan::width;
-using viewer_clan::height;
 
 // ---- Game state (read-only) ----
-// Measured on the spare laptop (report v043-gap7, headless snapshots of the Pub routes): the Pub
-// room widget (handler 0x020F8434, always in the live-widget list while the Pub's pages are up)
-// points at its open list (+0xD0) and its open notice (+0xD4). Quest Roster, Clan Trials and
-// Rumors share the list widget (handler 0x021383FC) and quests and trials share the notice widget
-// (0x0213CC28); what each one shows is its kind, the low byte of +0x84:
-//   list   1 Quest Roster, 3 Clan Trials, 0 Rumors (the next byte is the tab)
-//   notice 1 a quest, 6 a clan trial (the high half is the quest / trial number; the next byte is a
-//          flag the game sets for one frame after B, e.g. 0x0206 at frame 8961, which the first
-//          spare window run showed as a one-frame drop when the whole low half was compared)
-// Going from the list to a notice and back, the room swaps the two pointers in the same game
-// frame (the notice is pointed at one frame before it joins the widget list), so the page is
-// never "between" pages. Leaving the list for the Pub menu clears the list pointer.
-constexpr uint32_t room_widget=0x020f8434,list_widget=0x021383fc,notice_widget=0x0213cc28;
-constexpr uint32_t room_list=0xd0,room_notice=0xd4,kind_field=0x84;
-constexpr uint32_t trials_list_kind=3,trial_notice_kind=6;
-enum class Page : uint8_t { none,list,notice };
-inline Page trials_page(const uint8_t* ram){
-    if(!ram)return Page::none;
-    const viewer_shop::Ram r{ram};
-    const auto object=[&](uint32_t address,uint32_t handler){
-        return address && address%4==0 && r.ok(address,kind_field+4) && r.u32(address)==handler;
+// The Pub's room stands in the game's list of open parts while the Pub's pages are up. It points at its open list and
+// at its open notice. Quest Roster, Current Quests, Clan Trials and Rumors share one kind of list; the low byte of
+// kind_field says which it is: 1 Quest Roster, 2 Current Quests, 3 Clan Trials, 0 Rumors.
+// What a notice is about: dev_pub_notice.hpp.
+// From the list to a notice and back the room changes both pointers in the same frame, so there is always a page.
+// Leaving the list for the Pub menu clears its pointer.
+constexpr uint32_t room_widget = 0x020f8434;
+constexpr uint32_t list_widget = 0x021383fc;
+constexpr uint32_t room_list = 0xd0;
+constexpr uint32_t room_notice = 0xd4;
+constexpr uint32_t kind_field = 0x84;
+constexpr uint32_t trials_list_kind = 3;
+enum class Page : uint8_t { none, list, notice };
+
+inline Page trials_page(const uint8_t* ram) {
+    if (!ram) {
+        return Page::none;
+    }
+    const viewer_shop::Ram memory{ram};
+    const auto is_object = [&](uint32_t address, uint32_t handler) {
+        return address && address % 4 == 0 && memory.ok(address, kind_field + 4) && memory.u32(address) == handler;
     };
-    for(const auto& [room,kind]:viewer_parts::open_parts(r)){
-        if(kind!=room_widget || !r.ok(room,room_notice+4))continue;
-        const uint32_t list=r.u32(room+room_list),notice=r.u32(room+room_notice);
-        if(object(list,list_widget) && (r.u32(list+kind_field)&0xffu)==trials_list_kind)return Page::list;
-        if(object(notice,notice_widget) && (r.u32(notice+kind_field)&0xffu)==trial_notice_kind)return Page::notice;
+    for (const auto& [room, kind] : viewer_parts::open_parts(memory)) {
+        if (kind != room_widget || !memory.ok(room, room_notice + 4)) {
+            continue;
+        }
+        const uint32_t list = memory.u32(room + room_list);
+        const uint32_t notice = memory.u32(room + room_notice);
+        if (is_object(list, list_widget) && (memory.u32(list + kind_field) & 0xffu) == trials_list_kind) {
+            return Page::list;
+        }
+        if (viewer_pub_notice::subject_of(memory, notice) == viewer_pub_notice::Subject::trial) {
+            return Page::notice;
+        }
         return Page::none;
     }
     return Page::none;
 }
 
 // ---- The card ----
-constexpr int page_x=6,page_y=12;                  // the game's lower screen (256 x 192) on the card grid
-constexpr Rect sheet{155,18,101,137};              // CLAN TALENTS heading, four bars, CP (DS upper screen)
-constexpr int sheet_x=270,sheet_y=(height-sheet.h)/2;
-constexpr uint32_t sheet_paper=0xd3c379,frame_rim=0x795637;
+// the game's lower screen (256 x 192) on the card grid
+constexpr int page_x = 6;
+constexpr int page_y = 12;
+constexpr Rect sheet{155, 18, 101, 137}; // CLAN TALENTS heading, four bars, CP (DS upper screen)
+constexpr int sheet_x = 270;
+constexpr int sheet_y = (height - sheet.h) / 2;
+constexpr uint32_t sheet_paper = 0xd3c379;
+constexpr uint32_t frame_rim = 0x795637;
 
 // The card without the live pictures (drawn once).
-inline void background(Canvas& c){
-    viewer_clan::system_paper(nullptr,c);
-    viewer_clan::card(c,3,1,width-6,height-2);
-    viewer_clan::rounded(c,page_x-2,page_y-2,256+4,192+4,3,frame_rim);
+inline void draw_background(Canvas& canvas) {
+    viewer_clan::system_paper(nullptr, canvas);
+    viewer_clan::card(canvas, 3, 1, width - 6, height - 2);
+    viewer_clan::rounded(canvas, page_x - 2, page_y - 2, 256 + 4, 192 + 4, 3, frame_rim);
 }
+
 // The sheet's block on the card paper: every pixel but the sheet's own paper colour.
-inline void talents(const uint32_t* upper,Canvas& c){
-    for(int y=0;y<sheet.h;++y)for(int x=0;x<sheet.w;++x){
-        const uint32_t v=upper[(sheet.y+y)*256+sheet.x+x]&0xffffffu;
-        if(v!=sheet_paper)c[static_cast<size_t>(sheet_y+y)*width+sheet_x+x]=v;
+inline void draw_talents(const uint32_t* upper, Canvas& canvas) {
+    for (int y = 0; y < sheet.h; ++y) {
+        for (int x = 0; x < sheet.w; ++x) {
+            const uint32_t pixel = upper[(sheet.y + y) * 256 + sheet.x + x] & 0xffffffu;
+            if (pixel != sheet_paper) {
+                canvas[static_cast<size_t>(sheet_y + y) * width + sheet_x + x] = pixel;
+            }
+        }
     }
 }
 
-// The 16:9 HUD moves the game's edge pieces (the B pill, the PAGE / PREVIOUS/NEXT strip) out to the
-// widened edges; the window turns that off while this card is up (dev_window_wide_hud), so the
-// game draws them at their DS places. Only the card's first frame was drawn before it knew: there
-// each moved group (`ui`, from the runtime) is copied back from the widened picture to its DS place.
-inline void restore_moved(Canvas& c,const uint32_t* wide,int stride,const viewer_hud::UiLayout* ui){
-    if(!wide || !ui || !ui->valid || stride<=256 || stride>448)return;
-    const int side=(stride-256)/2;
-    for(int k=0;k<ui->n && k<viewer_hud::ui_max_groups;++k){
-        const viewer_hud::UiGroup& g=ui->g[static_cast<size_t>(k)];
-        if(g.scene || !g.dx)continue;
-        for(int y=std::max(0,g.y0);y<=std::min(191,g.y1);++y)for(int x=std::max(0,g.x0);x<=std::min(255,g.x1);++x){
-            const int sx=x+g.dx+side;
-            if(sx>=0 && sx<stride)picture_limits::set_page_pixel(c,page_x+x,page_y+y,wide[y*stride+sx]);
+// The 16:9 picture moves the game's edge pieces (the B button, the PAGE strip) out to its edges. The window turns that
+// off while this card is up (dev_window_wide_hud), but the card's first frame was drawn before that: there each moved
+// group (`ui`, from the runtime) is copied back from the widened picture to its DS place.
+inline void restore_moved_groups(Canvas& canvas, const uint32_t* wide, int stride, const viewer_hud::UiLayout* ui) {
+    if (!wide || !ui || !ui->valid || stride <= 256 || stride > 448) {
+        return;
+    }
+    const int side_width = (stride - 256) / 2;
+    for (int i = 0; i < ui->n && i < viewer_hud::ui_max_groups; ++i) {
+        const viewer_hud::UiGroup& group = ui->g[static_cast<size_t>(i)];
+        if (group.scene || !group.dx) {
+            continue;
+        }
+        for (int y = std::max(0, group.y0); y <= std::min(191, group.y1); ++y) {
+            for (int x = std::max(0, group.x0); x <= std::min(255, group.x1); ++x) {
+                const int wide_x = x + group.dx + side_width;
+                if (wide_x >= 0 && wide_x < stride) {
+                    picture_limits::set_page_pixel(canvas, page_x + x, page_y + y, wide[y * stride + wide_x]);
+                }
+            }
         }
     }
 }
@@ -94,22 +116,36 @@ inline void restore_moved(Canvas& c,const uint32_t* wide,int stride,const viewer
 struct Card {
     Canvas canvas;
     viewer_clan::Layout hits;
-    void reset(){canvas.clear();hits.pieces.clear();}
-    // `sheet_shown`: the upper screen is the clan sheet (viewer_hud::clan_upper). Otherwise the
-    // talents column stays plain card paper rather than showing anything else. `wide` / `stride` /
-    // `ui`: the widened picture and the groups the HUD moved in this frame (restore_moved).
-    void draw(const uint32_t* upper,const uint32_t* lower,bool sheet_shown,
-              const uint32_t* wide=nullptr,int stride=256,const viewer_hud::UiLayout* ui=nullptr){
-        if(!lower){reset();return;}
-        if(base.empty())background(base);
-        canvas=base;
+
+    void reset() {
+        canvas.clear();
         hits.pieces.clear();
-        for(int y=0;y<192;++y)std::copy_n(lower+y*256,256,canvas.data()+static_cast<size_t>(page_y+y)*width+page_x);
-        restore_moved(canvas,wide,stride,ui);
-        if(upper && sheet_shown)talents(upper,canvas);
-        hits.map({0,0,256,192},page_x,page_y);
     }
+
+    // `sheet_shown`: the upper screen is the clan sheet (viewer_hud::clan_upper). Otherwise the place of the talents
+    // stays plain paper. `wide`, `stride` and `ui`: the widened picture and the groups that were moved in it.
+    void draw(const uint32_t* upper, const uint32_t* lower, bool sheet_shown, const uint32_t* wide = nullptr,
+              int stride = 256, const viewer_hud::UiLayout* ui = nullptr) {
+        if (!lower) {
+            reset();
+            return;
+        }
+        if (empty_card.empty()) {
+            draw_background(empty_card);
+        }
+        canvas = empty_card;
+        hits.pieces.clear();
+        for (int y = 0; y < 192; ++y) {
+            std::copy_n(lower + y * 256, 256, canvas.data() + static_cast<size_t>(page_y + y) * width + page_x);
+        }
+        restore_moved_groups(canvas, wide, stride, ui);
+        if (upper && sheet_shown) {
+            draw_talents(upper, canvas);
+        }
+        hits.map({0, 0, 256, 192}, page_x, page_y);
+    }
+
 private:
-    Canvas base;
+    Canvas empty_card;
 };
 } // namespace viewer_pub_trials

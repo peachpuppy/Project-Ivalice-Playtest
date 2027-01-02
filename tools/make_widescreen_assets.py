@@ -55,6 +55,7 @@ File format ("IVWA" version 1, little-endian):
   'UIOB': the Unit Info page's 512 sprite tiles (16384 bytes). 'UIOP': its 16 sprite palettes (512 bytes).
   'UIBT' / 'UIBM' / 'UIBP' (optional, v0.4.3): the page's background tiles (1024 x 32 bytes), its 32x32 map (2048
   bytes, the game's 16-bit map entries) and its 16 palettes (512 bytes). Older files have none (no decorations).
+  'WOOD' (optional, v0.4.11): 256 BGR555 colours followed by 256 x 192 palette indices, row by row.
   'EQFX': the 83 equipment effect lines, the same layout as 'LAWF'.
   'LAF2' / 'LAP2' / 'EQF2' / 'LBL2' (optional, v0.4.7): the same three lists in Spanish, and the law header's two
   labels; 'LAF3' / 'LAP3' / 'EQF3' / 'LBL3' in French. The digit is the game's own language number (RAM 0x02125A1E),
@@ -153,15 +154,22 @@ def unlz10(blob):
     return bytes(out[:size])
 
 
+def member_bounds(index, offset):
+    record = int.from_bytes(index[offset:offset + 6], 'little')
+    kind = record & 7
+    start = ((record >> 3) & 0xFFFFFF) * 4
+    size = (record >> 27) * 4
+    return kind, start, size
+
+
 def read_members(pak, idx):
     """Members of a .pak: the _rom.idx is u32 0, then 6-byte records (bits 0-2 kind, 0 = present, 7 = end;
     bits 3-26 start / 4; bits 27-47 size / 4)."""
     members = []
     pos = 4
     while pos + 6 <= len(idx):
-        v = int.from_bytes(idx[pos:pos + 6], 'little')
+        kind, start, size = member_bounds(idx, pos)
         pos += 6
-        kind, start, size = v & 7, ((v >> 3) & 0xFFFFFF) * 4, ((v >> 27) & 0x1FFFFF) * 4
         if kind == 7:
             break
         members.append(unlz10(pak[start:start + size]) if kind == 0 else b'')
@@ -318,6 +326,72 @@ def unit_info_page_art(entry):
     return page_tiles, page_palettes
 
 
+def map_member(entry, name, number):
+    """Maps use the message index format. Each member is raw, even if its first colour starts with 10h."""
+    base = 'map/rom/' + name
+    index = entry(base + '.idx')
+    header_bytes, record_bytes = 4, 6
+    offset = header_bytes + number * record_bytes
+    if offset + record_bytes > len(index):
+        raise ValueError('missing map index record')
+    kind, start, size = member_bounds(index, offset)
+    archive = entry(base + '.dat')
+    if kind != 0 or not size or start + size > len(archive):
+        raise ValueError('invalid ' + name + ' member')
+    return archive[start:start + size]
+
+
+def menu_wood(entry):
+    """Clan Home is map 6003. Its six rectangles meet behind the list, which the game adds separately."""
+    # MapCtrl record 85. MapData and TexData use that record number; the palettes have their own index.
+    map_number, palette_number = 85, 134
+    layout = map_member(entry, 'MapData', map_number)
+    texture = map_member(entry, 'TexData', map_number)
+    palette = map_member(entry, 'PlttData', palette_number)
+    if len(palette) != 256 * 2 or layout[:8] != b'MapData ':
+        raise ValueError('unexpected Clan map or palette')
+    # PRTS is the first chunk after the 32-byte map header. See ffta2_maps.parse_parts.
+    parts, part_bytes = 32, 60
+    tag, length, count = struct.unpack_from('<4sIH', layout, parts)
+    if tag != b'PRTS' or count != 6 or length != 12 + count * part_bytes:
+        raise ValueError('unexpected Clan map parts')
+    return palette + wood_indices(layout[parts + 12:parts + length], texture)
+
+
+def wood_indices(parts, texture):
+    """Draw only the 256 x 192 viewport. The map extends 16 columns past its left edge."""
+    width, height = 256, 192
+    left, top = 400, 160  # the game centres the camera on map point (528, 256)
+    stride = 256          # the map's TEX chunk: one 256-colour texture
+    rows = [bytearray(width) for _ in range(height)]
+    filled = [0] * height
+    # Each part has four 12-byte corners then 12 bytes of drawing attributes.
+    part_bytes = 60
+    positions = range(0, len(parts), part_bytes)
+    # The game stores the right edge second. Draw left to right so a gap or overlap is easy to spot.
+    for start in sorted(positions, key=lambda offset: struct.unpack_from('<h', parts, offset)[0]):
+        x, y, _, source_x, source_y = struct.unpack_from('<5h', parts, start)
+        right, bottom = struct.unpack_from('<2h', parts, start + 24)
+        source_x += max(left - x, 0)
+        first = max(x - left, 0)
+        last = right - left
+        if not (0 <= first < last <= width and top <= y < bottom <= top + height):
+            raise ValueError('unexpected Clan rectangle')
+        last_row = source_y + bottom - y
+        if not (0 <= source_x <= stride - (last - first) and 0 <= source_y < last_row <= len(texture) // stride):
+            raise ValueError('Clan rectangle outside texture')
+        for row in range(y - top, bottom - top):
+            if filled[row] != first:
+                raise ValueError('gap or overlap in Clan map')
+            offset = source_y * stride + source_x
+            rows[row][first:last] = texture[offset:offset + last - first]
+            source_y += 1
+            filled[row] = last
+    if any(end != width for end in filled):
+        raise ValueError('incomplete Clan map')
+    return b''.join(rows)
+
+
 def unit_info_background(entry):
     art = entry(PAGE_ART)
     if len(art) != PAGE_ART_SIZE:
@@ -451,6 +525,9 @@ def build(rom_path):
     portraits = optional('Job portraits', lambda: job_portraits(entry))
     sections = []
     binary = [(b'ICON', sheets[0] + sheets[1]), (b'ICPL', palettes)]
+    wood = optional('menu wood', lambda: menu_wood(entry))
+    if wood:
+        binary.append((b'WOOD', wood))
     if page_art:
         binary += [(b'UIOB', page_art[0]), (b'UIOP', page_art[1])]
         for number, name in sorted(LANGUAGES.items()):

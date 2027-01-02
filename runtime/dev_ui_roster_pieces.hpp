@@ -23,15 +23,13 @@ inline bool is_portrait_art(uint32_t texture_param) {
     return ((texture_param >> 26) & 7u) == texture_format_256;
 }
 
-// Does it lie wholly inside one of the places that a card covers?
-inline bool is_hidden_piece(const Card& card, uint32_t texture_param, const HideRect* rects, int count) {
-    return !is_portrait_art(texture_param) && std::any_of(rects, rects + count, [&](const HideRect& rect) {
-        return card.x0 >= rect.x0 && card.x1 <= rect.x1 && card.y0 >= rect.y0 && card.y1 <= rect.y1;
-    });
-}
-
-// For tests: the DS screen and both sides of the wide picture.
+// For test pictures: any window piece on the DS screen or at the sides of the wide picture.
 constexpr HideRect every_ui_piece{-256, -256, 511, 447};
+inline bool is_hidden_piece(const Card& card, uint32_t texture_param) {
+    const HideRect& rect = every_ui_piece;
+    return !is_portrait_art(texture_param) && card.x0 >= rect.x0 && card.x1 <= rect.x1 && card.y0 >= rect.y0 &&
+           card.y1 <= rect.y1;
+}
 
 // The place of the game's HP card, which stays beside our unit card. It slides in and out at the left whenever another
 // unit is chosen, so it can begin a whole card's width further left.
@@ -56,6 +54,13 @@ struct HudPlate {
 
     bool holds(const Card& card) const {
         return card.x0 >= x0 && card.x1 <= x1 && card.y0 >= top && card.y1 <= bottom;
+    }
+
+    // MARK or GUEST: a word on the upper edge of the card, half above it.
+    bool has_word_on_edge(const Card& card) const {
+        constexpr int rows_above = 8;
+        return card.x0 >= x0 && card.x1 <= x1 && card.y0 >= top - rows_above && card.y0 < top && card.y1 >= top &&
+               card.y1 <= bottom;
     }
 };
 

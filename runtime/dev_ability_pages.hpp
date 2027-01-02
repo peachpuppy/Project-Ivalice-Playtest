@@ -21,8 +21,10 @@ inline void draw_box_content(Canvas& canvas, const uint32_t* lower, Rect from, i
 namespace pages {
 namespace up=viewer_jobs_cards::unit_page;
 constexpr Rect header{3,2,261,up::header_h};
-constexpr int left=3,stats_y=23,vitals_y=138,vitals_h=37,panel_right=382,panels_y=27,panels_h=86,skills_x=253,pitch=14;
-constexpr int list_x=111,list_y=114,list_h=100,buttons_y=195,buttons_upper=178;
+constexpr int panel_right=382,panels_y=27,panels_h=86,skills_x=253,pitch=14;
+// Leave both rows of each panel's shadow between the stats, the race emblem and the stacked buttons.
+constexpr int vitals_y=up::stats_y+up::stats_h+2,vitals_h=37,buttons_upper=vitals_y+vitals_h+2;
+constexpr int list_x=111,list_y=114,list_h=100,buttons_y=195;
 
 // Where everything stands. A longer word for a value makes the stats panel wider (up::stats_box); the boxes right of it
 // then start later and end where they did.
@@ -32,11 +34,11 @@ constexpr int gear_least=118;
 struct Places {Rect stats,vitals,gear,skills,list,help,back;int keep=0;};
 inline Places places(const DrawData& d,const viewer_jobs_cards::StatWords& words,int keep=0){
     Places p;
-    p.stats=up::stats_box(d,words,left,stats_y);
+    p.stats=up::stats_box(d,words,up::stats_x,up::stats_y);
     p.keep=keep;p.stats.w+=keep;
-    const int more=p.stats.w-up::stats_w,gear_x=std::max(119,left+p.stats.w+2);
+    const int more=p.stats.w-up::stats_w,gear_x=std::max(119,p.stats.x+p.stats.w+2);
     const int skills_left=keep?std::max(gear_x+gear_least+1,skills_x):skills_x;
-    p.vitals={left,vitals_y,p.stats.w,vitals_h};
+    p.vitals={p.stats.x,vitals_y,p.stats.w,vitals_h};
     p.gear={gear_x,panels_y,skills_left-1-gear_x,panels_h};
     p.skills={skills_left,panels_y,panel_right-skills_left,panels_h};
     p.list={list_x+more,list_y,panel_right-list_x-more,list_h};
@@ -44,7 +46,11 @@ inline Places places(const DrawData& d,const viewer_jobs_cards::StatWords& words
     p.back={p.help.x+p.help.w+4,buttons_y,std::max(49,24+viewer_shop_cards::advance(d,d.word(viewer_words::back))),16};
     // The two stand side by side left of the list. Where the words are too long for that (French: "Informations" and
     // "Retour" end 26 columns inside it), Help goes above Back, under the HP and MP box.
-    if(p.back.x+p.back.w>p.list.x-2){p.help.y=buttons_upper;p.back.x=p.help.x;}
+    if(p.back.x+p.back.w>p.list.x-2){
+        p.help.y=buttons_upper;
+        p.back.x=p.help.x;
+        p.back.y=p.help.y+p.help.h+1;
+    }
     return p;
 }
 inline uint32_t key_at(int x,int y,const Places& p){
@@ -271,7 +277,8 @@ inline void remove_covered_row_tops(Canvas& c, const UnitLists& lists, int box_t
         up::skills(canvas, lists.data, lists.unit, lists.skills, 1, true, pitch, false, skill_rows);
         return canvas;
     };
-    const Canvas with_covered_rows = draw_lists(viewer_fitting_room::equipment_slots, 4);
+    const Canvas with_covered_rows =
+        draw_lists(viewer_fitting_room::equipment_slots, up::most_abilities);
     const Canvas without_covered_rows = draw_lists(rows_above, rows_above);
     for (int y = box_top - icon_overlap; y < box_top; ++y) {
         for (int x = lists.gear.x; x < panel_right; ++x) {

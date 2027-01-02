@@ -2,6 +2,7 @@
 // Follows the unit whose page the game shows, picture by picture, and keeps everything our pages say about it. Called
 // once a picture by the two window files. It writes nothing to the game's memory.
 #include "dev_fitting_room_memory.hpp"
+#include "dev_job_bar.hpp"
 #include "dev_unit_page_on_screen.hpp"
 #include "dev_unit_pages.hpp"
 #include "dev_unit_values.hpp"
@@ -63,6 +64,7 @@ struct Tracker : UnitValues {
     uint64_t key = 0;                      // a sum of everything the pages show
     int fade = 256;                        // the light of the game's page, 0..256
     unsigned since_info = 1000;            // pictures since the page was last seen
+    int job_bar = 0;                       // filled columns of the bar at the job's name (dev_job_bar.hpp)
     unsigned unit_wait = 0;                // pictures the page of another unit was waited for
     // How many pictures our page stays without the game's page, without all values, and without the next unit's page.
     static constexpr unsigned hold_frames = 8, pending_frames = 30, unit_wait_frames = 12;
@@ -182,6 +184,16 @@ struct Tracker : UnitValues {
         ++version;
     }
 
+    // For a saved state on any page of a unit of the clan. Only Evasion is not in the game's memory. All zero: nothing
+    // to keep.
+    HelpHint save_page_values() const {
+        const bool has_page = tracking && active && complete() && !job_hold && stable_menu_slot(true) != 0;
+        const int of_items = stat_value(unit, viewer_shop::evasion, equipment); // while evasion_base is not known
+        const int evasion = evasion_known ? unit.evasion_base : drawn_evasion - of_items;
+        if (!has_page || evasion < 0 || evasion > 255) return {};
+        return equipment_hint(static_cast<uint32_t>(evasion) + 1, 0);
+    }
+
     uint32_t stable_menu_slot(bool slot_help = false) const {
         if (!unit_menu || !unit.roster || !unit.ok || unit.is_recruit) return 0;
         // Equipment Help has no stat digits to settle. Its card already checked the
@@ -199,6 +211,27 @@ struct Tracker : UnitValues {
             return;
         const auto game = read_unit_picture(upper, nullptr, Ram{ram});
         if (!game.shows_whole_page() || !same_roster_unit(game.unit) || key != key_of(game)) return;
+        read_page_of_new_job(upper);
+        if (complete()) {
+            show();
+            ++version;
+        }
+    }
+
+    // Set after loading a state with View Abilities open in a battle, for one picture. The game's menu names that page
+    // only for units of the clan, and a guest or an enemy could not be taken over there otherwise.
+    bool is_battle_ability_page_loaded = false;
+
+    // A state was loaded with this unit's page open in a battle: the page stood when it was saved, so its values are
+    // taken at once. They must agree with the unit's record.
+    void take_loaded_page(const uint32_t* upper, const uint8_t* ram) {
+        if (!upper || !ram || active || !tracking || !unit.ok) {
+            return;
+        }
+        const auto game = read_unit_picture(upper, nullptr, Ram{ram});
+        if (!game.shows_whole_page() || key != key_of(game)) {
+            return;
+        }
         read_page_of_new_job(upper);
         if (complete()) {
             show();
@@ -238,7 +271,7 @@ struct Tracker : UnitValues {
             pending = 0;
             mark_set_abilities(true);
         }
-        taking_ability_page = false;
+        taking_ability_page = is_battle_ability_page_loaded = false;
     }
 
 private:
@@ -310,11 +343,13 @@ private:
         unit.race = memory.u8(row + job_race);
         unit.move = memory.u8(row + job_move);
         unit.jump = memory.u8(row + job_jump);
+        unit.bare_hands = memory.u8(row + job_bare_hands);
         unit.a_ability_set_1 = memory.u16(row + job_a_ability_set);
         if (unit.a_ability_set_1 >= ability_set_name_count) return false;
         unit.a_ability_set_2 = static_cast<int>(words[second_set]);
         unit.r_ability = static_cast<int>(words[reaction]);
         unit.p_ability = static_cast<int>(words[passive]);
+        unit.has_items_line = has_items_line(memory, unit.record, unit.job);
         for (size_t slot = 0; slot < equipment.size(); ++slot) {
             const uint32_t id = words[first_item + slot];
             if (id > viewer_shop::equipment_last) return false;
@@ -323,9 +358,7 @@ private:
             if (id && (!equipment[slot].ok || !equipment[slot].name[0])) return false;
         }
         read_texts(memory, game.item);
-        if (!name[0] || !job_name[0] || (unit.a_ability_set_1 && !ability_line[0][0]) ||
-            (unit.a_ability_set_2 && !ability_line[1][0]) || (unit.r_ability && !ability_line[2][0]) ||
-            (unit.p_ability && !ability_line[3][0])) {
+        if (!name[0] || !job_name[0] || !has_ability_names()) {
             return false;
         }
         forget_drawn_values();
@@ -372,6 +405,9 @@ private:
             look_for_evasion(game.memory);
         } else {
             key = new_key;
+            if (game.unit.record != unit.record) {
+                job_bar = 0; // never the last unit's, also where the new one's cannot be read
+            }
             change_unit(game.memory, game.unit);
             if (step == Step::change_job && game.shows_whole_page()) {
                 read_page_of_new_job(game.upper);
@@ -382,6 +418,7 @@ private:
         const bool has_values = step == Step::choose_unit || step == Step::change_job;
         const uint64_t previous_page_hash = page_hash;
         read_page(game.upper, has_values && !taking_ability_page && game.shows_whole_page());
+        read_job_bar(game.upper);
         // After loading mid-change the record can already have its new job. The first matching
         // page then arrives without another change to the key.
         if (has_same_key && !active && unit_menu && unit.roster && step == Step::change_job &&
@@ -392,6 +429,14 @@ private:
             }
         }
         show();
+    }
+
+    void read_job_bar(const uint32_t* upper) {
+        const int bar = viewer_job_bar::read(upper);
+        if (bar >= 0 && bar != job_bar) {
+            job_bar = bar;
+            ++version;
+        }
     }
 
     void follow_menu(const UnitPicture& game) {
@@ -427,7 +472,8 @@ private:
             fade = game.level;
             return false;
         }
-        if (!(game.upper && menu_state.shows_abilities()) || game.room_step != 0) {
+        const bool is_named = menu_state.shows_abilities() || is_battle_ability_page_loaded;
+        if (!(game.upper && is_named) || game.room_step != 0) {
             leave();
             return false;
         }
@@ -473,7 +519,7 @@ private:
         sum.add(game.room_step);
         sum.add(static_cast<uint64_t>(game.item));
         sum.add(static_cast<uint64_t>(was_id));
-        for (int change : job_change.d) {
+        for (int change : job_change.changes) {
             sum.add(static_cast<uint32_t>(change));
         }
         for (uint32_t offset = 0; offset < record_bytes; offset += 4) {
@@ -525,7 +571,8 @@ private:
 
     // The game changes the unit's address one picture before it draws that unit's page (four pictures on Change Jobs).
     // Until then the page's numbers are still those of the unit before, and so is everything we show. The number and
-    // the name on the page tell when it has been drawn: they are never the same for two units of the clan.
+    // the name on the page tell when it has been drawn: they are never the same for two units of the clan, or for two
+    // enemies.
     bool is_page_of_last_picture(const uint32_t* upper, bool has_page) {
         const uint64_t before = page_owner;
         page_owner = has_page ? checksum_of_owner(upper) : 0;
@@ -546,8 +593,7 @@ private:
         const bool is_old_page = is_page_of_last_picture(game.upper, game.shows_whole_page());
         const bool is_same_step =
             (game.room_step == 0 && step == Step::choose_unit) || (game.is_change_jobs() && step == Step::change_job);
-        const bool is_other_unit =
-            unit.ok && unit.roster && game.unit.ok && game.unit.roster && game.unit.record != unit.record;
+        const bool is_other_unit = unit.ok && game.unit.ok && game.unit.record != unit.record;
         const bool is_waiting =
             is_old_page && is_same_step && is_other_unit && game.is_unit_menu && unit_menu && was_shown;
         return keeps_waiting(is_waiting);

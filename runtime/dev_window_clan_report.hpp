@@ -119,11 +119,15 @@ inline void draw_report(const uint32_t*,const uint32_t* lower,std::vector<uint32
         clan_back_pill(lower,canvas,hits);
         return;
     }
-    // The smaller RANK type is drawn with a separate three-ink palette.
+    // The smaller RANK type is drawn with a separate three-ink palette. Its number is white, without an outline: that is
+    // for the game's dark bar. On our paper it gets the dark ink of the letters' outlines.
+    constexpr uint32_t white_number=0xffffe7,dark_ink=0x3c1c1c;
     for(int y=139;y<153;++y)for(int x=201;x<249;++x){
         const uint32_t pix=lower[y*256+x],rgb=pix&0xffffffu;
-        if(rgb==0x4d1c1c || rgb==0xc78665 || rgb==0x963c2c || rgb==0xffffe7)
+        if(rgb==0x4d1c1c || rgb==0xc78665 || rgb==0x963c2c)
             paint(canvas,left+x-201,title_end+y-139,pix);
+        else if(rgb==white_number)
+            paint(canvas,left+x-201,title_end+y-139,dark_ink);
     }
     const int rule=title_end+16;
     band(canvas,left,rule,available,1,0xbd9b65);

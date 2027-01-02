@@ -219,7 +219,16 @@ struct Item {
     char name[name_cap]{};
     std::array<std::array<char,name_cap>,max_abilities> ability_name{},job_name{};
     bool plain=false;                // not equipment (Items tab): name and icon only
+    bool is_weapon=false;            // held in a hand and not a shield: the unit does not fight with bare hands
+    int grown=0;                     // what the clan's deeds have added to grown_stat
+    Stat grown_stat=attack;
 };
+// What a hand can hold has 1 at +0x06; of those only the shields are no weapons. Read in the game's code (0x020B99CC).
+constexpr uint32_t item_place=0x06u;
+constexpr int held_in_hand=1,shield_category=26;
+// Two items grow with the clan: the game adds a number of the save to one of their values. Same place in the code.
+struct GrowingItem {int id; Stat stat; uint32_t growth_addr;};
+constexpr GrowingItem growing_items[]={{63,attack,0x0212D839u},{338,defense,0x0212D83Au}};
 constexpr int equipment_effect_count=83; // the game's effect lines (message group 18, entries 117..199)
 // Record fields only (no names).
 // A list entry that is not equipment (Items tab): name and icon only, no stats or abilities.
@@ -234,6 +243,10 @@ inline Item read_item(const Ram& r,int id){
     const int e=r.u8(a+4);it.element=e<=8?e:0;
     {const int fx=r.u8(a+0x12);it.effect=fx>=1 && fx<=equipment_effect_count?fx:0;}
     for(int s=0;s<stat_count;++s)it.stat[s]=r.u8(a+stat_offset[s]);
+    it.is_weapon=r.u8(a+item_place)==held_in_hand && it.category!=shield_category;
+    for(const GrowingItem& growing:growing_items){
+        if(growing.id==id){it.grown=r.u8(growing.growth_addr);it.grown_stat=growing.stat;}
+    }
     for(int k=0;k<max_abilities;++k){
         const int ab=r.u16(a + 0x1E + 2u*k),jb=learnable_job(r,r.u8(a+0x1B+k));
         if(ab>0 && ab<ability_name_count){it.ability[it.ability_count]=ab;it.job[it.ability_count]=jb;++it.ability_count;}
@@ -447,7 +460,10 @@ struct Tracker {
             if(unit && !unit_list){unit_list=true;++version;}
             else if(list && unit_list){unit_list=false;++version;}
             if(jobs_page!=(unit_list && jobs)){jobs_page=unit_list && jobs;++version;}
-            const bool page=list || unit || unit_keep || item_info(lower);
+            // Help covers the header of the Item Info card. The edge of its panel is in sight below the message. L works
+            // under it, and while the upper screen changes to the job page or back it shows neither of the two.
+            const bool card_under_help = unit_list && lower && info_left(lower) > 0;
+            const bool page=list || unit || unit_keep || item_info(lower) || card_under_help;
             if(page)unseen=0;else if(unseen<bridge_frames)++unseen;
             const bool keep=active && (page || (top && unseen<bridge_frames));
             if(start || keep){active=true;hold=hold_frames;}
@@ -574,11 +590,6 @@ inline int text_w(const char* s){
     return w>0?w:0;
 }
 
-// ---- the shop's colours (sampled from the Buy list) --------------------------
-constexpr uint32_t c_fill=0x7d3420,
-                   c_bar=0x4d1c1c,c_bar_text=0xc78665,c_text=0xdfd7cf,c_bright=0xffffef,
-                   c_shadow=0x3c1c1c,c_line=0x9e553c,c_dim=0xc78665;
-
 // Newly drawn 7x7 element icons; letters pick colours per icon.
 struct Icon {const char* row[7];uint32_t a,b,c;};
 constexpr Icon element_icon[9]={
@@ -592,15 +603,6 @@ constexpr Icon element_icon[9]={
     {{"...a...","...a...","aabcbaa","...a...","...a...","...a...","......."},0xdfc76d,0xfff7be,0xffffff}, // holy
     {{"..aaa..",".abbba.","abbcbba","abccbba","abbbbba",".abbba.","..aaa.."},0x241030,0x6d3c8e,0xae7dcf}, // dark
 };
-
-// v0.4 (owner: keep the original screens' icons): the ability-type tag the DS
-// shows before each ability.
-enum AbilityKind {a_ability=1,r_ability=2,p_ability=3};
-// Newly drawn tags (9 x 9): an arrow-tag in the type's colour with its letter.
-struct Tag {char letter;uint32_t fill,dark,light,ink;};
-constexpr Tag ability_tag[4]={{' ',0,0,0,0},{'A',0x41a228,0x086120,0x92cb10,0xdbfb82},
-                              {'R',0xc73c1c,0x6d1408,0xef7d45,0xffdf9e},{'P',0x2c6dcf,0x0c2c6d,0x5d9eef,0xd7efff}};
-constexpr const char* tag_shape[9]={"#######..","########.","#########","#########","#########","#########","#########","########.","#######.."};
 
 // ---- the game's item icons (v0.4, owner: "extract them from our game") ------------
 // Not in the repository or the download: tools/make_widescreen_assets.py copies the
@@ -815,40 +817,7 @@ struct IconMemory {
 struct Canvas {
     uint32_t* out=nullptr;int pw=0,ph=0;
     void put(int x,int y,uint32_t v) const{if(x>=0 && y>=0 && x<pw && y<ph)out[y*pw+x]=v;}
-    void box(int x,int y,int w,int h,uint32_t v) const{for(int j=y;j<y+h;++j)for(int i=x;i<x+w;++i)put(i,j,v);}
-    // Text with the game-style drop shadow; past `right_limit` a dot shows that it continues.
-    void text(int x,int y,const char* s,uint32_t ink,int right_limit,bool shadow=true) const{
-        for(;s && *s;++s){
-            const Glyph* g=glyph(*s);const int gw=glyph_w(g);
-            if(x+gw>right_limit){
-                put(x,y+6,ink);if(shadow)put(x+1,y+7,c_shadow);break;
-            }
-            for(int j=0;j<glyph_rows;++j){const char* row=g->row[j];if(!row)break;
-                for(int i=0;row[i];++i)if(row[i]=='#' && shadow){put(x+i+1,y+j+1,c_shadow);}}
-            for(int j=0;j<glyph_rows;++j){const char* row=g->row[j];if(!row)break;
-                for(int i=0;row[i];++i)if(row[i]=='#')put(x+i,y+j,ink);}
-            x+=gw+1;
-        }
-    }
-    // The ability-type tag (A / R / P), newly drawn in the game's tag shape.
-    void tag(int x,int y,int type) const{
-        if(type<1 || type>3)return;
-        const Tag& t=ability_tag[type];
-        for(int j=0;j<9;++j)for(int i=0;tag_shape[j][i];++i)if(tag_shape[j][i]=='#'){
-            const bool edge=j==0 || j==8 || i==0 || !tag_shape[j][i+1] || tag_shape[j][i+1]=='.';
-            put(x+i,y+j-1,edge?t.dark:(j<=2?t.light:t.fill));
-        }
-        const Glyph* g=glyph(t.letter);
-        for(int j=0;j<7 && g && g->row[j];++j)for(int i=0;g->row[j][i];++i)if(g->row[j][i]=='#')put(x+2+i,y+j,t.ink);
-    }
     // The game's item icon (16 x 16) in one of its palettes.
-    // One of the game's page sprites (PageArt), at its own size.
-    void sprite(int x,int y,const PageArt& art,const PageSprite& s) const{
-        for(int j=0;j<s.h;++j)for(int i=0;i<s.w;++i){
-            const int v=art.at(s.tile,s.w,i,j);
-            if(v)put(x+i,y+j,art.rgb[static_cast<size_t>(s.pal*16+v)]);
-        }
-    }
     void item_icon(int x,int y,const ItemIcons& icons,int id,int pal) const{
         pal=pal>=0 && pal<icon_palettes?pal:0;
         for(int j=0;j<icon_size;++j)for(int i=0;i<icon_size;++i){
@@ -857,14 +826,4 @@ struct Canvas {
         }
     }
 };
-
-// The colours of the game's own Unit Info page (sampled from its upper screen: header bars 1859BA, dark field 004979,
-// teal rule 08B2B2) for the shop's. Text and values keep theirs.
-constexpr std::array<std::array<uint32_t,2>,5> unit_info_colours{{
-    {c_fill,0x004979},{c_bar,0x1859ba},{c_bar_text,0x9fe3f3},
-    {c_line,0x08b2b2},{c_shadow,0x002830}}};
-inline uint32_t unit_info_colour(uint32_t v){
-    for(const auto& m:unit_info_colours)if(v==m[0])return m[1];
-    return v;
-}
 } // namespace viewer_shop

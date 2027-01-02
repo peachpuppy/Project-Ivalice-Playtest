@@ -107,10 +107,11 @@ inline int find_list_slide(Screen lower) {
 
 // Item Info comes in from the right and goes back there. Its colours are right ten columns before it is in place; read
 // then, the numbers are cut. At rest its rim is on column 103.
-inline bool is_info_in_place(Screen lower) {
-    return viewer_shop::item_info(lower) && pixel_at(lower, 103, 80) == panel_outline &&
-           viewer_shop::close_to(pixel_at(lower, 104, 80), 0x34beff);
+inline bool is_info_edge_in_place(Screen lower) {
+    return pixel_at(lower, 103, 80) == panel_outline && viewer_shop::close_to(pixel_at(lower, 104, 80), 0x34beff);
 }
+
+inline bool is_info_in_place(Screen lower) { return viewer_shop::item_info(lower) && is_info_edge_in_place(lower); }
 
 inline bool is_description_in_place(Screen lower, int drop = 0, uint32_t rim_colour = bar_outline) {
     return pixel_at(lower, 5, 113 + drop) == rim_colour && pixel_at(lower, 127, 113 + drop) == rim_colour &&

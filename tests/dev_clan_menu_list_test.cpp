@@ -223,12 +223,12 @@ static void check_one_paper_for_all_wide_lists() {
     for (size_t i = 0; i < sheet.size(); ++i) sheet[i] = static_cast<uint32_t>(i);
     std::vector<uint32_t> before;
     std::vector<uint32_t> after;
-    paper(sheet.data(), sheet.data(), before, home_edge(dev_game_language::Language::french));
-    paper(sheet.data(), sheet.data(), after, french_edge);
+    paper(sheet.data(), before, home_edge(dev_game_language::Language::french));
+    paper(sheet.data(), after, french_edge);
     CHECK(before == after);
-    paper(sheet.data(), sheet.data(), after, home_edge(dev_game_language::Language::spanish));
+    paper(sheet.data(), after, home_edge(dev_game_language::Language::spanish));
     CHECK(before == after);
-    paper(sheet.data(), sheet.data(), after, narrow_list_edge);
+    paper(sheet.data(), after, narrow_list_edge);
     CHECK(before != after);
 }
 

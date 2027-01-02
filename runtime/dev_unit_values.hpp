@@ -11,6 +11,11 @@
 
 namespace viewer_fitting_room {
 
+// The values from top to bottom, as the game's page has them.
+constexpr viewer_shop::Stat page_stats[8] = {viewer_shop::move,   viewer_shop::jump,      viewer_shop::evasion,
+                                             viewer_shop::speed,  viewer_shop::attack,    viewer_shop::defense,
+                                             viewer_shop::magick, viewer_shop::resistance};
+
 struct UnitValues : UnitTexts {
     const viewer_shop::PageArt* page_art = nullptr; // the pictures of the page's digits; set by the window
     bool digits_seeded = false;
@@ -23,7 +28,7 @@ struct UnitValues : UnitTexts {
     // at.
     static constexpr unsigned evasion_first_tries = 8;
     int drawn_attack = -1, drawn_evasion = -1; // as read from the page; -1 = not read
-    // The page shows another Attack than the record gives (a Thief without a weapon after a change of job: 47, not 32).
+    // The page shows another Attack than we have added up. No unit of the clan is known for which it does.
     bool page_attack = false;
     uint64_t page_hash = 0;
     unsigned page_stable = 0; // pictures the page's numbers have been the same

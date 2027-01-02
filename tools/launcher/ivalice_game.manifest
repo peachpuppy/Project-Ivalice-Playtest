@@ -3,7 +3,7 @@
      the letters of the PC's language, and a folder like C:\Users\Łukasz cannot be opened: no save, no Quick Save.
      Windows 10 version 1903 or newer knows this setting; older ones ignore it. -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="ProjectIvalice.Game" version="0.4.9.0" processorArchitecture="amd64"/>
+  <assemblyIdentity type="win32" name="ProjectIvalice.Game" version="0.4.10.0" processorArchitecture="amd64"/>
   <description>Project Ivalice game</description>
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>

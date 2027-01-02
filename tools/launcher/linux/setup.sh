@@ -7,6 +7,7 @@
 #   ./setup.sh --yes ...          answers "yes" to the one download question (see below)
 #   ./setup.sh --check            checks the installation requirements without choosing a game file
 #   ./setup.sh --offline ...      forbids downloads, even with --yes
+#   ./setup.sh --window           the same with windows; "Project Ivalice Setup.desktop" starts it
 #
 # Which compiler is used:
 #   1. This computer's own tools, when all of these are installed: a C/C++ compiler (cc, c++),
@@ -16,7 +17,7 @@
 #       Arch: sudo pacman -S base-devel cmake python sdl2).
 #   2. Otherwise (SteamOS, where nothing can be installed on the system): a container with
 #      podman, which SteamOS already includes. The first time, it downloads a public Ubuntu 24.04
-#      image plus its compiler packages (about 400 MB) and keeps them as the podman image
+#      image plus its compiler packages (about 250 MB, 1.6 GB on the disk) and keeps them as the podman image
 #      localhost/project-ivalice-build:ubuntu-24.04 (remove it later with:
 #      podman rmi localhost/project-ivalice-build:ubuntu-24.04). Setup asks before downloading.
 #      Your game file never leaves this computer and the build itself runs with networking off.
@@ -33,6 +34,16 @@ GAME="$ROOT/game"; BUILD="$ROOT/build"; LOG="$ROOT/setup-log.txt"; TOOLS="$ROOT/
 EXPECTED=3b5d469aae5d351de31a89cf2bf592c98cb5b68cb4efc30b34426a119fee2372
 IMAGE="${IVALICE_BUILD_IMAGE:-localhost/project-ivalice-build:ubuntu-24.04}"
 RELEASE="$(head -n 1 "$ROOT/VERSION.txt" 2>/dev/null || echo 'Project Ivalice')"
+if [ "${1:-}" = --window ]; then
+    WINDOWS="$GAME/tools/launcher/linux/setup_window.py"
+    if [ -f "$WINDOWS" ] && python3 -B -c 'import sys; sys.exit(sys.version_info < (3, 8))' 2>/dev/null; then
+        exec python3 -B "$WINDOWS" --root "$ROOT"
+    fi
+    PROBLEM="Setup cannot start. It needs Python 3.8 or newer and the complete Linux archive, extracted into one folder."
+    zenity --error --title="$RELEASE - Setup" --text="$PROBLEM" 2>/dev/null \
+        || kdialog --title "$RELEASE - Setup" --error "$PROBLEM" 2>/dev/null || echo "$PROBLEM"
+    exit 7
+fi
 YES=0; ROM=""; CHECK=0; OFFLINE=0
 for arg in "$@"; do
     case "$arg" in
@@ -47,11 +58,23 @@ done
 say() { printf '%s\n' "$*"; }
 finish() { say ""; say "$1"; exit "$2"; }
 warn_if_low_space() {
-    # The cache may be on another drive. This is advice, not a minimum.
-    local free_kib recommended_kib=$((10000000000 / 1024))
+    # The install drive estimate includes the cache. Only check a second
+    # drive when Setup actually selected a cache folder there.
+    local free_kib install_device cache_device recommended_kib=$((10000000000 / 1024))
+    if [[ -n "${2:-}" ]]; then
+        install_device="$(stat -Lc %d -- "$2" 2>/dev/null)" || return 0
+        cache_device="$(stat -Lc %d -- "$1" 2>/dev/null)" || return 0
+        [[ "$install_device" != "$cache_device" ]] || return 0
+        recommended_kib=$((4000000000 / 1024))
+    fi
     free_kib="$(LC_ALL=C df -Pk -- "$1" 2>/dev/null | awk 'NR == 2 {print $4}')" || return 0
     if [[ "$free_kib" =~ ^[0-9]+$ ]] && (( 10#$free_kib < recommended_kib )); then
-        say "Space warning: this drive has less than 10 GB free. A first install may need about 10 GB."
+        if [[ -n "${2:-}" ]]; then
+            say "Space warning: the separate build cache drive has less than 4 GB free."
+            say "The cache can use about 3.5 GB. To skip it, set IVALICE_SETUP_CACHE=off before starting Setup."
+        else
+            say "Space warning: this drive has less than 10 GB free. A first install may need about 10 GB."
+        fi
         say "Setup can continue. Updates that reuse compiled files may need less space."
     fi
 }
@@ -80,6 +103,19 @@ why_stopped() {
         fi
         return
     fi
+    # Use the files to identify the stage even if CMake speaks another language.
+    local config
+    for config in "$2"/DevBoot/startup-*/native-build-*/configure.log; do
+        [[ -f "$config" && ! -e "${config%/*}/build.log" ]] || continue
+        say "Reason: Setup stopped before compilation. See configure.log under build/DevBoot/startup-*/native-build-01."
+        if grep -q 'Cannot find source file:' <<<"$compile"; then
+            say "A source file is missing. Extract the complete package into a fresh folder and run setup.sh again."
+            say "If this repeats, report the missing file name without sharing personal paths."
+        else
+            say "Check the first error there or in setup-log.txt before retrying in a fresh folder."
+        fi
+        return
+    done
     reason="$(grep -E '^[A-Za-z]*(Error|Exception): ' "$log" 2>/dev/null | tail -n 1 | sed -E 's/^[A-Za-z]+: //' || true)"
     [ -n "$reason" ] || reason="$(grep -m 1 -E 'error: |CMake Error|Killed|undefined reference' <<<"$compile" || true)"
     [ -n "$reason" ] || reason="$(grep -v '^[[:space:]]*$' "$log" 2>/dev/null | tail -n 1 || true)"
@@ -100,6 +136,8 @@ say "Builds the game on this computer from your own copy. Uses all CPU cores at 
 say "the computer stays usable, but fans may get loud. Please keep this window open."
 say ""
 [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || finish "This package requires 64-bit x86 Linux." 7
+# With sudo the game would belong to root, and a normal start could not write into its folder.
+if [ "$(id -u)" = 0 ] && [ "${SUDO_UID:-0}" != 0 ]; then finish "Please run ./setup.sh without sudo. Nothing was changed." 7; fi
 python3 -B -c 'import sys; sys.exit(sys.version_info < (3, 8))' 2>/dev/null || finish "Python 3.8 or newer is required to play." 7
 python3 -B -c 'import ctypes; ctypes.CDLL("libSDL2-2.0.so.0")' 2>/dev/null || finish "SDL2 runtime missing. Install SDL2 before building." 7
 for file in game/tools/build_from_rom.py game/tools/play.py tools/Containerfile tools/ndsrecomp/IVALICE_UPSTREAM_FILES.json play-standard.sh play-widescreen.sh; do
@@ -154,20 +192,33 @@ elif command -v podman >/dev/null 2>&1; then
 else
     finish "No compiler found. Install a C/C++ compiler, CMake 3.25+, Python 3 and the SDL2 development files (see the top of setup.sh), or podman, then run setup.sh again. Nothing was changed." 4
 fi
+half_made() { # containers of image builds that did not finish; podman keeps them without showing them
+    podman ps -a --external --format '{{.ID}} {{.Image}} {{.Status}}' 2>/dev/null \
+        | awk '$2 == "docker.io/library/ubuntu:24.04" && $3 == "Storage" {print $1}' || true
+}
+stop_image_build() { # remove what this stopped build left on the disk, and only that
+    local id
+    for id in $(half_made); do
+        grep -qx "$id" <<<"$EARLIER" || podman rm --force "$id" >/dev/null 2>&1 || true
+    done
+}
 if [ "$ROUTE" = container ] && ! podman image exists "$IMAGE"; then
     [ "$OFFLINE" = 0 ] && [ "$CHECK" = 0 ] || finish "No local compiler image $IMAGE. No download attempted." 4
     [ -z "${IVALICE_BUILD_IMAGE:-}" ] || finish "The image $IMAGE (IVALICE_BUILD_IMAGE) was not found in podman. Nothing was changed." 4
     say ""
     say "This computer has no compiler of its own (normal on SteamOS). Setup can download a public"
-    say "Ubuntu 24.04 image and its compiler packages (about 400 MB, once) into podman as"
+    say "Ubuntu 24.04 image and its compiler packages (about 250 MB, once; 1.6 GB on the disk) into podman as"
     say "$IMAGE. Only that is downloaded; your game file stays here."
     if [ "$YES" != 1 ]; then
         read -r -p "Download it now? [y/N] " answer || answer=""
         case "$answer" in y|Y|yes|YES) ;; *) finish "Nothing was downloaded or changed." 4 ;; esac
     fi
     say "Downloading and preparing the compiler image (a few minutes)..."
+    EARLIER="$(half_made)"
+    trap 'trap "" INT TERM; stop_image_build; finish "Setup was stopped. Nothing was changed." 8' INT TERM
     podman build --pull=missing -t "$IMAGE" -f "$TOOLS/Containerfile" "$TOOLS" >"$ROOT/setup-image-log.txt" 2>&1 \
         || finish "Preparing the compiler image failed; details are in setup-image-log.txt. Nothing else was changed." 4
+    trap - INT TERM
 fi
 say "Compiler: $( [ "$ROUTE" = host ] && echo "this computer's own tools" || echo "podman image $IMAGE")"
 [ "$CHECK" = 0 ] || finish "Requirements found. No build or download started." 0
@@ -184,25 +235,40 @@ ARGS=(-B "$GAME/tools/build_from_rom.py" --rom "$INPUT" --ndsrecomp "$TOOLS/ndsr
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/project-ivalice/setup"
 if [ "${IVALICE_SETUP_CACHE:-on}" != off ] && grep -q -- '--cache' "$GAME/tools/build_from_rom.py" && mkdir -p "$CACHE" 2>/dev/null; then
     ARGS+=(--cache "$CACHE")
+    warn_if_low_space "$CACHE" "$ROOT"
 else
     CACHE=""
 fi
 CACHEVOL=(); [ -n "$CACHE" ] && CACHEVOL=(--volume "$CACHE:$CACHE:rw")
 STARTED=$(date +%s)
 say "Translating and compiling the game (first time about 15-30 minutes on a handheld, an update 1-2 minutes)..."
+CONTAINER="project-ivalice-setup-$$"
 set +e
 if [ "$ROUTE" = host ]; then
     nice -n 10 python3 "${ARGS[@]}" >"$LOG" 2>&1 &
 else
-    nice -n 10 podman run --rm --pull=never --network=none --userns=keep-id --security-opt label=disable \
+    nice -n 10 podman run --rm --name "$CONTAINER" --pull=never --network=none --userns=keep-id --security-opt label=disable \
         --volume "$GAME:$GAME:ro" --volume "$TOOLS:$TOOLS:ro" --volume "$BUILD:$BUILD:rw" \
         --volume "$ROM:/tmp/player-input.nds:ro" --workdir "$ROOT" -e IVALICE_JOBS="$JOBS" "${CACHEVOL[@]}" \
         $( [ -e /etc/localtime ] && echo "--volume /etc/localtime:/etc/localtime:ro" ) \
         "$IMAGE" python3 "${ARGS[@]}" >"$LOG" 2>&1 &
 fi
 BUILDER=$!
+stop_builder() { # nothing may stay behind when Setup is stopped
+    local second
+    kill "$BUILDER" 2>/dev/null
+    for ((second=0; second<8; second++)); do
+        kill -0 "$BUILDER" 2>/dev/null || return 0
+        sleep 1
+    done
+    # Before the compilers start, the first program in the container does not react to the signal above.
+    [ "$ROUTE" = host ] || podman kill "$CONTAINER" >/dev/null 2>&1
+    kill -KILL "$BUILDER" 2>/dev/null
+    # That program would have removed the container. Without this line it sometimes stayed in podman's list.
+    [ "$ROUTE" = host ] || podman rm --force "$CONTAINER" >/dev/null 2>&1
+}
 # CMake can print 100% while compilers are still running. Report the step and elapsed time instead.
-trap 'kill "$BUILDER" 2>/dev/null; finish "Setup was stopped. Extract a fresh copy before trying again." 8' INT TERM
+trap 'trap "" INT TERM; stop_builder; finish "Setup was stopped. Extract a fresh copy before trying again." 8' INT TERM
 SHOWN=""; CACHE_SAID=0; LAST=$(date +%s)
 cache_line() { # what happened to the compiled files of earlier setups: one plain sentence, once
     [ "$CACHE_SAID" = 0 ] || return 0
@@ -247,7 +313,7 @@ done
 wait "$BUILDER"; CODE=$?
 trap - INT TERM
 set -e
-MINUTES=$(( ($(date +%s) - STARTED) / 60 ))
+MINUTES=$(( ($(date +%s) - STARTED + 30) / 60 )) # rounded: an update can take less than a minute
 cache_line
 if [ "$CODE" != 0 ]; then
     say ""; why_stopped "$LOG" "$BUILD" "$CACHE" "$CODE"
@@ -263,4 +329,4 @@ for d in "$BUILD"/DevBoot/startup-*; do [ "$d" = "$PACKAGE" ] || rm -rf -- "$d";
 rm -rf -- "$BUILD"/DevBoot/incremental-native-*
 find "$PACKAGE" -maxdepth 1 -type f \( -name '*.c' -o -name '*.h' -o -name '*.inc' \) -delete
 chmod +x "$ROOT/play-widescreen.sh" "$ROOT/play-standard.sh" 2>/dev/null || true
-finish "Done in $MINUTES min! Start the game with ./play-widescreen.sh (16:9, work in progress) or ./play-standard.sh (the original two screens). Your saves are kept in ~/.local/share/project-ivalice/saves. SteamOS Gaming Mode: see README-LINUX.txt." 0
+finish "Done in $MINUTES min! Start the game with ./play-widescreen.sh (16:9, much improved, please test) or ./play-standard.sh (the original two screens). Your saves are kept in ~/.local/share/project-ivalice/saves. SteamOS Gaming Mode: see README-LINUX.txt." 0

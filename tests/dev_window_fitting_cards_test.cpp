@@ -336,7 +336,7 @@ static void check_marks_of_a_master(const viewer_fitting_cards::Canvas& lower, v
                                     const viewer_law::Assets& assets) {
     using namespace viewer_fitting_cards;
     constexpr uint32_t teal = 0x08b2b2, gold = 0xfbaa28, gauge = 0x101010, paper = 0xe8cc90;
-    constexpr int ds_mark_x = 160, our_mark_x = 216, mark_width = 50, mark_rows = 10;
+    constexpr int ds_mark_x = 160, our_mark_x = chosen_item_x + 28, mark_width = 50, mark_rows = 10;
     constexpr int buttons_y = 184;
     unit.unit.equipment[0] = 1;
     unit.shown.ok = true;
@@ -375,9 +375,57 @@ static void check_marks_of_a_master(const viewer_fitting_cards::Canvas& lower, v
         }
         Canvas canvas(width * height, paper);
         Layout hits;
-        draw_slots_page(canvas, hits, DrawData{&assets}, unit, lower.data(), upper.data(), "");
+        draw_slots_page(canvas, hits, DrawData{&assets}, unit, lower.data(), upper.data(), "", {});
         const auto marked_rows = rows_with(canvas, gold);
         CHECK(marked_rows.size() == mark_count * mark_rows && marked_rows.back() < buttons_y);
+    }
+}
+// The DS's gauge under the first ability, filled by `fill` of its 62 columns: the last row of the fill is shorter by one
+// column on each side. The plate of the job lies over the gauge's lower right part.
+constexpr uint32_t gauge_rim = 0x102030;
+static void draw_ds_gauge(viewer_fitting_cards::Canvas& upper, int fill, bool has_plate) {
+    constexpr uint32_t ground = 0x184159, green = 0x28b292;
+    constexpr uint32_t plate_rim = 0x082051, plate_face = 0x2030d3;
+    constexpr int top = 102, inner_x = 166, inner_width = 62, inner_rows = 6;
+    const auto band = [&](int x, int y, int columns, uint32_t colour) {
+        std::fill_n(upper.begin() + y * 256 + x, columns, colour);
+    };
+    band(inner_x, top, inner_width, gauge_rim);
+    for (int row = 1; row <= inner_rows; ++row) {
+        band(inner_x - 1, top + row, inner_width + 2, gauge_rim);
+        band(inner_x, top + row, inner_width, ground);
+        band(inner_x, top + row, fill, green);
+    }
+    band(inner_x, top + inner_rows, 1, ground);
+    band(inner_x + std::max(fill - 1, 0), top + inner_rows, 1, ground);
+    band(inner_x, top + inner_rows + 1, inner_width, gauge_rim);
+    if (has_plate) {
+        band(187, top + 5, 59, plate_rim);
+        for (int row = 6; row < 16; ++row) {
+            band(186, top + row, 61, plate_face);
+        }
+    }
+}
+// The gauge on the page is whole and filled to the same column in all its rows, though the plate covers a part on the DS.
+static void check_gauge_without_plate(const viewer_law::Assets& assets) {
+    using namespace viewer_fitting_cards;
+    constexpr uint32_t teal = 0x08b2b2, paper = 0xe8cc90;
+    const auto drawn = [&](int fill, bool has_plate) {
+        Canvas upper(256 * 192, teal);
+        upper[46 * 256 + 220] = 0x000830;
+        upper[137 * 256 + 132] = 0x69bafb;
+        upper[137 * 256 + 135] = 0x41389a;
+        draw_ds_gauge(upper, fill, has_plate);
+        const AbilityRows rows(upper.data(), 1);
+        CHECK(rows.below_name(0) == AbilityRows::Below::gauge);
+        Canvas canvas(width * height, paper);
+        draw_ability(canvas, DrawData{&assets}, viewer_shop::Item{}, 0, rows.below_name(0), upper.data(), 100);
+        return canvas;
+    };
+    for (const int fill : {0, 1, 2, 20, 21, 22, 45, 61, 62}) {
+        const Canvas page = drawn(fill, true);
+        CHECK(page == drawn(fill, false));
+        CHECK(std::count(page.begin(), page.end(), gauge_rim) == 2 * 62 + 2 * 6);
     }
 }
 // Two marks below two lines of values and an effect: the ability without a gauge gives up its empty rows.
@@ -409,6 +457,48 @@ static void check_original_row_is_dark() {
     CHECK(!is_original_row_dark(lower.data(), 0));
     lower[110 * 256 + 150] = dark_letter;
     CHECK(is_original_row_dark(lower.data(), 0) && is_original_row_dark(lower.data(), 2));
+}
+// A colour of our page as it is behind a message.
+static uint32_t behind_message(uint32_t colour) {
+    return ((colour & 0xfefefe) >> 1) + ((colour & 0xfcfcfc) >> 2);
+}
+// A name does not move when the help opens or closes: the page behind it writes the name on the row where the open page
+// copies it from the DS screen.
+static void check_names_stay_when_help_closes() {
+    using namespace viewer_fitting_cards;
+    using dev_game_language::Language;
+    struct List {
+        Language language;
+        int name_row;   // the DS row on which the first name begins
+        int square_row; // and the one of the small square before it, which tells the French list
+    };
+    constexpr int ds_name_x = 160, square_x = 138, letter_rows = 15;
+    constexpr uint32_t panel_blue = 0x3c6dd7, letter = 0xcfe7df;
+    viewer_law::Assets assets;
+    assets.font = tallest_letters();
+    Tracker unit;
+    unit.unit.equipment[0] = unit.equipment[0].id = 289;
+    unit.equipment[0].name[0] = 'A';
+    const std::vector<uint8_t> ram(viewer_shop::ram_size);
+    for (const List& list : {List{Language::english, 20, 25}, List{Language::french, 22, 27},
+                             List{Language::spanish, 19, 25}}) {
+        assets.words.language = list.language;
+        Canvas lower(256 * 192, panel_blue);
+        lower[static_cast<size_t>(list.square_row * 256 + square_x)] = 0;
+        for (int row = 0; row < letter_rows; ++row) {
+            std::fill_n(lower.begin() + (list.name_row + row) * 256 + ds_name_x, 5, letter);
+        }
+        Canvas open_page(width * height), behind_help(width * height);
+        Layout touch_places;
+        draw_slots(open_page, touch_places, DrawData{&assets}, unit, lower.data(), -1);
+        draw_covered_slots(behind_help, DrawData{&assets}, unit, viewer_shop::Ram{ram.data()}, OriginalItems{},
+                           ChosenSlotMark{}, -1);
+        const auto top_of_name = [](const Canvas& page) { // the first thing that is drawn on the empty page
+            const auto place = std::find_if(page.begin(), page.end(), [](uint32_t pixel) { return pixel != 0; });
+            return place == page.end() ? -1 : static_cast<int>(place - page.begin()) / width;
+        };
+        CHECK(top_of_name(open_page) > 0 && top_of_name(open_page) == top_of_name(behind_help));
+    }
 }
 // The help was left on when the player went from the list to the unit's items: these stand behind it, and not the page
 // before. Its rows are covered on the screen, so the chosen one comes from the memory.
@@ -472,8 +562,202 @@ static void check_items_behind_help() {
         const uint32_t bar = left_end_of_row(canvas, chosen), panel = left_end_of_row(canvas, 1 - chosen);
         CHECK(bar != panel && panel == left_end_of_row(canvas, 2) && panel != left_end_of_row(page_before, 2));
     }
+    // The help is closed and opened again over the slots. The bar still follows the cursor.
+    const Canvas under_help = lower;
+    std::fill_n(lower.begin(), 256 * 80, 0xb8be83);
+    lower[28 * 256 + 133] = lower[10 * 256 + 235] = lower[97 * 256 + 252] = 0x3c6dd7;
+    lower[24 * 256 + 137] = 0xffcf55; // the cursor on the first slot
+    put(list + 0xa4, 0);
+    show();
+    CHECK(state.page == Page::slots);
+    lower = under_help;
+    // X takes the item off without moving the cursor.
+    const auto item_of_first_slot = unit.unit.equipment[0];
+    const Canvas with_item = show();
+    unit.unit.equipment[0] = 0;
+    const Canvas without_item = show();
+    const auto is_slot_empty = [](const Canvas& canvas) {
+        return canvas[static_cast<size_t>(74 * width + 35)] == behind_message(0x794b35);
+    };
+    CHECK(!is_slot_empty(with_item) && is_slot_empty(without_item));
+    unit.unit.equipment[0] = item_of_first_slot;
+    for (const int chosen : {0, 1, 0}) {
+        put(list + 0xa4, static_cast<uint32_t>(chosen));
+        const Canvas canvas = show();
+        CHECK(state.page == Page::help);
+        CHECK(left_end_of_row(canvas, chosen) != left_end_of_row(canvas, 2));
+        CHECK(left_end_of_row(canvas, 1 - chosen) == left_end_of_row(canvas, 2));
+        // The orange mark goes with the bar.
+        const auto has_mark = [&](int row) {
+            return canvas[static_cast<size_t>((74 + 16 * row) * width + 20)] == behind_message(0xffcf55);
+        };
+        CHECK(has_mark(chosen) && !has_mark(1 - chosen));
+    }
+    // A state is saved here and loaded after a new start: the page is the same, and the mark still goes with the cursor.
+    constexpr uint64_t saved_frame = 900;
+    const auto update = [&](State& page, uint64_t frame) {
+        page.update(upper.data(), lower.data(), nullptr, 0, unit, assets, viewer_shop::IconMemory{}, true, ram.data(),
+                    nullptr, frame);
+        return page.canvas;
+    };
+    const Canvas saved_page = update(state, saved_frame);
+    page_resume::Words saved;
+    page_resume::record.append(saved, saved_frame);
+    CHECK(page_resume::record.read(saved.data(), saved.size() * sizeof(uint32_t), saved_frame) == 0);
+    State loaded;
+    CHECK(update(loaded, saved_frame + 1) == saved_page);
+    put(list + 0xa4, 1);
+    Canvas next_slot;
+    for (uint64_t picture = 2; picture <= viewer_pages::Dissolve::pictures + 2; ++picture) {
+        next_slot = update(loaded, saved_frame + picture);
+    }
+    CHECK(next_slot[static_cast<size_t>((74 + 16) * width + 20)] == behind_message(0xffcf55));
+    put(list + 0xa4, 0);
+    // Every item has its icon in the game's colours, although none of the two was ever seen on a screen. One is tried on
+    // under the cursor, then R brings another unit.
+    constexpr uint32_t rows = 0x02042000, row_bytes = 0x94;
+    constexpr int sword = 25;
+    constexpr std::array<uint16_t, viewer_shop::icon_palettes> icon_colours{0x001f, 0x03e0, 0x7c00}; // red, green, blue
+    constexpr std::array<uint32_t, viewer_shop::icon_palettes> colours_on_card{0xff0000, 0x00ff00, 0x0000ff};
+    std::vector<uint8_t> palettes(viewer_shop::icon_palettes * 32);
+    for (size_t palette = 0; palette < icon_colours.size(); ++palette) {
+        std::memcpy(palettes.data() + palette * 32 + 2, &icon_colours[palette], 2);
+    }
+    const std::vector<uint8_t> icons(viewer_shop::icon_count * viewer_shop::icon_bytes, 0x11);
+    CHECK(assets.icons.set(icons.data(), icons.size(), palettes.data(), palettes.size()));
+    put(part + 0x218, rows);
+    const auto wear = [&](uint32_t slot, int worn_item, uint32_t palette) {
+        unit.unit.equipment[slot] = worn_item;
+        unit.equipment[slot].id = worn_item;
+        put(rows + slot * row_bytes + 0x80, palette);
+        put(rows + slot * row_bytes + 0x8c, static_cast<uint32_t>(worn_item));
+    };
+    const auto has_icon = [&](const Canvas& canvas, int row, size_t palette) {
+        return canvas[static_cast<size_t>((74 + 16 * row) * width + 34)] ==
+               behind_message(colours_on_card[palette]);
+    };
+    wear(0, item, 1);
+    wear(1, sword, 2);
+    put(list + 0xa4, 1);
+    unit.shown.id = sword;
+    put(viewer_shop::selected_item_addr, sword);
+    const Canvas tried_on = show();
+    CHECK(has_icon(tried_on, 0, 1) && has_icon(tried_on, 1, 2));
+    constexpr uint32_t next_unit = unit_record + viewer_fitting_room::unit_record_size;
+    put(viewer_fitting_room::unit_ptr_addr, next_unit);
+    unit.unit.record = next_unit;
+    wear(0, sword, 0);
+    wear(1, item, 1);
+    unit.shown.id = item;
+    put(viewer_shop::selected_item_addr, item);
+    const Canvas next = show();
+    CHECK(has_icon(next, 0, 0) && has_icon(next, 1, 1));
     put(list + 0xa4, 6); // there is no such row
     CHECK(viewer_fitting_slots::read_slot_cursor(viewer_shop::Ram{ram.data()}) == -1);
+}
+// The game begins its panel with the slots farther to the left when an item's name is longer than 88 columns, and tells
+// the place in its memory. Our page is the same wherever the panel stands. It waits while the screen does not have the
+// panel there yet.
+static void check_slots_with_long_name() {
+    using namespace viewer_fitting_cards;
+    constexpr uint32_t part = 0x02040000, list = 0x02041000, unit_record = viewer_fitting_room::roster_addr;
+    constexpr int item = 400, chosen = 1;
+    std::vector<uint8_t> ram(viewer_shop::ram_size);
+    const auto put = [&](uint32_t address, uint32_t value) {
+        std::memcpy(ram.data() + address - viewer_shop::ram_base, &value, 4);
+    };
+    put(viewer_fitting_room::fitting_room_flag_addr, 1);
+    put(viewer_fitting_room::fitting_room_step_addr, 2);
+    put(viewer_fitting_room::unit_ptr_addr, unit_record);
+    put(viewer_shop::selected_item_addr, item);
+    put(viewer_parts::list_count, 1);
+    put(viewer_parts::list, part);
+    put(part, 0x021367e4);
+    put(part + 0x08, list);
+    put(list, 0x020b31e8);
+    put(list + 0xa0, 6);
+    put(list + 0xa4, chosen);
+    Tracker unit;
+    unit.unit.ok = true;
+    unit.unit.record = unit_record;
+    unit.unit.equipment = {item, item, item, 0, 0};
+    unit.shown.ok = true;
+    unit.shown.id = item;
+    viewer_law::Assets assets;
+    assets.font.chars = {0x2603};
+    assets.font.width = {1};
+    assets.font.image.resize(16);
+    // The DS screen with the panel this many columns farther to the left than usual.
+    const auto screen_with_panel = [](int columns_left) {
+        constexpr uint32_t blue = 0x3c6dd7, letter = 0xcfe7df;
+        Canvas lower(256 * 192, 0xb8be83);
+        const auto fill = [&](viewer_layout::Rect r, uint32_t colour) {
+            for (int y = r.y; y < r.y + r.h; ++y) {
+                std::fill_n(lower.begin() + y * 256 + r.x - columns_left, r.w, colour);
+            }
+        };
+        fill({131, 6, 1, 116}, 0x0c0c24);
+        fill({132, 6, 1, 116}, 0x34beff);
+        fill({133, 6, 123 + columns_left, 116}, blue);
+        for (int row = 0; row < 5; ++row) {
+            fill({138, 25 + 16 * row, 4, 6}, 0x0c0c24);
+            fill({160, 21 + 16 * row, 80 + row, 11}, letter);
+        }
+        fill({134, 34, 121 + columns_left, 15}, 0x3caee7);
+        fill({136, 36, 6, 9}, 0xffcf55); // the cursor
+        fill({160, 37, 81, 11}, letter);
+        fill({145, 107, 70, 11}, viewer_fitting_slots::dark_letter);
+        return lower;
+    };
+    const Canvas upper(256 * 192);
+    State state;
+    const auto show = [&](const Canvas& lower) {
+        for (int picture = 0; picture <= viewer_pages::Dissolve::pictures; ++picture) {
+            state.update(upper.data(), lower.data(), nullptr, 0, unit, assets, viewer_shop::IconMemory{}, true,
+                         ram.data());
+        }
+        return state.canvas;
+    };
+    constexpr uint32_t left_offset = 0x1c;
+    put(part + left_offset, 128);
+    const Canvas usual_page = show(screen_with_panel(0));
+    CHECK(state.page == Page::slots);
+    for (const int columns : {1, 4, 6, 9}) { // names of 89, 92, 94 and 97 columns
+        const Canvas lower = screen_with_panel(columns);
+        state.reset();
+        put(part + left_offset, 128);
+        show(lower);
+        CHECK(state.page != Page::slots);
+        put(part + left_offset, static_cast<uint32_t>(128 - columns));
+        CHECK(show(lower) == usual_page && state.page == Page::slots);
+        CHECK(find_slot_cursor({lower.data(), ram.data()}) == chosen);
+        // A touch on our first row arrives in the game's first row.
+        const auto touched = viewer_clan::touch(state.hits, width, height, 20, 72);
+        CHECK(touched.x == 137 - columns && touched.y == 192 + 21);
+    }
+}
+// On the page of the units a long name of a reaction or a passive ability moves to the left instead of leaving the page.
+static void check_long_ability_names() {
+    using namespace viewer_fitting_cards;
+    viewer_law::Assets assets;
+    assets.font.chars = {'a'};
+    assets.font.width = {5};
+    const auto column_with = [&](int set_letters, int reaction_letters, int passive_letters) {
+        Tracker tracker;
+        const auto write = [&](size_t line, int letters) {
+            const std::string name(static_cast<size_t>(letters), 'a');
+            std::snprintf(tracker.ability_name[line].data(), tracker.ability_name[line].size(), "%s", name.c_str());
+        };
+        write(0, set_letters);
+        write(2, reaction_letters);
+        write(3, passive_letters);
+        return right_column_of_abilities(DrawData{&assets}, tracker);
+    };
+    CHECK(column_with(12, 0, 0) == 280);
+    CHECK(column_with(12, 15, 14) == 280); // 75 columns still end on the page
+    CHECK(column_with(12, 18, 14) == 374 - 17 - 90);
+    CHECK(column_with(12, 14, 19) == 374 - 17 - 95);
+    CHECK(column_with(15, 14, 19) == 175 + 17 + 75 + 2); // never over the name beside it
 }
 // An item in another place than at the beginning was tried on. The beginning is as long as "Original Equipment" is dark.
 static void check_original_items() {
@@ -507,7 +791,10 @@ int main(){
     check_kind_keeps_the_whole_sign();
     check_original_row_is_dark();
     check_marks_below_many_lines();
+    check_names_stay_when_help_closes();
     check_items_behind_help();
+    check_slots_with_long_name();
+    check_long_ability_names();
     check_original_items();
     using namespace viewer_fitting_cards;
     Canvas up(256*192),lo(256*192,0xb8be83);
@@ -551,6 +838,7 @@ int main(){
     check_cursor_step(lo, unit, assets);
     check_tried_on_name(lo, unit, assets);
     check_rest_of_a_name(lo, unit, assets);
+    check_gauge_without_plate(assets);
     check_marks_of_a_master(lo, unit, assets);
     unit.unit.equipment[0]=0;step();
     CHECK(state.page==Page::slots && state.key_at(170,190)==0);
@@ -814,8 +1102,8 @@ int main(){
     }
     CHECK(touch(roster_scene_x+230-roster_scene.x,roster_scene_y+8).x<0);
     const Canvas empty_slots=state.canvas;
-    std::snprintf(unit.ability_line[2].data(),unit.ability_line[2].size(),"Reaction");
-    std::snprintf(unit.ability_line[3].data(),unit.ability_line[3].size(),"Passive");
+    std::snprintf(unit.ability_name[2].data(),unit.ability_name[2].size(),"Reaction");
+    std::snprintf(unit.ability_name[3].data(),unit.ability_name[3].size(),"Passive");
     step();
     CHECK(std::equal(state.canvas.begin(),state.canvas.begin()+159*width,empty_slots.begin()));
     std::vector<uint8_t> ram(viewer_shop::ram_size);
@@ -861,13 +1149,50 @@ int main(){
     viewer_shop::Item worn,trial;
     worn.ok=true;worn.id=12;worn.stat[viewer_shop::attack]=22;
     trial.ok=true;trial.id=37;trial.stat[viewer_shop::attack]=20;trial.stat[viewer_shop::evasion]=2;
+    worn.is_weapon=trial.is_weapon=true;
     unit.equipment={worn,trial,{},{},{}};
     CHECK(item_worn_in(unit,-1)==nullptr && item_worn_in(unit,5)==nullptr);
-    CHECK(change_of_value(worn,*item_worn_in(unit,0),viewer_shop::attack)==0);
-    CHECK(change_of_value(trial,*item_worn_in(unit,0),viewer_shop::attack)==-2);
-    CHECK(change_of_value(trial,*item_worn_in(unit,0),viewer_shop::evasion)==2);
-    CHECK(change_of_value(trial,*item_worn_in(unit,1),viewer_shop::evasion)==0);
-    CHECK(change_of_value(worn,*item_worn_in(unit,2),viewer_shop::attack)==22);
+    {
+        constexpr int bare_hands = 18;
+        viewer_shop::Item shield;
+        shield.ok = true;
+        shield.id = 299;
+        shield.stat[viewer_shop::evasion] = 15;
+        const auto kept_shown = unit.shown;
+        const auto kept_equipment = unit.equipment;
+        const int kept_bare_hands = unit.unit.bare_hands;
+        unit.unit.bare_hands = bare_hands;
+        const auto change = [&](const viewer_shop::Item& tried, int slot, viewer_shop::Stat stat) {
+            unit.shown = tried;
+            return change_of_value(unit, slot, stat);
+        };
+        CHECK(change(worn, 0, viewer_shop::attack) == 0);
+        CHECK(change(trial, 0, viewer_shop::attack) == -2);
+        CHECK(change(trial, 0, viewer_shop::evasion) == 2);
+        CHECK(change(trial, 1, viewer_shop::evasion) == 0);
+        CHECK(change(worn, 2, viewer_shop::attack) == 22); // a second or third weapon counts in full
+        CHECK(change({}, 0, viewer_shop::attack) == -22);  // the other weapon is still there
+        unit.equipment = {worn, {}, {}, {}, {}};
+        CHECK(change({}, 0, viewer_shop::attack) == bare_hands - 22); // the last weapon goes
+        CHECK(change(shield, 0, viewer_shop::attack) == bare_hands - 22);
+        CHECK(change(shield, 0, viewer_shop::evasion) == 15);
+        unit.equipment = {};
+        CHECK(change(worn, 0, viewer_shop::attack) == 22 - bare_hands); // the DS shows +4 here, not +22
+        CHECK(change(trial, 0, viewer_shop::attack) == 20 - bare_hands);
+        CHECK(change(shield, 0, viewer_shop::attack) == 0);
+        unit.equipment = {shield, {}, {}, {}, {}};
+        CHECK(change(worn, 1, viewer_shop::attack) == 22 - bare_hands);
+        // In a category with nothing in it the change is that of an empty slot, and not read from the game's page.
+        unit.equipment = {worn, {}, {}, {}, {}};
+        unit.shown = {};
+        constexpr int attack_row = 4;
+        CHECK(viewer_fitting_room::page_stats[attack_row] == viewer_shop::attack);
+        CHECK(find_change(unit, attack_row, up.data(), 0) == bare_hands - 22);
+        CHECK(find_change(unit, attack_row, nullptr, -1) == 0); // the slot is not known, and there is no page to read
+        unit.shown = kept_shown;
+        unit.equipment = kept_equipment;
+        unit.unit.bare_hands = kept_bare_hands;
+    }
     unit.equipment[0]={};CHECK(item_worn_in(unit,0)==nullptr);
     // With no known slot, only a signed value present in the source may draw.
     Canvas fallback(width*height,0x2b3541);

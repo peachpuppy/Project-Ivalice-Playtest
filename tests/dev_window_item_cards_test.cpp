@@ -1,6 +1,7 @@
 #include "dev_page_under_help.hpp"
 #include "dev_item_cards.hpp"
 #include "open_parts_fixture.hpp"
+#include "outlined_letters_fixture.hpp"
 #include "dev_party_equipment_view.hpp"
 #include "dev_optimize_resume.hpp"
 #include "dev_selected_unit_state.hpp"
@@ -152,6 +153,217 @@ static void test_coming_in_is_not_leaving() {
     const auto going = pages::items({ram.data()}, parts);
     CHECK(going.open && going.leaving && !going.changing);
 }
+// The Item List of a battle has the same parts, but no Unit Menu with a record around them. The states and directions are
+// those of one recorded visit (picture numbers in front).
+static void test_item_list_in_a_battle() {
+    namespace pages = viewer_unit_pages;
+    struct State { uint32_t flags, direction; };
+    constexpr State away{3, 1}, at_rest{7, 3}, coming{0x107, 2}, going{0x107, 4};
+    struct Visit {
+        int picture;
+        State list, info, line;
+        bool is_list, is_info, is_leaving, is_changing;
+    };
+    const Visit visit[] = {
+        {10824, coming, away, coming, true, false, false, true},     // X, Item List
+        {10840, at_rest, away, at_rest, true, false, false, false},
+        {11240, going, away, at_rest, true, false, false, true},     // R
+        {11250, away, away, at_rest, false, false, false, true},
+        {11400, away, at_rest, at_rest, false, true, false, false},  // Item Info
+        {11584, away, going, at_rest, false, true, false, true},     // B
+        {11590, away, away, at_rest, false, false, false, true},
+        {11600, coming, away, at_rest, true, false, false, true},
+        {11700, at_rest, away, at_rest, true, false, false, false},
+        {11737, going, away, going, true, false, true, false},       // B again
+        {11746, going, away, away, true, false, true, false},
+    };
+    constexpr uint32_t battle_word = 0x0212ee24, recorded_word = 0x01000002;
+    constexpr uint32_t list_kind = 0x02139d68, info_kind = 0x021385e8, words_kind = 0x0213ae54, line_kind = 0x020deb14;
+    for (const Visit& now : visit) {
+        std::vector<uint8_t> ram(viewer_shop::ram_size);
+        const auto write_word = [&](uint32_t address, uint32_t value) {
+            std::memcpy(ram.data() + address - viewer_shop::ram_base, &value, sizeof value);
+        };
+        uint32_t count = 0;
+        const auto add_part = [&](uint32_t kind, State state, uint32_t text = 0) {
+            const uint32_t object = 0x02030000 + 0x400 * count;
+            write_word(viewer_parts::list + 4 * count, object);
+            write_word(object, kind);
+            write_word(object + 0x78, state.flags);
+            write_word(object + 0x7c, text);
+            ram[object + 0x62 - viewer_shop::ram_base] = static_cast<uint8_t>(state.direction);
+            write_word(viewer_parts::list_count, ++count);
+        };
+        for (const uint32_t battle_kind : {0x020dd464u, 0x020de3a4u, 0x020def9cu, 0x020ddc10u}) {
+            add_part(battle_kind, at_rest);
+        }
+        add_part(line_kind, now.info, 0x20);
+        add_part(line_kind, now.line, 0x49);
+        write_word(pages::item_use, 2);
+        write_word(battle_word, recorded_word);
+        CHECK(menu_owner(ram.data()) == Owner::unknown); // the item is ready some pictures before the list is there
+
+        add_part(list_kind, now.list);
+        add_part(words_kind, now.list);
+        add_part(words_kind, now.list);
+        add_part(info_kind, now.info);
+        const auto own = pages::items({ram.data()});
+        const auto page = viewer_item_pages::of_item_list({ram.data()});
+        if (!own.open || own.list != now.is_list || own.info != now.is_info || own.leaving != now.is_leaving ||
+            own.changing != now.is_changing) {
+            std::printf("picture %d: open %d list %d info %d leaving %d changing %d\n", now.picture, own.open, own.list,
+                        own.info, own.leaving, own.changing);
+        }
+        CHECK(menu_owner(ram.data()) == Owner::item_list);
+        CHECK(own.open && own.list == now.is_list && own.info == now.is_info);
+        CHECK(own.leaving == now.is_leaving && own.changing == now.is_changing);
+        CHECK(page.is_open && page.list.is_at_rest == (now.list.flags == at_rest.flags));
+        CHECK(page.info.is_at_rest == (now.info.flags == at_rest.flags) && page.is_leaving == now.is_leaving);
+
+        write_word(battle_word, 0); // elsewhere these parts say nothing without the menu
+        CHECK(!pages::items({ram.data()}).open);
+    }
+}
+// The way in and out over a battle: how far the page is told to go. The rows are those of a recorded visit.
+class BattleVisit {
+public:
+    enum class Way { closed, coming, at_rest, going };
+
+    State state;
+
+    // rows: from the list's place to where it is on the screen now, -1 if it is not there.
+    void show(Way way, int rows) {
+        const Canvas lower = lower_screen(rows);
+        const auto ram = memory(way);
+        state.update(blank_.data(), lower.data(), shop_, nullptr, nullptr, false, ram.data());
+    }
+
+private:
+    Canvas blank_ = Canvas(ds_pixels, 0x101820);
+    viewer_shop::Tracker shop_;
+
+    Canvas lower_screen(int rows) const {
+        Canvas lower = blank_;
+        if (rows < 0) {
+            return lower;
+        }
+        const int top = 23 + rows;
+        const auto set = [&](int x, int y, uint32_t pixel) {
+            if (y < 192) {
+                lower[static_cast<size_t>(y) * ds_width + x] = pixel;
+            }
+        };
+        for (const int x : {30, 90, 230}) {
+            set(x, top - 1, panel_outline);
+            set(x, top, 0x71baeb);
+            for (int row = 3; x != 230 && row < 13; ++row) {
+                set(x, top + row, 0x0c1c86);
+            }
+        }
+        return lower;
+    }
+
+    static std::vector<uint8_t> memory(Way way) {
+        std::vector<uint8_t> ram(viewer_shop::ram_size);
+        const auto write_word = [&](uint32_t address, uint32_t value) {
+            std::memcpy(ram.data() + address - viewer_shop::ram_base, &value, sizeof value);
+        };
+        write_word(0x0212ee24, 0x01000002); // a battle
+        write_word(viewer_unit_pages::item_use, 2);
+        if (way == Way::closed) {
+            return ram;
+        }
+        const uint32_t flags = way == Way::at_rest ? 7 : 0x107;
+        const uint8_t direction = way == Way::coming ? 2 : way == Way::going ? 4 : 3;
+        uint32_t count = 0;
+        for (const uint32_t kind : {0x020deb14u, 0x02139d68u}) { // the upper screen's line of buttons, the list
+            const uint32_t object = 0x02030000 + 0x400 * count;
+            write_word(viewer_parts::list + 4 * count, object);
+            write_word(object, kind);
+            write_word(object + 0x78, flags);
+            write_word(object + 0x7c, 0x49);
+            ram[object + 0x62 - viewer_shop::ram_base] = direction;
+            write_word(viewer_parts::list_count, ++count);
+        }
+        return ram;
+    }
+};
+
+// The game's list is closed. The page has the pictures it needs for its way at most, and is then forgotten.
+static void check_page_ends(BattleVisit& visit) {
+    using Way = BattleVisit::Way;
+    for (unsigned picture = 0; picture < State::pictures_to_leave_battle; ++picture) {
+        visit.show(Way::closed, -1);
+        CHECK(visit.state.visible && visit.state.slide == State::whole_way_down && !visit.state.list_moving);
+    }
+    visit.show(Way::closed, -1);
+    CHECK(!visit.state.visible && visit.state.slide == 0);
+}
+
+static BattleVisit visit_with_page_at_rest() {
+    BattleVisit visit;
+    visit.state.visible = visit.state.was_item_list = visit.state.has_whole_list = true;
+    visit.state.page = Page::list;
+    visit.state.canvas.assign(static_cast<size_t>(width) * viewer_clan::height, 0xe7cb8e);
+    return visit;
+}
+
+static void test_item_list_leaves_a_battle() {
+    using Way = BattleVisit::Way;
+    BattleVisit visit = visit_with_page_at_rest();
+    State& page = visit.state;
+    for (const int rows : {2, 5, 10, 17, 26, 37, 50, 64, 80, 97, 114, 133, 153}) { // 10973-10985
+        visit.show(Way::going, rows);
+        CHECK(page.visible && page.list_moving && page.slide == rows && page.coming == 0);
+    }
+    visit.show(Way::going, -1); // below the screen, but not closed yet
+    CHECK(page.slide == State::whole_way_down && page.list_moving);
+    check_page_ends(visit);
+
+    // R: the list goes as well, but the upper screen's line of buttons stays, and so does the page.
+    BattleVisit to_item_info = visit_with_page_at_rest();
+    to_item_info.show(Way::at_rest, 40);
+    CHECK(to_item_info.state.visible && to_item_info.state.slide == 0);
+}
+
+// B while the page is still coming in, and A again before it has gone.
+static void test_quick_b_and_a_in_a_battle() {
+    using Way = BattleVisit::Way;
+    BattleVisit visit;
+    State& page = visit.state;
+    visit.show(Way::coming, 163); // the game's line of buttons is still above the rim of our page
+    CHECK(!page.visible && page.hold_previous_parent);
+    for (const int rows : {133, 105, 80}) {
+        visit.show(Way::coming, rows);
+        CHECK(page.visible && page.coming == rows && page.slide == 0 && page.list_moving);
+    }
+    for (const int rows : {97, 114, 133, 153}) { // it turns round where it is
+        visit.show(Way::going, rows);
+        CHECK(page.visible && page.coming == rows);
+    }
+    visit.show(Way::going, -1); // and does not stand there whole in the end
+    CHECK(page.visible && page.coming == 0 && page.slide == State::whole_way_down);
+    visit.show(Way::closed, -1);
+    CHECK(page.visible && page.slide == State::whole_way_down);
+
+    visit.show(Way::coming, 163);
+    CHECK(!page.visible && page.hold_previous_parent && page.slide == 0);
+    visit.show(Way::coming, 133);
+    CHECK(page.visible && page.coming == 133 && page.slide == 0);
+    for (const int rows : {97, 153}) {
+        visit.show(Way::going, rows);
+    }
+    visit.show(Way::going, -1);
+    check_page_ends(visit);
+
+    // The page stands, but the list has never been read with its description.
+    BattleVisit early = visit_with_page_at_rest();
+    early.state.has_whole_list = false;
+    early.show(Way::going, 26);
+    CHECK(early.state.slide == 26);
+    early.show(Way::going, -1);
+    check_page_ends(early);
+}
 // Called with both lists idle after Back. The Jobs and inventory cards must ignore input.
 static void check_inventory_return(std::vector<uint8_t>& ram) {
     namespace gear = viewer_party_equipment;
@@ -195,6 +407,15 @@ static void check_inventory_return(std::vector<uint8_t>& ram) {
         view.update(blank.data(), blank.data(), nullptr, 0, {}, {}, {}, ram.data());
         CHECK(view.visible && view.hits.pieces.empty() && view.canvas == live.canvas);
         CHECK(view.rebuilding == 15 + delay && view.drawn == live.drawn);
+        // INV1 may hold an older layout. It never lends its old controls to the live inventory.
+        for (int count = view.rebuilding; count < gear::View::max_rebuild; ++count) {
+            view.update(blank.data(), blank.data(), nullptr, 0, {}, {}, {}, ram.data());
+            CHECK(view.visible && view.hits.pieces.empty());
+        }
+        view.update(blank.data(), blank.data(), nullptr, 0, {}, {}, {}, ram.data());
+        CHECK(!view.visible && view.hits.pieces.empty());
+        Canvas expired;
+        CHECK(!view.save_inventory(expired, ram.data()));
     }
     gear::View rejected;
     CHECK(!load(frame + 2, rejected));
@@ -224,6 +445,7 @@ static void test_party_equipment_owner(){
     for(unsigned i=0;i<13;++i){word(0x02130fc8+4*i,widget(i));word(widget(i),types[i]);}
     word(0x021299ec,manager);word(manager,message);word(message+0x270,0x600);
     word(message+0x10,256);word(message+0x14,0x00640064);
+    word(message+0x68c,0x0505);word(message+0x6a4,8); // the Unit Menu's five commands
     word(widget(5)+0x7c,0x20);word(widget(8)+0x7c,0x22);word(widget(10)+0x7c,0x49);
     word(widget(7)+8,slot);word(slot,0x020b31e8);word(slot+0x9c,6);word(slot+0xa4,1);
     word(widget(9)+8,item);word(item,0x020b31e8);word(item+0x9c,11);word(item+0xa4,0x00040002);
@@ -236,7 +458,12 @@ static void test_party_equipment_owner(){
     word(0x021299f0,message);word(message+0x270,0x610);word(message+0x10,0x00480100);
     CHECK(read().page==gear::Page::slots && read().interactive); // Parked parent after cycling units.
     word(message+0x14,0x00640062);CHECK(read().page==gear::Page::slots && read().interactive); // The Spanish list is 98 wide.
-    word(message+0x14,0x00540062);CHECK(read().page==gear::Page::none);word(message+0x14,0x00640064);
+    word(message+0x14,0x00540062);CHECK(read().page==gear::Page::none); // five commands do not fit into 84 rows
+    // Equip Units, before a battle or from Dispatch, has no Dismiss Unit: four commands, 84 rows.
+    word(message+0x68c,0x0404);word(message+0x6a4,0);
+    CHECK(read().page==gear::Page::slots && read().interactive);
+    word(message+0x14,0x00640064);CHECK(read().page==gear::Page::none);
+    word(message+0x68c,0x0505);word(message+0x6a4,8);
     word(message+0x10,0x0048009c);CHECK(read().page==gear::Page::none);
     word(message+0x10,0x00480100);word(message+0x288,2);CHECK(read().page==gear::Page::none);
     word(message+0x288,0);word(0x021299f0,0);word(message+0x270,0x600);
@@ -371,7 +598,25 @@ static void check_restored_optimize(std::vector<uint8_t> ram, const Canvas& lowe
         draw(loaded);
         CHECK(loaded.restored_question && loaded.held == live.held && loaded.canvas == live.canvas);
         CHECK(loaded.save_optimize(ram.data()) == live.save_optimize(ram.data()));
+        // OPT1 may contain a retired slots layout. The live prompt remains the only touch target.
+        for (int count = 0; count <= gear::View::max_after_question; ++count) {
+            draw(loaded);
+            constexpr int below_question = 104;
+            for (int x : {60, 180}) {
+                const auto tap = viewer_clan::touch(loaded.hits, viewer_clan::width, viewer_clan::height,
+                                                    x, below_question);
+                CHECK(tap.y < 0);
+            }
+        }
+        // A second save while waiting must preserve the same undimmed backdrop, not the current overlay.
+        optimize_resume::Prompt again;
+        again.remember(loaded, ram.data(), frame);
+        CHECK(again.words == saved.words);
         check_passive_question(loaded);
+        loaded.leave();
+        CHECK(!loaded.question_held && loaded.hits.pieces.empty());
+        again.remember(loaded, ram.data(), frame + 1);
+        CHECK(again.words.empty());
     }
 
     const auto reject = [&](uint64_t now) {
@@ -406,6 +651,7 @@ static void test_equipment_question(){
     set_open_part_count(word,9);word(0x021326d4,2);
     word(0x021299ec,manager);word(manager,message);word(message+0x270,0x600);
     word(message+0x10,256);word(message+0x14,0x00640064);word(message+4,ask);
+    word(message+0x68c,0x0505);word(message+0x6a4,8); // the Unit Menu's five commands
     word(ask,message);word(ask+0x274,ask);word(ask+0x270,0x176);word(ask+0x288,7);
     word(ask+0x10,0x0010000f);word(ask+0x14,0x004800e2);word(0x021299f0,ask);
     word(widget(5)+0x7c,0x20);word(widget(8)+0x7c,0x22);word(widget(7)+0x78,7);
@@ -493,6 +739,7 @@ static void put_slots_page_with_help(std::vector<uint8_t>& ram) {
     set_open_part_count(word,9);word(0x021326d4,2);
     word(0x021299ec,manager);word(manager,message);word(message+0x270,0x600);
     word(message+0x10,256);word(message+0x14,0x00640064);word(message+4,help);
+    word(message+0x68c,0x0505);word(message+0x6a4,8); // the Unit Menu's five commands
     word(help,message);word(help+0x274,help);word(help+0x270,0x1066);word(help+0x288,2);
     word(help+0x10,0x00040002);word(help+0x14,0x004800fc);word(help+0x320,0xffffffff);
     word(widget(5)+0x7c,0x20);word(widget(8)+0x7c,0x22);word(widget(7)+0x78,7);
@@ -548,6 +795,7 @@ static void test_equipment_help(){
     std::vector<uint32_t> c(viewer_clan::width*viewer_clan::height,0x808080);
     viewer_clan::Layout hits;
     hits.map({135,53,105,16},133,21);hits.map({135,101,105,16},133,69);       // slot rows 0 and 3
+    hits.map({118,69,119,16},136,35);  // the second row shifts left for a long name
     CHECK(gear::help_box(c,hits,d,lower.data()));
     CHECK(c[150*viewer_clan::width+100]==0x808080);                          // above the strip: the card
     CHECK(c[190*viewer_clan::width+200]==0x247d86);                          // the box fill
@@ -564,11 +812,28 @@ static void test_equipment_help(){
     bool row0=false,row3=false;
     for(const auto& p:hits.pieces){row0|=p.source.y==53;row3|=p.source.y==101;}
     CHECK(!row0 && row3);                                                     // row 0 lies under the DS box
+    for (const auto& piece : hits.pieces) CHECK(piece.source.y != 69);
     const auto tap=viewer_clan::touch(hits,viewer_clan::width,viewer_clan::height,100,190);
     CHECK(tap.x>=165 && tap.x<201 && tap.y>=192+177 && tap.y<192+190);       // the box closes Help (Y)
-    for(int y=11;y<23;++y)lower[y*256+250]=0xcfe7df;                           // a line too wide to copy
-    CHECK(!gear::help_box(c,hits,d,lower.data()));
-    for(int y=11;y<23;++y)lower[y*256+250]=0x247d86;
+    // The widest and tallest possible text, including an element at the right edge.
+    Canvas longest(ds_pixels, 0x4d4934), full(384 * 216, 0x808080);
+    for (int y = 4; y < 76; ++y) std::fill_n(longest.begin() + y * 256 + 2, 252, 0x247d86);
+    for (int y = 5; y < 75; ++y) {
+        longest[y * 256 + 4] = longest[y * 256 + 250] = 0xcfe7df;
+        longest[y * 256 + 251] = 0xefd700;
+    }
+    viewer_clan::Layout full_hits;
+    int full_height = 0;
+    CHECK(gear::help_box(full, full_hits, d, longest.data(), &full_height));
+    const auto panel = gear::help_panel(full_height);
+    CHECK(panel.y > gear::usual_slots.list.y + gear::usual_slots.list.h);
+    for (int y = panel.y + 5; y < panel.y + 75; ++y) {
+        CHECK(full[y * 384 + 3] == 0xcfe7df && full[y * 384 + 249] == 0xcfe7df);
+        CHECK(full[y * 384 + 250] == 0xefd700);
+        CHECK(full[y * 384 + gear::slot_meters.x] == 0x808080 && full[y * 384 + 271] == 0x808080);
+    }
+    CHECK(viewer_clan::touch(full_hits, 384, 216, 250, 190).y >= 192 + gear::help_key.y);
+    CHECK(viewer_clan::touch(full_hits, 384, 216, 254, 190).y < 0);
     for(int i=1;i<4;++i)for(int y=11+16*i;y<23+16*i;++y)for(int x=10;x<200;x+=2)lower[y*256+x]=0xcfe7df;
     std::fill(c.begin(),c.end(),0x808080);
     CHECK(gear::help_box(c,hits,d,lower.data()));                            // four lines: taller box
@@ -577,10 +842,10 @@ static void test_equipment_help(){
     // 2648) has the same frame as the settled one.
     int drawn=0;std::fill(c.begin(),c.end(),0x808080);CHECK(gear::help_box(c,hits,d,lower.data(),&drawn));
     auto bare=c;std::fill(bare.begin(),bare.end(),0x808080);
-    gear::moving_box(bare,{3,211-drawn,244,drawn},viewer_prompt::full);
+    gear::moving_box(bare,gear::help_panel(drawn),viewer_prompt::full);
     for(size_t i=0;i<c.size();++i)CHECK((c[i]==0x808080)==(bare[i]==0x808080) || i/viewer_clan::width<211u-drawn ||
-                                        i%viewer_clan::width>=248);
-    std::fill(bare.begin(),bare.end(),0x808080);gear::moving_box(bare,{3,211-drawn,244,drawn},256);
+                                        i%viewer_clan::width>=254);
+    std::fill(bare.begin(),bare.end(),0x808080);gear::moving_box(bare,gear::help_panel(drawn),256);
     CHECK(std::all_of(bare.begin(),bare.end(),[](uint32_t p){return p==0x808080;}));
 }
 // The narrower card joins words of two DS lines into one of its own. The DS sets the lines of a description at uneven
@@ -878,25 +1143,11 @@ static void check_item_name_in_slots(const viewer_party_equipment::SlotsPlaces& 
 }
 static void test_longest_item_name_in_slots() {
     namespace gear = viewer_party_equipment;
-    check_item_name_in_slots(gear::usual_slots, 132, 80);     // the longest that leaves the three cards where they are
-    check_item_name_in_slots(gear::long_name_slots, 132, 81); // French "Marteau de guerre", recorded
-    check_item_name_in_slots(gear::long_name_slots, 126, 94); // the longest
-
-    // The cards follow the unit's names, whichever slot is highlighted.
-    viewer_law::Assets assets;
-    assets.font.chars = {'W'};
-    assets.font.width = {10};
-    assets.font.image = {1, 0, 6, 0, 0, 0, 24, 0x30, 0, 0};
-    assets.font.image.resize(30, 0xff);
-    const viewer_clan::DrawData data{&assets};
-    viewer_fitting_room::Tracker unit;
-    unit.equipment[4].ok = true;
-    std::strcpy(unit.equipment[4].name, "WWWWWWWW"); // 80 columns
-    CHECK(gear::slots_places(data, unit).list.x == gear::usual_slots.list.x);
-    std::strcpy(unit.equipment[4].name, "WWWWWWWWW");
-    CHECK(gear::slots_places(data, unit).list.x == gear::long_name_slots.list.x);
+    // One position now fits every slot, including French and Spanish names.
+    check_item_name_in_slots(gear::usual_slots, 132, 80);
+    check_item_name_in_slots(gear::usual_slots, 132, 81);
+    check_item_name_in_slots(gear::usual_slots, 126, 94);
 }
-
 // With Help open, L and R bring another unit, and the page can open with Help on. The first two slots lie under the box
 // both times and must be the shown unit's own, never those of the unit before.
 static void test_help_stays_open_for_another_unit() {
@@ -950,6 +1201,26 @@ static void test_help_stays_open_for_another_unit() {
     CHECK(view.visible && !view.native_pair && pixels_of(first_unit) == three_items);
     CHECK(view.wants_page_under_help({ram.data()}));
 
+    // A good background alone cannot end the wait. A blank, unreadable
+    // Help box must eventually yield to both original screens.
+    const auto first_card = view.canvas;
+    page_without_help_box[78 * 256 + 200] ^= 0x010101;
+    update();
+    CHECK(view.visible && view.hits.pieces.empty());
+    show_unit(0x02120000, first_unit);
+    fill(lower, 10, 11, 60, 10, help_ground);
+    for (int i = 1; i < gear::View::max_switch; ++i) {
+        update();
+        CHECK(view.visible && !view.native_pair && view.hits.pieces.empty() && view.canvas == first_card);
+    }
+    update();
+    CHECK(!view.visible && view.native_pair && view.hits.pieces.empty());
+    update();
+    CHECK(!view.visible && view.native_pair);
+    show_unit(0x02120000, first_unit);
+    update();
+    CHECK(view.visible && !view.native_pair && view.drawn_slot_help && !view.hits.pieces.empty());
+
     show_unit(0x02120238, second_unit); // R
     page_without_help_box[100 * 256 + 150] = first_unit; // the second drawing is only of use where the box is
     update();
@@ -983,6 +1254,19 @@ static void test_help_stays_open_for_another_unit() {
     show_unit(0x02120000, first_unit);
     update();
     CHECK(view.visible && !view.native_pair && pixels_of(first_unit) == three_items && pixels_of(second_unit) == 0);
+    // A switch with unreadable Help must also land on both screens,
+    // without a one-frame gap when the previous unit's card expires.
+    show_unit(0x02120238, second_unit);
+    fill(lower, 10, 11, 60, 10, help_ground);
+    for (int i = 0; i < gear::View::max_switch; ++i) {
+        update();
+        CHECK(view.visible && !view.native_pair && view.hits.pieces.empty());
+    }
+    update();
+    CHECK(!view.visible && view.native_pair);
+    show_unit(0x02120238, second_unit);
+    update();
+    CHECK(view.visible && !view.native_pair && pixels_of(second_unit) == three_items && pixels_of(first_unit) == 0);
     page_without_help_box.clear();
 }
 // Change Equipment after visits to the menu's other pages, with the list of open widgets as recorded on the spare
@@ -1158,6 +1442,49 @@ static void test_job_page_of_common_items(){
     Canvas plain(ds_pixels,0x001841);                                   // the dark ground and its caption alone are not the page
     CHECK(!job_palette(plain.data()).light);
 }
+// On our pages the rows of the table stand closer together. An accent (its highest pixel is a line over the row) is there
+// all the same, on brown where the job is marked, and the row above keeps its tails.
+static void test_job_table_keeps_accents() {
+    namespace table = viewer_jobs_table;
+    constexpr uint32_t paper = 0xe8cc90, brown = 0xae593a, letter = 0x674b36, marked_letter = 0xffe8ac;
+    constexpr int left = 100, top = 40, accent_x = 21, tail_x = 9;
+    const auto draw = [&](int marked_row) {
+        Canvas upper(ds_pixels, table::ds::ground), page(384 * 216, paper);
+        for (int row = 0; row < table::rows; ++row) {
+            const int y = table::ds::first_row_y + row * table::ds::row_step;
+            const bool is_marked = row == marked_row;
+            for (int line = -2; line < 9; ++line) {
+                std::fill_n(upper.begin() + (y + line) * 256, 256, is_marked ? table::ds::marked_job_ground : 0x185161u);
+            }
+            const uint32_t ink = is_marked ? table::ds::marked_job : table::ds::job;
+            upper[(y - 1) * 256 + accent_x] = ink;
+            upper[(y + 7) * 256 + tail_x] = ink;
+        }
+        for (int y = 177; y < 189; ++y) {
+            for (int x = 30; x < 226; x += 2) {
+                upper[y * 256 + x] = table::ds::marked_job;
+            }
+        }
+        for (const int x : {63, 127, 191}) {
+            for (int y = 0; y < 174; ++y) {
+                upper[y * 256 + x] = table::ds::line;
+            }
+        }
+        table::draw(page, upper.data(), left, top);
+        return page;
+    };
+    constexpr int marked_row = 7;
+    const Canvas page = draw(marked_row);
+    for (int row = 0; row < table::rows; ++row) {
+        const int y = top + row * table::row_height;
+        const uint32_t ink = row == marked_row ? marked_letter : letter;
+        CHECK(page[(y - 1) * width + left + accent_x] == ink);
+        CHECK(page[(y + 7) * width + left + tail_x] == ink);
+        const bool is_on_brown = row == marked_row || row == marked_row + 1; // the last line of the marked row
+        CHECK(page[(y - 1) * width + left + accent_x + 1] == (is_on_brown ? brown : paper));
+    }
+}
+
 // The list beside it: names in white or grey over a see-through panel whose blue changes a little from row to row
 // (0x3861BA in the first rows, 0x3461BA in the last). A name is as wide as its letters, whatever lies behind it.
 static void test_job_page_item_names(){
@@ -1186,6 +1513,70 @@ static void test_job_page_item_names(){
         CHECK(out[y*width+32]==(i?0x65716du:0xcfe7dfu) && out[y*width+78]==(i?0x65716du:0xcfe7dfu));
         for(int x:{14,31,79,90})CHECK(out[y*width+x]!=0x3461ba && out[y*width+x]!=0x3865ba);
     }
+    const auto description_ink = [&] { return std::count(out.begin() + 152 * width, out.begin() + 197 * width, 0xcfe7dfu); };
+    CHECK(description_ink() == 50 * 12);
+
+    // French and Spanish: the text box begins two rows lower, and an accent stands over the first line of its row.
+    constexpr uint32_t floor = 0x828e69, border = 0x140c0c, job = 0x41829a;
+    constexpr int accent_row = 7, accent_x = 21;
+    fill({0, 113, 256, 2}, floor);
+    fill({0, 115, 256, 1}, border);
+    upper[(6 + 12 * accent_row - 1) * 256 + accent_x] = job;
+    std::fill(out.begin(), out.end(), 0);
+    CHECK(gear::draw_jobs(out, hits, s, upper.data(), lower.data(), lower.data(), 256));
+    CHECK(description_ink() == 50 * 12);
+    CHECK(out[(28 + 8 * accent_row - 1) * width + 123 + accent_x] == job);
+}
+// The description under the table of jobs. Pieces of one row stand on one line although an accent makes a piece begin
+// higher, and three lines find room although French writes accents on capital letters.
+static void test_job_page_description() {
+    namespace page = viewer_party_equipment::eligibility;
+    constexpr uint32_t panel = 0x3c5965, stroke = 0xcfe7df, outline = 0x1c243c;
+    constexpr int foot = 11, end_row = 196; // of a letter's cell, and of the box
+    const viewer_law::Font font = outlined_letters();
+    struct Text {
+        int y;
+        const char* words;
+    };
+    const auto place = [&](const std::vector<Text>& texts, std::array<page::Line, 5>& lines) {
+        Canvas lower(ds_pixels, panel);
+        for (const auto& text : texts) {
+            for (const int level : {1, 3}) {
+                int x = 9;
+                for (const char* letter = text.words; *letter; ++letter) {
+                    const int glyph = font.index(viewer_law::codepoint(static_cast<unsigned char>(*letter)));
+                    for (int i = 0; i < 16 * 16; ++i) {
+                        if (font.level(glyph, i % 16, i / 16) == level) {
+                            lower[(text.y + i / 16) * 256 + x + i % 16] = level == 3 ? stroke : outline;
+                        }
+                    }
+                    x += font.advance(glyph);
+                }
+            }
+        }
+        int count = 0;
+        CHECK(page::notes(lower.data(), lines, count));
+        CHECK(count == static_cast<int>(texts.size()));
+        for (int i = 0; i < count; ++i) {
+            CHECK(lines[i].y + lines[i].src.h <= end_row);
+        }
+    };
+    const auto foot_of = [&](const Text& text, const page::Line& line) { return line.y + text.y + foot - line.src.y; };
+
+    std::array<page::Line, 5> lines{};
+    const std::vector<Text> spanish = {
+        {116, "Bast\xF3n"}, {131, "Anula Condena."}, {145, "Pr\xEDstino bast\xF3n de mago de"}, {159, "alto rango."}};
+    place(spanish, lines);
+    CHECK(foot_of(spanish[1], lines[1]) == foot_of(spanish[2], lines[2]));
+    CHECK(foot_of(spanish[1], lines[1]) == foot_of(spanish[3], lines[3]));
+    CHECK(lines[1].x < lines[2].x && lines[2].x < lines[3].x);
+
+    const std::vector<Text> french = {{116, "\xC9p\xE9" "e noble"},
+                                      {132, "Gu\xE9rit de l'alt\xE9ration Glas au toucher par magie"},
+                                      {146, "Ce b\xE9ton semblable a b\xE9n\xE9" "fici\xE9 des sortil\xE9ges"}};
+    place(french, lines);
+    CHECK(foot_of(french[0], lines[0]) < foot_of(french[1], lines[1]));
+    CHECK(foot_of(french[1], lines[1]) < foot_of(french[2], lines[2]));
 }
 // The Help box over the item's page covers rows of the unit's two lists. Above the box everything stays as it was but
 // for the tops of the covered icons. Here every icon is a full square in the one colour of its palette.
@@ -1325,12 +1716,14 @@ static void test_item_page(){
             upper[size_t((6+12*row+y)*256+64*col+x)]=x==63?0x184159:0x185965;
         for(int y=177;y<189;++y)for(int x=30;x<226;x+=2)upper[size_t(y*256+x)]=0xfbdb79;
     };
+    constexpr uint32_t name_ink = 0xd5eaee;
+    constexpr int name_width = 94; // the widest item beside the jobs grid
     auto panel=[&](int count,int row){ // the first ability is mastered, the others have AP to earn
         fill(lower,{0,0,256,192},0xa29a6d);
         fill(lower,{103,23,1,153},0x0c0c24);fill(lower,{104,23,1,152},0x34beff);fill(lower,{105,24,151,150},0x3c6dd7);
         fill(lower,{112,53,1,118},0x143c75);fill(lower,{113,53,143,118},0x2496a6);
         fill(lower,{105,174,151,1},0x1c3c96);fill(lower,{104,175,152,1},0x0c0c24);
-        fill(lower,{125,38,60,10},letter);                                                 // the item's name
+        fill(lower,{124,38,name_width,10},name_ink);
         for(int i=0;i<count;++i){
             const int y=64+36*i;
             if(i==row)fill(lower,{122,y,130,33},0x2cefb6);
@@ -1370,16 +1763,21 @@ static void test_item_page(){
         // Landed. Every piece is there whole: MASTER, three jobs, both changes and the yellow mark.
         panel(3,1);go();
         CHECK(view.visible && view.layout_id()==View::item_card && !view.hits.pieces.empty());
+        CHECK(count(name_ink) == name_width * 10);
         CHECK(count(master)==58*11);CHECK(count(plate)==3*62*12);CHECK(count(minus)==22*10 && count(plus)==15*10);CHECK(count(mark_yellow)>=100);
         CHECK(extent(master).x+58<=extent(plate).x);
         // The changes stand left of the monument (its ink begins two columns into its block), never on it.
-        const auto to=page::shared::places({&assets},viewer_jobs_cards::stat_words({&assets}),page::change_room);
+        const auto to=page::unit_places({&assets},viewer_jobs_cards::stat_words({&assets}));
+        CHECK(to.stats.x==3 && to.stats.y==25 && to.keep==page::change_room);
+        CHECK(extent(minus).y==80 && extent(plus).y==93); // Attack and Defense stay with rows five and six.
+        CHECK(page::info_pill(lower.data(),true).y>=to.vitals.y+to.vitals.h+2);
         const int monument=to.stats.x+to.stats.w-viewer_monument::from_right;
         CHECK(extent(minus).x+22<=monument+2 && extent(minus).x>monument-page::change_room-3);
         CHECK(to.gear.w>=page::shared::gear_least && to.gear.x+to.gear.w<to.skills.x && to.skills.x+to.skills.w==page::shared::panel_right);
         // L: the jobs, whole to their last row, with the item beside them. The pictures between the two keep the old card.
         upper.assign(256*192,0x001020);go();CHECK(view.visible && view.layout_id()==View::item_card && view.hits.pieces.empty());
         jobs_above();go();CHECK(view.visible && view.layout_id()==View::item_jobs_card && !view.hits.pieces.empty());
+        CHECK(count(name_ink) == name_width * 10);
         CHECK(count(master)==58*11);CHECK(count(plate)==3*62*12);CHECK(!count(minus));
         for(int x:{0,100,255})CHECK(view.canvas[size_t((page::grid.y+1+187)*width+page::grid.x+2+x)]==upper[size_t(187*256+x)]);
         bool edge=false;for(int y=page::grid.y+page::grid.h-4;y<page::grid.y+page::grid.h;++y)edge|=view.canvas[size_t(y*width+page::grid.x+130)]==0x34beff;
@@ -1407,9 +1805,21 @@ static void test_item_page(){
         // Back to the inventory: its upper screen still slides in, and what would be copied from it is torn (4247). The
         // item's page stays until the rim stands in its place.
         known(true);open(Up::inventory,0,0);word(viewer_fitting_room::unit_ptr_addr,0x02120000);view.unit_record=0x02120000;
+        const int first_row = tongue == 0 ? 39 : 38;
+        fill(lower, {0, 0, 256, 192}, 0x3865ba);
+        fill(lower, {0, 27, 256, tongue == 0 ? 9 : 8}, 0x0c1c86);
+        fill(lower, {33, first_row, 16, 16}, 0x86ae96);
+        fill(lower, {230, 175, 22, 1}, 0x652c0c);
         for(int i=0;i<20;++i){go();CHECK(view.visible && !view.native_pair && view.layout_id()==View::item_card && view.hits.pieces.empty());}
+        CHECK(count(name_ink) == name_width * 10);
         fill(upper,{131,0,1,192},0x000830);fill(upper,{132,0,1,192},0x69bafb);fill(upper,{133,0,5,94},0x3071db);
-        go();CHECK(view.layout_id()!=View::item_card);
+        go();
+        CHECK(view.visible && !view.native_pair && view.layout_id() == View::inventory_card);
+        CHECK(!count(name_ink) && count(0x86ae96) == 16 * 16);
+        const auto on_list = viewer_clan::touch(view.hits, width, 216, 154, 37);
+        CHECK(on_list.x == 35 && on_list.y == 192 + first_row);
+        CHECK(viewer_clan::touch(view.hits, width, 216, 3, 199).y == 192 + 177);
+        CHECK(viewer_clan::touch(view.hits, width, 216, 341, 198).y == 192 + 175);
     }
     // The longest names fit beside MASTER and the job in the wide box: 99 columns in French; 96 in Spanish, where the box is
     // narrowest and MASTER is a star that begins 20 columns into its place.
@@ -1467,6 +1877,7 @@ static void test_item_words(){
         viewer_shop_cards::Canvas c(384*216,0);
         CHECK(gear::item_words(c,lower.data(),103,gear::details_end));
         CHECK(std::count(c.begin(),c.end(),letter)==letters && std::count(c.begin(),c.end(),sign)==13*13);
+        CHECK((std::find(c.begin(),c.end(),sign)-c.begin())%width==249);
         // A line about the item may be 239 columns of letters (240 with its space; the longest of all items in English,
         // French and Spanish): whole, and inside the box.
         for(int x:{10,248}){lower[size_t(bases.back()-3)*256+size_t(x)]=letter;lower[size_t(bases.back()-3)*256+size_t(x==10?9:249)]=outline;}
@@ -1474,7 +1885,7 @@ static void test_item_words(){
         CHECK(gear::item_words(full,lower.data(),103,gear::details_end));
         int left=384,right=0;
         for(int y=0;y<216;++y)for(int x=0;x<384;++x)if(full[size_t(y*384+x)]==letter || full[size_t(y*384+x)]==outline){left=std::min(left,x);right=std::max(right,x);}
-        CHECK(left>=5 && right==3+gear::left_w-3 && right-left==240);
+        CHECK(left==138 && right==378 && right-left==240);
         int first=0,last=0;
         for(int y=0;y<216;++y){
             const auto n=[&](int row){return std::count(c.begin()+row*384,c.begin()+(row+1)*384,letter);};
@@ -1556,6 +1967,8 @@ static void check_inventory_pictures(int first_picture_y, int last_heading_y) {
             std::fill_n(lower.begin() + left, picture_size, picture);
         }
     }
+    lower[static_cast<size_t>(first_picture_y * 256 + 21)] = 0x003051; // the mark beside the item
+    std::fill_n(lower.begin() + 175 * 256 + 230, 22, 0x652c0c); // Back
     gear::State list;
     list.page = gear::Page::inventory;
     list.first = 0;
@@ -1566,6 +1979,51 @@ static void check_inventory_pictures(int first_picture_y, int last_heading_y) {
     CHECK(gear::inventory(card, touch_places, list, lower.data()));
     const auto drawn = std::count(card.begin(), card.end(), picture);
     CHECK(drawn == visible_rows * picture_size * picture_size);
+    CHECK(card[37 * width + 142] == 0x003051);
+    // Leave the unit on the left intact. Every row on the right still points at the same lower-screen item.
+    for (int y = 0; y < gear::details_end; ++y) {
+        const auto line = card.begin() + y * width;
+        CHECK(std::count(line, line + 135, 0u) == 135);
+    }
+    for (int row = 0; row < visible_rows; ++row) {
+        const int y = 37 + row * 16;
+        CHECK(card[static_cast<size_t>(y * width + 154)] == picture);
+        const auto tapped = viewer_clan::touch(touch_places, width, viewer_clan::height, 154, y);
+        CHECK(tapped.x == 35 && tapped.y == 192 + first_picture_y + row * row_step);
+        CHECK(viewer_clan::touch(touch_places, width, viewer_clan::height, 22, y).x == -1);
+    }
+    CHECK(viewer_clan::touch(touch_places, width, viewer_clan::height, 3, 199).y == 192 + 177);
+    CHECK(viewer_clan::touch(touch_places, width, viewer_clan::height, 341, 198).y == 192 + 175);
+}
+// The longest names, 94 columns wide, end with their outline on column 141. Nothing of it goes into the gap before the
+// numbers.
+static void test_inventory_gap_beside_long_name() {
+    namespace gear = viewer_party_equipment;
+    constexpr uint32_t list_ground = 0x3865ba, outline = 0x1c243c, unusable_outline = 0x0c101c;
+    constexpr int first_row_y = 39, row_step = 18, letter_rows = 12, name_x = 47;
+    const auto draw = [&](int name_columns) {
+        Canvas lower(ds_pixels, list_ground);
+        for (const auto& [row, colour] : {std::pair{0, outline}, std::pair{1, unusable_outline}}) {
+            for (int y = 0; y < letter_rows; ++y) {
+                std::fill_n(lower.begin() + (first_row_y + row * row_step + 2 + y) * 256 + name_x, name_columns, colour);
+            }
+        }
+        gear::State list;
+        list.page = gear::Page::inventory;
+        list.first = 0;
+        list.row = 0;
+        list.length = 2;
+        Canvas card(static_cast<size_t>(viewer_clan::width * viewer_clan::height), 0);
+        viewer_shop_cards::Layout touch_places;
+        CHECK(gear::inventory(card, touch_places, list, lower.data()));
+        return std::pair{std::count(card.begin(), card.end(), outline),
+                         std::count(card.begin(), card.end(), unusable_outline)};
+    };
+    for (const int name_columns : {60, 94, 95}) {
+        const auto [usable, unusable] = draw(name_columns);
+        CHECK(usable == name_columns * letter_rows);
+        CHECK(unusable == name_columns * letter_rows);
+    }
 }
 static void test_inventory_keeps_whole_pictures() {
     check_inventory_pictures(39, 35); // English
@@ -1608,7 +2066,11 @@ static void check_inventory_scroll_bar(int first_picture_y, int last_heading_y, 
     CHECK(std::count(card.begin(), card.end(), viewer_scroll_bar::arrow_colour) == 2 * whole_arrow);
     const auto edge = card.begin() + (edge_y - 1) * viewer_clan::width; // the row before it stays free
     CHECK(std::count(edge, card.end(), viewer_scroll_bar::arrow_colour) == 0);
-    for (int x = 8; x < 240; ++x) {
+    const auto up = viewer_clan::touch(touch_places, width, viewer_clan::height, 371, 38);
+    const auto down = viewer_clan::touch(touch_places, width, viewer_clan::height, 371, 99);
+    CHECK(up.x == left + 5 && up.y == 192 + first_picture_y - 1);
+    CHECK(down.x == up.x && down.y == up.y + 71);
+    for (int x = 140; x < 372; ++x) {
         CHECK(card[static_cast<size_t>(edge_y * viewer_clan::width + x)] == 0x759cea); // no row of the list over it
         CHECK(card[static_cast<size_t>(24 * viewer_clan::width + x)] == 0x15384e);
         CHECK(card[static_cast<size_t>(25 * viewer_clan::width + x)] == 0x759cea);
@@ -1697,7 +2159,7 @@ static void test_equipment_category_edges(){
     lower[2*256+161]=0x5d2400; // Its original dark outline.
     lower[20*256+165]=0; // A black sprite pixel protrudes through the old bottom rule.
     for(bool expanded:{false,true}){
-        const int x=expanded?64:-10,y=expanded?4:2;
+        const int x=expanded?64:122,y=expanded?4:2;
         hits.pieces.clear();
         viewer_party_equipment::inventory_header(wide,hits,lower.data(),expanded);
         CHECK(wide[(y+1)*width+x+162]==0xf7a614 && wide[(y+2)*width+x+161]==0x5d2400);
@@ -1818,6 +2280,27 @@ static void check_loaded_sort(State known, Screen upper, const Canvas& lower, st
     CHECK(loaded.restore_sort_list(open, ram.data(), table.data()));
     loaded.update(table.data(), lower.data(), shop, nullptr, nullptr, false, ram.data());
     CHECK(loaded.list_motion.is_open() && loaded.canvas == known.canvas);
+}
+
+// A state saved under the first hint: what the box covers is there again in the first picture after loading.
+static void check_loaded_hint(State page, Screen upper, const Canvas& lower, const viewer_shop::Tracker& shop,
+                              const std::vector<uint8_t>& ram) {
+    constexpr uint64_t saved_frame = 2301;
+    const auto update = [&](State& state, uint64_t frame) {
+        state.update(upper, lower.data(), shop, nullptr, nullptr, false, ram.data(), frame);
+    };
+    update(page, saved_frame);
+    page_resume::Words data;
+    page_resume::item_list.append(data, saved_frame);
+    CHECK(!data.empty());
+    for (uint64_t pictures_later : {0u, 1u}) { // in a running game, in a new one
+        CHECK(page_resume::item_list.read(data.data(), data.size() * sizeof(uint32_t), saved_frame) == 0);
+        State loaded;
+        update(loaded, saved_frame + pictures_later);
+        CHECK(loaded.page == Page::hint && loaded.canvas == page.canvas);
+        CHECK(loaded.hits.pieces.size() == page.hits.pieces.size());
+    }
+    page_resume::item_list = {};
 }
 
 static void test_item_dialogs(const Canvas& background){
@@ -2001,6 +2484,7 @@ static void test_item_dialogs(const Canvas& background){
                 kept.update(upper.data(),before.data(),shop,nullptr,nullptr,false,ram.data());CHECK(!kept.bar_picture.empty());
                 kept.update(upper.data(),open.data(),shop,nullptr,nullptr,false,ram.data());
                 CHECK(fresh.page==Page::hint && kept.page==Page::hint && moved.canvas==kept.canvas);
+                check_loaded_hint(kept, upper.data(), open, shop, ram);
                 const auto beside=undimmed(0x0c183c);                                           // beside the box: as on the screen now
                 CHECK(kept.list_picture[18*256+16]==undimmed(0x512808) && kept.list_picture[18*256+12]==beside && kept.list_picture[18*256+140]==0);
                 for(int x=236;x<318;++x)CHECK(fresh.canvas[36*width+x]!=0 && kept.canvas[36*width+x]!=0);
@@ -2045,17 +2529,27 @@ static void test_equipment_slot_places(){
         for(const auto& f:formation)if(y0<=f.bottom && y1>=f.top && x0<=f.right && x1>=f.left)return false;
         return !(x0<76 && y1>=116) && !(x0<132 && y1>=164) && x0>=0 && y0>=0 && x1<384 && y1<216;
     };
-    for (const auto& places : {gear::usual_slots, gear::long_name_slots}) {
+    {
+        const auto& places = gear::usual_slots;
         const auto& list = places.list;
         const auto& abilities = places.abilities;
-        for (const auto& card : {list, abilities, places.status, gear::remove_pill, gear::help_pill, gear::close_help_pill}) {
+        for (const auto& card : {list, abilities, gear::status_panel, gear::slot_meters,
+                                 gear::remove_pill, gear::help_pill, gear::close_help_pill}) {
             CHECK(clear(card));
         }
         // The Optimize row (the last) ends inside the list box; three ability rows fit their column.
         CHECK(gear::slot_row_y + 80 + 14 <= list.y + list.h - 2);
         CHECK(abilities.y + 12 + 3 * 31 <= abilities.y + abilities.h - 2);
         // The list, the ABILITIES column and the status panel do not overlap.
-        CHECK(abilities.x + abilities.w < list.x && list.x + list.w < places.status.x);
+        CHECK(gear::status_panel.x + gear::status_panel.w < list.x && list.x + list.w < abilities.x);
+        CHECK(gear::equipment_stat_y(7) + 2 + viewer_fitting_room::PageDigits::glyph_h <=
+              gear::status_panel.y + gear::status_panel.h - 4);
+        CHECK(gear::status_panel.y + gear::status_panel.h + 2 <= 116);
+        CHECK(places.ability_x + 117 <= abilities.x + abilities.w - 2);
+        CHECK(gear::inventory_meters.x + gear::inventory_meters.w < gear::inventory_x);
+        CHECK(gear::slot_meters.y > abilities.y + abilities.h + 1);
+        CHECK(gear::slot_meters.y > list.y + list.h + 1);
+        CHECK(gear::slot_meters.y + gear::slot_meters.h + 1 < gear::remove_pill.y);
     }
 }
 // The Equipment page's buttons follow their words. Places measured on the recorded English, Spanish and French
@@ -2123,41 +2617,144 @@ static void test_eligible_footer(){
         CHECK(card[y*384+x]==expected);
     }
 }
-// A unit's name that is too wide for our own letters: Equipment shows the DS picture's name in its place, every column of
-// it, and none of our letters. The last name that fits is still ours.
-static void test_wide_names(){
-    using viewer_layout::Rect;
+// A long name with a long job stands in two lines of our own letters. Nothing comes from the DS picture, no letter loses a
+// pixel, and the stats keep the rows they have under one line.
+static void test_equipment_two_line_header() {
+    namespace gear = viewer_party_equipment;
+    constexpr uint32_t letter = 0xcfe7df, ds_picture = 0xe85820, border = 0x55bfdb;
+    constexpr int text_x = 8, name_y = 1, job_y = 12, first_stat_y = 23, border_row = 112;
+    constexpr int below_header = 27; // the first row of the stats' capital letters
     viewer_law::Assets assets;
-    assets.font.chars={'W'};assets.font.width={12};   // every letter 12 wide
-    assets.font.image={1,0,6,0,0,0,24,0x30,0,0};          // one letter: 24 bytes, five rows from row 3 on, all ink
-    assets.font.image.resize(30,0xff);
-    assets.page_art.tiles.assign(static_cast<size_t>(viewer_shop::page_art_tiles*viewer_shop::page_art_tile_bytes),0);
-    viewer_clan::DrawData d;d.assets=&assets;
-    CHECK(viewer_shop_cards::advance(d,"WW")==24);
-    constexpr uint32_t letter=0xcbe3db,number=0x28b2e3,ground=0x123456;
-    viewer_fitting_room::Tracker t;t.unit.unit_number=1;
-    // The DS header: the number at its first column, the name up to the last column the page keeps for it.
-    Canvas upper(256*192,ground);
-    for(int y=2;y<11;++y){upper[y*256]=number;for(int x=18;x<118;++x)upper[y*256+x]=letter;}
-    const auto kept=[&](const Canvas& c,int x,int y){
-        for(int j=2;j<11;++j){
-            if(c[(y+j)*384+x]!=number)return false;
-            for(int i=18;i<118;++i)if(c[(y+j)*384+x+i]!=letter)return false;
-        }
-        return true;
+    assets.page_art.tiles.resize(viewer_shop::page_art_tiles * viewer_shop::page_art_tile_bytes);
+    assets.font = outlined_letters();
+    const viewer_clan::DrawData data{&assets};
+    const Canvas upper(ds_pixels, ds_picture);
+    const auto draw = [&](const char* name, const char* job) {
+        gear::Tracker unit;
+        unit.unit.unit_number = 88;
+        std::snprintf(unit.name, sizeof unit.name, "%s", name);
+        std::snprintf(unit.job_name, sizeof unit.job_name, "%s", job);
+        Canvas card(384 * 216, 0);
+        gear::status(card, data, unit, upper.data());
+        return card;
     };
-    for(int letters:{9,10,12}){     // 108, 120 and 144 columns (this font has no digits)
-        std::snprintf(t.name,sizeof t.name,"%s",std::string(static_cast<size_t>(letters),'W').c_str());
-        Canvas card(384*216,ground);
-        for(const char* job:{"","W"}){   // there is room for 113, the job's name included
-            std::snprintf(t.job_name,sizeof t.job_name,"%s",job);
-            std::fill(card.begin(),card.end(),ground);
-            viewer_party_equipment::status(card,d,t,upper.data());
-            CHECK(kept(card,255,5)==(letters>9 || *job));
+    using dev_game_language::Language;
+    struct Case {
+        Language language;
+        const char *name, *job;
+    };
+    // The longest names and jobs of the game, and a Spanish clan member of usual length.
+    const Case cases[] = {{Language::english, "Alys the Ensorceled", "Chocobo Knight"},
+                          {Language::french, "S\xE9leb la Noctambule", "Ma\xEEtre-chocobo"},
+                          {Language::french, "Aquilon de Camoa", "\xC9rudit d'argile"},
+                          {Language::spanish, "Guardi\xE1n del tesoro", "Chocojinete marr\xF3n"},
+                          {Language::spanish, "Christopher", "Soldado drag\xF3n"}};
+    for (const auto& unit : cases) {
+        assets.words.language = unit.language;
+        const std::string first_stat = unit.language == Language::french ? "Mobilit\xE9" : "Movilidad";
+        assets.words.known[viewer_words::move] = true;
+        std::strcpy(assets.words.text[viewer_words::move], first_stat.c_str());
+        const Canvas one_line = draw("Al", "Ninja"), two_lines = draw(unit.name, unit.job);
+        CHECK(std::count(two_lines.begin(), two_lines.end(), ds_picture) == 0);
+        check_whole_letters(two_lines, assets.font, std::string("88 ") + unit.name, text_x, name_y, letter);
+        check_whole_letters(two_lines, assets.font, unit.job, text_x, job_y, letter);
+        check_whole_letters(two_lines, assets.font, data.word(viewer_words::move), text_x, first_stat_y, letter);
+        CHECK(std::equal(two_lines.begin() + below_header * 384, two_lines.end(),
+                         one_line.begin() + below_header * 384));
+        for (const Canvas* card : {&one_line, &two_lines}) {
+            for (int x = 7; x < 127; ++x) {
+                CHECK((*card)[border_row * 384 + x] == border);
+            }
         }
-        t.job_name[0]=0;
     }
 }
+
+// "Poder magico" (55 columns) has 48 beside a number of three digits, and just enough beside one of two digits. All its
+// strokes are there either way.
+static void test_long_stat_label_stays_whole() {
+    namespace gear = viewer_party_equipment;
+    using Digits = viewer_fitting_room::PageDigits;
+    constexpr uint32_t letter = 0xcfe7df, yellow = 0xffe720;
+    constexpr int label_x = 8, magick = 6;
+    const std::string label = "Poder m\xE1gico";
+    viewer_law::Assets assets;
+    assets.page_art.tiles.resize(viewer_shop::page_art_tiles * viewer_shop::page_art_tile_bytes);
+    assets.font = outlined_letters();
+    assets.words.language = dev_game_language::Language::spanish;
+    assets.words.known[viewer_words::magick] = true;
+    std::strcpy(assets.words.text[viewer_words::magick], label.c_str());
+    const viewer_clan::DrawData data{&assets};
+    CHECK(viewer_shop_cards::advance(data, label) == 55);
+    const gear::Tracker unit;
+    for (const int digits : {0, 1, 2, 3}) {
+        Canvas upper(ds_pixels, 0x123456), card(384 * 216, 0);
+        const int first = Digits::cell_right - digits * Digits::cell_w + 1;
+        for (int x = first; x <= Digits::cell_right; ++x) {
+            upper[Digits::row_y[magick] * 256 + x] = yellow;
+        }
+        gear::status(card, data, unit, upper.data());
+        const int room = digits < 3 ? 55 : 48;
+        const auto steps = viewer_jobs_cards::accept::name_steps(data, label, room);
+        // One row higher than in English: the last word of the Spanish list has a tail.
+        check_whole_letters(card, assets.font, label, label_x, gear::equipment_stat_y(magick) - 3, letter, &steps);
+        CHECK(std::count(card.begin(), card.end(), yellow) == digits * Digits::cell_w);
+    }
+}
+
+// The equipment screen has its own yellow contributions and signed changes.
+// A blank row must stay blank even when the unit has a nonzero base value.
+static void test_equipment_stat_column() {
+    namespace gear = viewer_party_equipment;
+    using Digits = viewer_fitting_room::PageDigits;
+    constexpr uint32_t yellow = 0xffe720, gain = 0x28d3e3, loss = 0xeb8271, ground = 0x123456;
+    viewer_law::Assets assets;
+    assets.page_art.tiles.resize(viewer_shop::page_art_tiles * viewer_shop::page_art_tile_bytes);
+    const viewer_clan::DrawData data{&assets};
+    gear::Tracker tracker;
+    Canvas upper(ds_pixels, ground), card(384 * 216, ground);
+    for (int row = 0; row < 8; ++row) {
+        const int start = Digits::row_y[row] * 256;
+        if (row != 1) upper[start + 91] = yellow;
+        upper[start + 100] = row % 2 ? gain : loss;
+    }
+    gear::status(card, data, tracker, upper.data());
+    for (int row = 0; row < 8; ++row) {
+        constexpr int digit_y[] = {26, 36, 47, 57, 68, 79, 90, 101};
+        const int start = digit_y[row] * 384;
+        CHECK((card[start + 73] == yellow) == (row != 1));
+        CHECK(card[start + 76] == (row % 2 ? gain : loss));
+    }
+    CHECK(std::count(card.begin(), card.end(), yellow) == 7);
+    CHECK(card[27 * 384 + 351] == ground);
+
+    // Spanish has a 55-column stat label. The last comparison pixel must not
+    // overwrite either the race head or the badge, even with ink at both edges.
+    assets.font = block_letters();
+    assets.words.language = dev_game_language::Language::spanish;
+    assets.words.known[viewer_words::magick] = true;
+    std::strcpy(assets.words.text[viewer_words::magick], "WWWWWWWWWWW");
+    CHECK(viewer_shop_cards::advance(data, data.word(viewer_words::magick)) == 55);
+    tracker.unit.race = 6;
+    const auto head = viewer_shop::race_silhouette(tracker.unit.race);
+    constexpr uint32_t head_ink = 0x123abc, badge = 0x00a2aa;
+    assets.page_art.rgb[head.pal * 16 + 1] = head_ink;
+    // Head row 8, columns 0 through 25, across four 8-pixel tiles.
+    for (int i = 0; i < 4; ++i) {
+        const auto tile = assets.page_art.tiles.begin() + (head.tile + 4 + i) * viewer_shop::page_art_tile_bytes;
+        std::fill_n(tile, i == 3 ? 1 : 4, 0x11);
+    }
+    std::fill_n(upper.begin() + 176 * 256 + 98, 26, badge);
+    upper[(Digits::row_y[1] + 5) * 256 + 120] = gain;
+    upper[(Digits::row_y[4] + 1) * 256 + 120] = loss;
+    gear::status(card, data, tracker, upper.data());
+    CHECK(card[41 * 384 + 101] == gain && card[69 * 384 + 101] == loss);
+    CHECK(std::count(card.begin(), card.end(), head_ink) == 26);
+    CHECK(std::count(card.begin(), card.end(), badge) == 26);
+    for (int x = 103; x <= 128; ++x) {
+        CHECK(card[41 * 384 + x] == head_ink && card[69 * 384 + x] == badge);
+    }
+}
+
 // A taught ability's name may reach DS column 253 ("Piege a gaz aphonisant", French): copied whole, inside the box.
 static void test_long_taught_ability(){
     namespace gear=viewer_party_equipment;
@@ -2173,7 +2770,8 @@ static void test_long_taught_ability(){
         for(int px=x+117;px<rim;++px)CHECK(at(px)==0x08b2b2);
         CHECK(x+117<rim && at(rim)==0x62cfcc);
     };
-    for (const auto& places : {gear::usual_slots, gear::long_name_slots}) {
+    {
+        const auto& places = gear::usual_slots;
         const auto& column = places.abilities;
         for (int i = 0; i < 3; ++i) {
             ends(true, 3, places.ability_x, column.y + 12 + i * 31 + 6, column.x + column.w - 2, places);
@@ -2246,13 +2844,16 @@ static void test_help_button_has_room_for_its_word() {
 }
 int main(){
     test_help_button_has_room_for_its_word();
+    test_inventory_gap_beside_long_name();
     test_inventory_keeps_whole_pictures();
     test_item_list_keeps_whole_pictures();
     test_inventory_keeps_whole_arrows();
     test_item_list_keeps_whole_arrows();
     test_item_list_keeps_element_signs();
     test_abilities_follow_the_sliding_panel();
-    test_wide_names();
+    test_equipment_two_line_header();
+    test_long_stat_label_stays_whole();
+    test_equipment_stat_column();
     test_equipment_buttons();
     test_eligible_footer();
     test_equipment_slot_places();
@@ -2269,10 +2870,14 @@ int main(){
     test_longest_item_name_in_slots();
     test_whose_item_list();
     test_coming_in_is_not_leaving();
+    test_item_list_leaves_a_battle();
+    test_quick_b_and_a_in_a_battle();
+    test_item_list_in_a_battle();
     test_party_equipment_owner();
     test_equipment_after_other_pages();
     test_job_page_of_common_items();
-    test_job_page_item_names();test_item_page_help();test_item_page_help_covers_whole_rows();test_item_page();test_was_label();test_item_words();
+    test_job_table_keeps_accents();
+    test_job_page_item_names();test_job_page_description();test_item_page_help();test_item_page_help_covers_whole_rows();test_item_page();test_was_label();test_item_words();
     test_equipment_category_edges();
     test_long_taught_ability();
     Canvas upper(ds_pixels,0x102030),lower(ds_pixels,0x304050);
@@ -2475,6 +3080,32 @@ int main(){
         const auto at_card=[&](const State& s,int x,int y){return s.canvas[static_cast<size_t>(y*width+x)];};
         const auto bright=[&](const State& s,int y){int sum=0;for(int x=205;x<366;++x)for(int k=0;k<15;++k)sum+=static_cast<int>(at_card(s,x,y+k)&255u);return sum;};
         int last_words=1<<30;Canvas before;
+        Canvas empty_page = in.canvas;
+        viewer_clan::system_paper(nullptr, empty_page);
+        viewer_clan::shell(empty_page);
+        const auto has_empty_title_row = [&](const Canvas& page) {
+            const auto first = page.begin() + 20 * width;
+            return std::equal(first, first + 24 * width, empty_page.begin() + 20 * width);
+        };
+        {   // The title row at every height that the game's bar has on its way down: no part of it, and no blue ground.
+            for (int rim_y = 4; rim_y <= bar_rest_y; ++rim_y) {
+                Canvas low = slide; // the list on its way up, as above
+                for (int x = 0; x < 256; ++x) {
+                    low[static_cast<size_t>(rim_y * 256 + x)] = 0x140c0c;
+                }
+                std::fill_n(low.begin() + std::max(0, rim_y - 8) * 256 + 40, 20, 0xcfe7df);
+                low[static_cast<size_t>(std::max(0, rim_y - 8) * 256 + 140)] = 0xff8600;
+                State at_height = state;
+                at_height.update(dim.data(), low.data(), shop, nullptr, nullptr, true, ram.data());
+                CHECK(read_way_in(low.data()).bar_rim_y == rim_y && at_height.visible && at_height.coming == 110);
+                const bool is_whole = rim_y >= 19;
+                CHECK(has_empty_title_row(at_height.canvas) == !is_whole);
+                if (is_whole) { // on its final place at once, not a row above it
+                    CHECK(at_height.canvas[31 * width + 245] != empty_page[31 * width + 245]);
+                    CHECK(at_height.canvas[30 * width + 245] == empty_page[30 * width + 245]);
+                }
+            }
+        }
         for(const auto& m:measured){
             const bool dimmed=m[3]!=0;Canvas low=dim;
             const auto put=[&](int x,int y,uint32_t p){if(y>=0 && y<176)set(low,x,y,shade(p,dimmed));};
@@ -2499,11 +3130,11 @@ int main(){
                 in.draw_way_in({dim.data(),low.data(),shop,nullptr,nullptr,true,ram.data()},way);
             }
             CHECK(in.visible && in.coming==m[0] && in.hits.pieces.empty()==!dimmed);
-            // Name and picture stand in our heading as high above their place as the bar on the screen, and only move down.
-            const int want=31-(20-m[1]);
-            if(want>20){
-                CHECK(at_card(in,245,want)==0xff8600 && at_card(in,67,want)!=at_card(in,100,want));
-                for(int y=22;y<43;++y)if(y!=want && y!=want+1)CHECK(at_card(in,245,y)==at_card(in,100,y));
+            if (m[1] < bar_rest_y - 1) {
+                CHECK(has_empty_title_row(in.canvas)); // the bar is still cut by the edge of the screen
+            } else {
+                const uint32_t first_light = at_card(in, 245, 31);
+                CHECK(first_light != empty_page[31 * width + 245] && first_light != 0xff8600);
             }
             for(int y=0;y<20;++y)CHECK(before.empty() || at_card(in,245,y)==before[static_cast<size_t>(y*width+245)]);
             const int words=bright(in,65);CHECK(words<=last_words);
@@ -2541,6 +3172,25 @@ int main(){
         {State way;for(int rim:{115,114}){way.update(upper.data(),page(-1,rim).data(),shop,nullptr,nullptr,false,ram.data());CHECK(!way.has_whole_list);}}
         {auto low=page(-1);for(int x=60;x<140;++x)for(int y=17;y<41;++y)set(low,x,y,0x247d86);CHECK(!is_list_at_rest(low.data()));} // under a message
         set_page_state(list_and_words,7);
+        {   // The bar is whole when the page has come to rest: the row gets brighter, and then stays as it is.
+            Canvas low = page(-1);
+            std::fill_n(low.begin() + 20 * 256, 256, 0x140c0c); // the rim goes from edge to edge
+            std::fill_n(low.begin() + 12 * 256 + 40, 20, 0xcfe7df);
+            low[12 * 256 + 140] = 0xff8600;
+            State arriving = state;
+            const auto red_of_icon = [&] {
+                arriving.update(upper.data(), low.data(), shop, nullptr, nullptr, false, ram.data());
+                CHECK(arriving.visible && arriving.page == Page::list && arriving.has_whole_list);
+                return static_cast<int>(arriving.canvas[31 * width + 245] >> 16 & 255);
+            };
+            int last_red = red_of_icon();
+            for (int picture = 2; picture <= 5; ++picture) {
+                const int red = red_of_icon();
+                CHECK(red > last_red);
+                last_red = red;
+            }
+            CHECK(arriving.canvas[31 * width + 245] == 0xff8600 && red_of_icon() == last_red);
+        }
         State shine;shine.update(dim.data(),page(-1).data(),shop,nullptr);
         CHECK(!shine.visible); // no owner: another page may look like this
         shine.reset();shine.update(upper.data(),page(-1).data(),shop,nullptr,nullptr,false,ram.data());

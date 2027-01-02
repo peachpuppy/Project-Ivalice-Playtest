@@ -17,7 +17,7 @@ constexpr int full=4096,step=768; // step: a window's growth per picture
 inline int scale(const viewer_shop::Ram& r,uint32_t node){
     return std::clamp<int>(static_cast<int16_t>(r.u16(node+0x1a8)),0,full);
 }
-struct Prompt {int scale=0;Rect box{};uint32_t window=0;}; // scale 0: none; window: its address
+struct Prompt {int scale=0;Rect box{};uint32_t window=0;bool operator==(const Prompt&)const=default;}; // scale 0: none; window: its address
 // The one open message window (a node that points at itself; kinds seen: Fitting Room 0x6, hint 0x106,
 // sort question 0x166, Help 0x1066; the last digit is 6 while it opens and stands, 6 or 7 while it closes,
 // and 0 once it is closed, which it can be with its old size). Only where viewer_item_cards::message_box would find it once it is

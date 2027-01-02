@@ -1,28 +1,27 @@
-"""Battle-event triggers from event/rom/ev_all.pak (read-only, partly decoded).
+"""Battle-event triggers from event/rom/ev_all.pak (read-only).
 
 Plain-language summary
 ----------------------
 Each story quest's battle has an *event script* in ``event/rom/ev_all.pak``
 whose text sits in the same-numbered member of ``event/rom/ev_msg<lang>.pak``.
 Message 0 of that text is the battle objective shown on screen ("Defeat
-Klesta!", "Defeat all foes!"). Quest k uses event member 101 + 2k (checked on
-story quests 1-11: each objective matches the quest's target).
+Klesta!", "Defeat all foes!"). Which event member a quest uses is stored in
+sysdata member 10 ("quest_events"); corrected 2026-12-21: the old rule
+"101 + 2 x quest" is wrong for most quests.
 
-Layout found so far (from the loader at ARM9 0x02093738 and the data):
-  u32 x4 section offsets; sections 0-2 hold a small table of u32 block
-  offsets followed by trigger blocks, section 3 (from offset[3]) holds the
-  cut-scene and dialogue code. A trigger starts with
-      51 00  <type u8>  <subject u16>  65 00  <value u32>  <compare u8>
-  followed by its actions (not decoded). Reading of the fields (medium):
+A trigger is two script commands, one after the other (the whole script
+language is in tools/ffta2_event_scripts.py):
+      51 00  <type u8>  <subject u16>          ask for a value
+      65 00  <value u32>  <compare u8>  <s16>  jump when the comparison is true
+The jump goes PAST the actions. So the actions run when the comparison is
+false: "HP % >= 40, then jump" means the actions run below 40, not at 40.
+(Read from the game's code at ARM9 0x0211344C. Until 2026-12-29 this tool
+said "HP <= 40" and showed "==" for "is not equal".)
     type 5  = a unit's HP percentage; subject 0xC0 + n = enemy unit n of the
-              battle's unit list; values seen 90, 75, ..., 5 (the final boss's
-              phases) and 40 for the tutorial bird Klesta;
-    type 17 = a unit's turn (the tutorial's per-unit lessons);
-    type 0  = a counter/variable compare (subject = variable id);
-    type 4  = a unit-group count (subject 0x80; "== 0" ends quest 8);
-    compare 1 = equal, 0 = any/not-equal, 3 = at or below (inferred).
-What the actions after a trigger do (flee, spawn, end the battle) is not
-decoded; this tool prints their first bytes.
+              battle's unit list;
+    type 17 = is this unit the acting unit (the tutorial's per-unit lessons);
+    type 0  = a variable (subject = variable number);
+    type 4  = a unit's HP.
 
 usage: python -B tools/ffta2_events.py ROM.nds --quest 1 --quest 8 [--update-battles PRIVATE/battles.json]
 Output is game data: keep it in the private folder.
@@ -41,14 +40,12 @@ import ffta2_pak  # noqa: E402
 import ffta2_tables as ft  # noqa: E402
 import ffta2_text  # noqa: E402
 
-TRIGGER = re.compile(rb"\x51\x00(.)(..)\x65\x00(....)(.)", re.S)
-TYPES = {5: "unit HP %", 17: "unit's turn", 0: "variable", 4: "unit-group count", 18: "flag", 9: "counter",
-         14: "flag", 1: "timer?", 6: "?", 8: "?", 16: "?", 30: "?", 25: "?", 2: "?"}
-COMPARE = {1: "==", 0: "(any)", 3: "<=", 5: "?", 2: "?"}
-
-
-def event_member(quest: int) -> int:
-    return 101 + 2 * quest
+TRIGGER = re.compile(rb"\x51\x00(.)(..)\x65\x00(....)(.)..", re.S)
+TYPES = {0: "variable", 1: "story progress", 4: "unit HP", 5: "unit HP %", 13: "constant", 14: "unit's battle flag",
+         17: "is the acting unit", 20: "variable", 25: "items owned", 27: "quest state"}
+# The script jumps over the actions when "value == n", "value >= n" and so on is true.
+# These are the opposites: what must hold for the actions to run.
+ACTIONS_RUN_WHEN = {0: "==", 1: "!=", 2: "<=", 3: "<", 4: ">=", 5: ">"}
 
 
 def triggers(data: bytes) -> list:
@@ -62,7 +59,7 @@ def triggers(data: bytes) -> list:
         nxt = data.find(b"\x51\x00", m.end())
         nxt = code_end if nxt < 0 else min(nxt, code_end)
         out.append({"offset": m.start(), "type": t, "type_reading": TYPES.get(t, "?"), "subject": subject,
-                    "value": value, "compare": op, "compare_reading": COMPARE.get(op, "?"),
+                    "value": value, "compare": op, "compare_reading": ACTIONS_RUN_WHEN.get(op, "?"),
                     "action_bytes": data[m.end():min(nxt, m.end() + 24)].hex(" ")})
     return out
 
@@ -91,6 +88,8 @@ def main(argv=None) -> int:
         events = ffta2_pak.Pak.from_files(get("event/rom/ev_all_rom.idx"), get("event/rom/ev_all.pak"))
         texts = ffta2_pak.Pak.from_files(get("event/rom/ev_msg0_rom.idx"), get("event/rom/ev_msg0.pak"))
         battles = json.loads(Path(args.update_battles).read_text(encoding="utf-8")) if args.update_battles else None
+        if battles and "quest" not in battles[0]:
+            raise SystemExit("this battles.json comes from an older tool version; write a new one with ffta2_battles.py")
         if battles is None:
             import ffta2_battles
             battles = ffta2_battles.battles(get)
@@ -104,19 +103,22 @@ def main(argv=None) -> int:
         except (ValueError, IndexError):
             return ""
     for b in battles:
-        k = b["battle"]
-        member = event_member(k)
-        if member >= len(events.members) or events.members[member].empty:
+        member = b.get("event_member")
+        if member is None or member >= len(events.members) or events.members[member].empty:
             continue
         trig = triggers(events.members[member].data)
-        b["event_member"] = member
         b["objective"] = objective(member)
         b["triggers"] = [dict(t, reading=describe(t, b["units"])) for t in trig]
     if args.update_battles:
         Path(args.update_battles).write_text(json.dumps(battles, ensure_ascii=False, indent=1), encoding="utf-8")
+    by_quest = {b["quest"]: b for b in battles if b.get("quest")}
     for q in args.quest:
-        b = battles[q]
-        print("quest/battle %d: objective %r (event member %s)" % (q, b.get("objective"), b.get("event_member")))
+        if q not in by_quest:
+            print("quest %d: no battle" % q)
+            continue
+        b = by_quest[q]
+        print("quest %d, battle %d: objective %r (event member %s)" % (
+            q, b["battle"], b.get("objective"), b.get("event_member")))
         for t in b.get("triggers", []):
             print("   @%04x %s   [actions: %s]" % (t["offset"], t["reading"], t["action_bytes"]))
     return 0

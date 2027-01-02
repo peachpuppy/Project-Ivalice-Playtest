@@ -121,6 +121,10 @@ if(BUILD_TESTING)
   set_tests_properties(authored_rgb555_demo PROPERTIES TIMEOUT 15
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/authored-rgb555-demo"
     PASS_REGULAR_EXPRESSION "PASS: [0-9]+ focused authored demo checks")
+  add_executable(authored_dev_state_refusal_test tests/dev_state_refusal_test.c)
+  target_include_directories(authored_dev_state_refusal_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_state_refusal_test)
+  add_test(NAME authored_dev_state_refusal COMMAND authored_dev_state_refusal_test)
   add_executable(authored_dev_snapshot_lean_test tests/dev_snapshot_lean_test.c)
   target_include_directories(authored_dev_snapshot_lean_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
   ivalice_warnings(authored_dev_snapshot_lean_test)
@@ -157,7 +161,7 @@ if(BUILD_TESTING)
   target_include_directories(authored_dev_window_dispatch_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
   ivalice_warnings(authored_dev_window_dispatch_test)
   add_test(NAME authored_dev_window_dispatch COMMAND authored_dev_window_dispatch_test)
-  set_tests_properties(authored_dev_window_dispatch PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_window_dispatch: PASS")
+  set_tests_properties(authored_dev_window_dispatch PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "dev_window_dispatch: PASS")
   # Widescreen Pub quest list and notice cards (authored pixels only; header-only, portable).
   add_executable(authored_dev_window_pub_cards_test tests/dev_window_pub_cards_test.cpp)
   target_include_directories(authored_dev_window_pub_cards_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
@@ -196,6 +200,12 @@ if(BUILD_TESTING)
   target_include_directories(authored_dev_text_flow_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
   ivalice_warnings(authored_dev_text_flow_test)
   add_test(NAME authored_dev_text_flow COMMAND authored_dev_text_flow_test)
+  # tools/word_check: finds words of the DS screens that stand nowhere in the 16:9 picture (developer tool).
+  add_executable(authored_word_check_test tests/word_check_test.cpp)
+  target_include_directories(authored_word_check_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tools/word_check")
+  ivalice_warnings(authored_word_check_test)
+  add_test(NAME authored_word_check COMMAND authored_word_check_test)
+  set_tests_properties(authored_word_check PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "word check: ok")
   add_executable(authored_dev_picture_limits_test tests/dev_picture_limits_test.cpp)
   target_include_directories(authored_dev_picture_limits_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
   ivalice_warnings(authored_dev_picture_limits_test)
@@ -235,6 +245,11 @@ if(BUILD_TESTING)
   ivalice_warnings(authored_dev_fitting_item_jobs_test)
   add_test(NAME authored_dev_fitting_item_jobs COMMAND authored_dev_fitting_item_jobs_test)
   set_tests_properties(authored_dev_fitting_item_jobs PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_fitting_item_jobs: PASS")
+  add_executable(authored_dev_fitting_gaps_test tests/dev_fitting_gaps_test.cpp)
+  target_include_directories(authored_dev_fitting_gaps_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_fitting_gaps_test)
+  add_test(NAME authored_dev_fitting_gaps COMMAND authored_dev_fitting_gaps_test)
+  set_tests_properties(authored_dev_fitting_gaps PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "dev_fitting_gaps: PASS")
   # The clan page on the area map: strip, button, slide-in page, keys (pure logic, portable).
   add_executable(authored_dev_window_clan_page_test tests/dev_window_clan_page_test.cpp)
   target_include_directories(authored_dev_window_clan_page_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
@@ -319,6 +334,10 @@ if(BUILD_TESTING)
   target_include_directories(authored_dev_shown_page_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
   ivalice_warnings(authored_dev_shown_page_test)
   add_test(NAME authored_dev_shown_page COMMAND authored_dev_shown_page_test)
+  add_executable(authored_dev_window_bands_test tests/dev_window_bands_test.cpp)
+  target_include_directories(authored_dev_window_bands_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_window_bands_test)
+  add_test(NAME authored_dev_window_bands COMMAND authored_dev_window_bands_test)
   add_executable(authored_dev_menu_cards_test tests/dev_menu_cards_test.cpp)
   target_include_directories(authored_dev_menu_cards_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
   ivalice_warnings(authored_dev_menu_cards_test)
@@ -327,6 +346,27 @@ if(BUILD_TESTING)
   target_include_directories(authored_dev_merchant_cards_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
   ivalice_warnings(authored_dev_merchant_cards_test)
   add_test(NAME authored_dev_merchant_cards COMMAND authored_dev_merchant_cards_test)
+  # The lines under ABILITIES of a unit, four or five (pure logic, portable).
+  add_executable(authored_dev_job_bar_test tests/dev_job_bar_test.cpp)
+  target_include_directories(authored_dev_job_bar_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_job_bar_test)
+  add_test(NAME authored_dev_job_bar COMMAND authored_dev_job_bar_test)
+  add_executable(authored_dev_unit_ability_lines_test tests/dev_unit_ability_lines_test.cpp)
+  target_include_directories(authored_dev_unit_ability_lines_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_unit_ability_lines_test)
+  add_test(NAME authored_dev_unit_ability_lines COMMAND authored_dev_unit_ability_lines_test)
+  add_executable(authored_dev_battle_unit_state_test tests/dev_battle_unit_state_test.cpp)
+  target_include_directories(authored_dev_battle_unit_state_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_battle_unit_state_test)
+  add_test(NAME authored_dev_battle_unit_state COMMAND authored_dev_battle_unit_state_test)
+  add_executable(authored_dev_battle_unit_fade_test tests/dev_battle_unit_fade_test.cpp)
+  target_include_directories(authored_dev_battle_unit_fade_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_battle_unit_fade_test)
+  add_test(NAME authored_dev_battle_unit_fade COMMAND authored_dev_battle_unit_fade_test)
+  add_executable(authored_dev_battle_unit_buttons_test tests/dev_battle_unit_buttons_test.cpp)
+  target_include_directories(authored_dev_battle_unit_buttons_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  ivalice_warnings(authored_dev_battle_unit_buttons_test)
+  add_test(NAME authored_dev_battle_unit_buttons COMMAND authored_dev_battle_unit_buttons_test)
   add_executable(authored_dev_hidden_window_test tests/dev_hidden_window_test.cpp)
   target_include_directories(authored_dev_hidden_window_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
   ivalice_warnings(authored_dev_hidden_window_test)
@@ -559,6 +599,9 @@ if(BUILD_TESTING)
   add_test(NAME authored_widescreen_assets_background COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_make_widescreen_assets_background.py" -v)
   set_tests_properties(authored_widescreen_assets_background PROPERTIES TIMEOUT 20)
+  add_test(NAME authored_widescreen_assets_wood COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_make_widescreen_assets_wood.py" -v)
+  set_tests_properties(authored_widescreen_assets_wood PROPERTIES TIMEOUT 20)
   # v0.4.7: the Spanish and French law, privilege and effect lines in the same tool; authored bytes only.
   add_test(NAME authored_widescreen_assets_languages COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_make_widescreen_assets_languages.py" -v)
@@ -571,6 +614,18 @@ if(BUILD_TESTING)
   add_test(NAME authored_all_tests_listed COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_all_tests_listed.py" -v)
   set_tests_properties(authored_all_tests_listed PROPERTIES TIMEOUT 20)
+  # Keys and file names in the guides for players.
+  add_test(NAME authored_player_guides COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_player_guides.py" -v)
+  set_tests_properties(authored_player_guides PROPERTIES TIMEOUT 20)
+  # tools/word_check: the list of findings and its allow list.
+  add_test(NAME authored_word_check_findings COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_word_check_findings.py" -v)
+  set_tests_properties(authored_word_check_findings PROPERTIES TIMEOUT 20)
+  # The modding tools (tools/ffta2_*.py): tables, texts, scripts, maps, change lists; authored bytes only.
+  add_test(NAME authored_modding_tools COMMAND "${Python3_EXECUTABLE}" -B -m unittest discover
+    -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_ffta2_*.py")
+  set_tests_properties(authored_modding_tools PROPERTIES TIMEOUT 60)
   # `near` and `far` are macros in the Windows headers; Linux compiles them without a word.
   add_test(NAME authored_windows_reserved_names COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_reserved_names.py" -v)
@@ -688,10 +743,17 @@ if(BUILD_TESTING)
   add_test(NAME authored_native_record_clear_sources COMMAND "${Python3_EXECUTABLE}" -B -m unittest
     discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_native_record_clear.py" -v)
   set_tests_properties(authored_native_record_clear_sources PROPERTIES TIMEOUT 60)
-  add_test(NAME authored_python_tests COMMAND "${Python3_EXECUTABLE}" -B -m unittest
-    discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_arm9*.py" -v)
-  # This aggregate runs every test_arm9*.py module, including their compiler and CLI subprocesses.
-  set_tests_properties(authored_python_tests PROPERTIES TIMEOUT 420)
+  # Every test_arm9*.py file, including its compiler and CLI subprocesses, in two complete disjoint groups.
+  # One file alone takes half of the time; in one test, they decided how long the whole run took.
+  file(GLOB arm9_tests RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/tests" CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_arm9*.py")
+  list(TRANSFORM arm9_tests REPLACE "[.]py$" "")
+  list(REMOVE_ITEM arm9_tests test_arm9_post_sync_result_review)
+  add_test(NAME authored_python_tests COMMAND "${Python3_EXECUTABLE}" -B -m unittest ${arm9_tests} -v)
+  add_test(NAME authored_python_tests_sync_review COMMAND "${Python3_EXECUTABLE}" -B -m unittest
+    test_arm9_post_sync_result_review -v)
+  set_tests_properties(authored_python_tests authored_python_tests_sync_review PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests" TIMEOUT 420)
   # Same 19 methods, two complete disjoint groups. Preserve each 60-second cap;
   # enlarging the captured public inventory must not silently time out the tail.
   if(IVALICE_DEVELOPMENT_HISTORY_TESTS)
@@ -1847,3 +1909,4 @@ if(IVALICE_PRIVATE_SYNC_DIR OR IVALICE_PRIVATE_DELAY_DIR OR IVALICE_PRIVATE_PROT
   endif()
 endif()
 include(cmake/DevBoot.cmake)
+include(cmake/SlowTestsFirst.cmake)

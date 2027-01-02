@@ -41,6 +41,19 @@ int main(){
 #else
     check(unsetenv("IVALICE_DEV_ROM_RAM")==0);
 #endif
-    check(std::filesystem::remove(file));check(std::filesystem::remove(path));
+    // The player has moved the game folder: the built-in path is gone and the launcher names the new one.
+    {std::ofstream out(file,std::ios::binary);out.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());check(out.good());}
+    const auto moved=path/std::filesystem::path(u8"moved-\u00e9.bin");std::filesystem::rename(file,moved);
+    check(!dev_rom_open(name.c_str(),bytes.data(),368,bytes.size()));
+#ifdef _WIN32
+    check(_wputenv_s(L"IVALICE_GAME_FILE",moved.c_str())==0);
+#else
+    check(setenv("IVALICE_GAME_FILE",moved.c_str(),1)==0);
+#endif
+    rom=dev_rom_open(name.c_str(),bytes.data(),368,bytes.size());check(rom!=nullptr);
+    check(dev_rom_read(rom,1008,result.data(),16) && result[15]==bytes[1023]);dev_rom_close(rom);
+    check(!dev_rom_open(name.c_str(),bytes.data(),368,bytes.size()+1)); // size and header still have to fit
+    bytes[0]^=1;check(!dev_rom_open(name.c_str(),bytes.data(),368,bytes.size()));bytes[0]^=1;
+    check(std::filesystem::remove(moved));check(std::filesystem::remove(path));
     std::cout<<"ROM_PASS bounded authored read-only file checks\n";
 }

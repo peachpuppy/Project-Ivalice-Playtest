@@ -13,10 +13,14 @@
 #include "dev_geometry_system_pages.hpp"
 #include "dev_geometry_roster_scenes.hpp"
 #include "dev_geometry_world_map.hpp"
+#include "dev_battle_sky_memory.hpp"
+#include "dev_wide_background.hpp"
 #endif
 #include <cstdio>
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <random>
 #include <vector>
@@ -265,6 +269,27 @@ void overworld_description_last() {
     CHECK(scene.pieces[4] == &frame.piece);
 }
 
+// A spell's glow stands in the scene and is drawn in quarters. Its left half comes near enough to pass for a display
+// and moved to the edge without the right half. Only the portrait is a display here.
+void glow_is_no_display() {
+    constexpr int extra = 43;
+    constexpr int left_end = 2862592; // depths along the glow; the displays end at 3,000,000
+    constexpr int middle = 3669504;
+    constexpr int right_end = 4761088;
+    Screen screen(256 + 2 * extra);
+    GPU3D& gpu = screen.gpu;
+    gpu.RenderNumPolygons = 0;
+    MapQuad left_half(gpu, extra, {-43, 39, 79, 191}, left_end);
+    MapQuad right_half(gpu, extra, {80, 39, 245, 191}, right_end);
+    left_half.piece.FinalZ[2] = left_half.piece.FinalZ[3] = middle;
+    right_half.piece.FinalZ[0] = right_half.piece.FinalZ[1] = middle;
+    MapQuad portrait(gpu, extra, {0, 0, 63, 30}, 500000);
+
+    dev_geometry::DisplayCards displays;
+    dev_geometry::read_displays(gpu, extra, displays);
+    CHECK(displays.count == 1 && &displays.piece_of(gpu, 0) == &portrait.piece);
+}
+
 // Widen only the middle of the Save header, even when neighbouring pieces share a corner.
 void check_save_header(int extra) {
     constexpr int wide_left = 4;
@@ -475,6 +500,434 @@ void backdrop_texture_endpoints() {
     // Extending by 43 pixels at 16 units per pixel takes the right endpoint to 33440.
     check_backdrop(28656, 32752, 28656, 32752, false);
 }
+
+// ---- the background of a battle beside the DS picture (runtime/dev_wide_background.hpp) ----
+
+constexpr int wide_side = 43;
+constexpr int wide_width = 256 + 2 * wide_side;
+
+struct ListPiece {
+    Polygon piece{};
+    std::vector<Vertex> corners;
+
+    ListPiece(GPU3D& gpu, const std::vector<std::array<int, 2>>& places, int depth) : corners(places.size()) {
+        piece.NumVertices = static_cast<u32>(places.size());
+        piece.Attr = 0x001f00c0;
+        piece.FacingView = true;
+        for (unsigned i = 0; i < places.size(); ++i) {
+            for (int axis = 0; axis < 2; ++axis) {
+                corners[i].FinalPosition[axis] = places[i][static_cast<size_t>(axis)];
+                corners[i].HiresPosition[axis] = corners[i].FinalPosition[axis] * 16;
+            }
+            piece.Vertices[i] = &corners[i];
+            piece.FinalZ[i] = depth;
+            piece.FinalW[i] = 4096;
+            const auto below = [](const Vertex& a, const Vertex& b) {
+                return a.FinalPosition[1] > b.FinalPosition[1] ||
+                       (a.FinalPosition[1] == b.FinalPosition[1] && a.FinalPosition[0] > b.FinalPosition[0]);
+            };
+            if (corners[i].FinalPosition[1] < corners[piece.VTop].FinalPosition[1]) {
+                piece.VTop = i;
+            }
+            if (below(corners[i], corners[piece.VBottom])) {
+                piece.VBottom = i;
+            }
+        }
+        piece.YTop = corners[piece.VTop].FinalPosition[1];
+        piece.XTop = corners[piece.VTop].FinalPosition[0];
+        piece.YBottom = corners[piece.VBottom].FinalPosition[1];
+        piece.XBottom = corners[piece.VBottom].FinalPosition[0];
+        gpu.RenderPolygonRAM[gpu.RenderNumPolygons++] = &piece;
+    }
+
+    void colour_like(const battle_sky::Sky& sky) {
+        for (Vertex& corner : corners) {
+            const auto colour = sky.colour_at(corner.FinalPosition[1]);
+            std::copy(colour.begin(), colour.end(), corner.FinalColor);
+        }
+    }
+};
+
+std::vector<u32> picture_of(Screen& screen) {
+    screen.gpu.RenderFrameIdentical = false;
+    screen.gpu.VCount215(screen.nds->GPU);
+    std::vector<u32> pixels;
+    for (int y = 0; y < 192; ++y) {
+        const u32* row = screen.gpu.GetLine(y);
+        pixels.insert(pixels.end(), row, row + wide_width);
+    }
+    return pixels;
+}
+
+constexpr auto nobody_continues = [](const Polygon&, int) { return false; };
+
+// The map covers the sky's lower left on the DS, so the game sends only the lower right. The left strip was black.
+void sky_fills_both_strips() {
+    const SkyMemory memory;
+    Screen screen(wide_width);
+    screen.gpu.RenderNumPolygons = 0;
+    ListPiece upper(screen.gpu, {{0, 0}, {0, 72}, {wide_width, 72}, {wide_width, 0}}, wide_background::sky_depth);
+    ListPiece lower_right(screen.gpu, {{217, 72}, {217, 192}, {wide_width, 192}, {wide_width, 72}},
+                          wide_background::sky_depth);
+    upper.colour_like(memory.sky());
+    lower_right.colour_like(memory.sky());
+
+    const auto before = picture_of(screen);
+    wide_background::Strips strips;
+    strips.install(screen.gpu, memory.bytes.data(), true, nobody_continues);
+    CHECK(strips.sky_pictures == 1 && screen.gpu.RenderNumPolygons == 3 && strips.guest_count(3) == 2);
+    const auto after = picture_of(screen);
+    for (int y = 0; y < 192; ++y) {
+        const size_t row = static_cast<size_t>(y) * wide_width;
+        for (int x = 0; x < wide_width; ++x) {
+            const u32 pixel = after[row + static_cast<size_t>(x)];
+            if (x >= wide_side && x < wide_width - wide_side) {
+                CHECK(pixel == before[row + static_cast<size_t>(x)]);
+            } else {
+                CHECK((pixel & 0xffffff) == (before[row + wide_width - 1] & 0xffffff));
+            }
+        }
+        CHECK(y < 72 || (before[row] & 0xffffff) == 0); // the fault itself
+    }
+
+    // The same list once more, while the game already prepares a darker one: the sky stays as it was.
+    strips.restore(screen.gpu);
+    SkyMemory later;
+    later.write(SkyMemory::background + battle_sky::sky_light, 0x0f1f1f1f, 4);
+    strips.install(screen.gpu, later.bytes.data(), false, nobody_continues);
+    CHECK(picture_of(screen) == after);
+
+    // A flash: the memory holds the next picture's colours already when this one's list comes.
+    strips.restore(screen.gpu);
+    strips.install(screen.gpu, later.bytes.data(), true, nobody_continues);
+    CHECK(picture_of(screen) == after && strips.other_pictures == 0);
+
+    strips.restore(screen.gpu);
+    CHECK(screen.gpu.RenderNumPolygons == 2 && screen.gpu.RenderPolygonRAM[0] == &upper.piece &&
+          screen.gpu.RenderPolygonRAM[1] == &lower_right.piece);
+}
+
+// No piece of the sky at all: a summon begins like that and shows none, or the map covers the whole DS picture.
+void sky_without_pieces_needs_the_map_before_it() {
+    using namespace battle_sky;
+    constexpr uint32_t list = 0x02220000;
+    SkyMemory memory;
+    Screen screen(wide_width);
+    screen.gpu.RenderNumPolygons = 0;
+    ListPiece ground(screen.gpu, {{43, 0}, {43, 192}, {299, 192}, {299, 0}}, 14000000);
+    wide_background::Strips strips;
+    strips.install(screen.gpu, memory.bytes.data(), true, nobody_continues);
+    CHECK(screen.gpu.RenderNumPolygons == 1);
+
+    memory.write(SkyMemory::view + view_flags, uses_covered_places, 4);
+    memory.write(SkyMemory::view + covered_places_pointer, list, 4);
+    memory.write(list + covered_count, 1, 1);
+    memory.write(list + first_covered + 4, 256, 2);
+    memory.write(list + first_covered + 6, 512, 2);
+    strips.install(screen.gpu, memory.bytes.data(), true, nobody_continues);
+    CHECK(strips.sky_pictures == 1 && screen.gpu.RenderNumPolygons == 5); // two bands at each side
+}
+
+// The clan's room: the game's own pieces fill both strips, and dev_roster_floor.hpp reads them from the list.
+void full_sky_gets_no_piece() {
+    const SkyMemory memory;
+    Screen screen(wide_width);
+    screen.gpu.RenderNumPolygons = 0;
+    ListPiece upper(screen.gpu, {{0, 0}, {0, 72}, {wide_width, 72}, {wide_width, 0}}, wide_background::sky_depth);
+    ListPiece lower(screen.gpu, {{0, 72}, {0, 192}, {wide_width, 192}, {wide_width, 72}}, wide_background::sky_depth);
+    upper.colour_like(memory.sky());
+    lower.colour_like(memory.sky());
+    wide_background::Strips strips;
+    strips.install(screen.gpu, memory.bytes.data(), true, nobody_continues);
+    CHECK(strips.sky_pictures == 0 && screen.gpu.RenderNumPolygons == 2);
+}
+
+// The wall of a cave before the sky: tiles of 128 pixels, with the sky's hole at the lower left.
+struct CaveWall {
+    static constexpr int hole_top = 104, hole_bottom = 136;
+    std::vector<std::unique_ptr<ListPiece>> pieces;
+
+    static std::array<int, 2> texel(int x, int y) { return {16 * (x - 43), 16 * (y - 96)}; }
+
+    void add(GPU3D& gpu, int left, int top, int right, int bottom) {
+        pieces.push_back(std::make_unique<ListPiece>(
+            gpu, std::vector<std::array<int, 2>>{{left, top}, {left, bottom}, {right, bottom}, {right, top}},
+            16774656));
+        ListPiece& tile = *pieces.back();
+        tile.piece.Translucent = true;
+        tile.piece.Attr = 0x171400c0;
+        tile.piece.TexParam = (6u << 26) | (4u << 23) | (4u << 20) | 0xa800u;
+        const int first_row = texel(0, top)[1] < 0 ? -2048 : 0; // each tile counts from its own upper left corner
+        const int first_column = left >= 171 ? 2048 : 0;
+        for (Vertex& corner : tile.corners) {
+            const auto place = texel(corner.FinalPosition[0], corner.FinalPosition[1]);
+            corner.TexCoords[0] = static_cast<s16>(place[0] - first_column);
+            corner.TexCoords[1] = static_cast<s16>(place[1] - first_row);
+        }
+    }
+};
+
+void tiles_fill_the_same_holes() {
+    const SkyMemory memory;
+    Screen screen(wide_width);
+    screen.gpu.RenderNumPolygons = 0;
+    ListPiece upper(screen.gpu, {{0, 0}, {0, 104}, {wide_width, 104}, {wide_width, 0}}, wide_background::sky_depth);
+    ListPiece right(screen.gpu, {{267, 104}, {267, 136}, {wide_width, 136}, {wide_width, 104}},
+                    wide_background::sky_depth);
+    ListPiece lower(screen.gpu, {{0, 136}, {0, 192}, {wide_width, 192}, {wide_width, 136}},
+                    wide_background::sky_depth);
+    for (ListPiece* piece : {&upper, &right, &lower}) {
+        piece->colour_like(memory.sky());
+    }
+    CaveWall wall;
+    wall.add(screen.gpu, 0, 0, 171, 96);
+    wall.add(screen.gpu, 0, 96, 171, CaveWall::hole_top);
+    wall.add(screen.gpu, 0, CaveWall::hole_bottom, 171, 192);
+    wall.add(screen.gpu, 171, 0, wide_width, 96);
+    wall.add(screen.gpu, 171, 96, wide_width, CaveWall::hole_top);
+    wall.add(screen.gpu, 267, CaveWall::hole_top, wide_width, CaveWall::hole_bottom);
+    wall.add(screen.gpu, 171, CaveWall::hole_bottom, wide_width, 192);
+    wide_background::Strips strips;
+    strips.install(screen.gpu, memory.bytes.data(), true, nobody_continues);
+    CHECK(screen.gpu.RenderNumPolygons == 12); // one piece of the sky and one of the wall
+
+    const Polygon& added = *screen.gpu.RenderPolygonRAM[11];
+    CHECK(added.Attr == 0x171400c0 && added.FinalZ[0] == 16774656);
+    CHECK((added.TexParam & (3u << 16)) == 3u << 16);
+    CHECK(added.YTop == CaveWall::hole_top && added.YBottom == CaveWall::hole_bottom);
+    for (unsigned i = 0; i < 4; ++i) {
+        const Vertex& corner = *added.Vertices[i];
+        const int x = corner.FinalPosition[0], y = corner.FinalPosition[1];
+        CHECK(x == 0 || x == wide_side);
+        CHECK(corner.TexCoords[0] == CaveWall::texel(x, y)[0] && corner.TexCoords[1] == CaveWall::texel(x, y)[1]);
+    }
+
+    // Without its other tiles at that side it could be a single cloud that ends there.
+    strips.restore(screen.gpu);
+    screen.gpu.RenderPolygonRAM[5] = screen.gpu.RenderPolygonRAM[4];
+    strips.install(screen.gpu, memory.bytes.data(), true, nobody_continues);
+    CHECK(screen.gpu.RenderNumPolygons == 11);
+}
+
+// Another background, or memory that has gone on to the next picture: nothing is added.
+void strange_sky_is_left_alone() {
+    const SkyMemory memory;
+    Screen screen(wide_width);
+    screen.gpu.RenderNumPolygons = 0;
+    ListPiece upper(screen.gpu, {{0, 0}, {0, 72}, {wide_width, 72}, {wide_width, 0}}, wide_background::sky_depth);
+    upper.colour_like(memory.sky());
+    upper.corners[1].FinalColor[2] -= 64;
+    wide_background::Strips strips;
+    strips.install(screen.gpu, memory.bytes.data(), true, nobody_continues);
+    CHECK(strips.other_pictures == 1 && screen.gpu.RenderNumPolygons == 1);
+
+    screen.gpu.RenderNumPolygons = 0;
+    ListPiece ground(screen.gpu, {{43, 0}, {43, 192}, {299, 192}, {299, 0}}, 14000000);
+    SkyMemory no_map;
+    no_map.write(battle_sky::map_view_pointer, 0, 4);
+    strips.install(screen.gpu, no_map.bytes.data(), true, nobody_continues);
+    CHECK(screen.gpu.RenderNumPolygons == 1);
+}
+
+// The clouds of a battle: a turned square, cut at the edges of the wide picture. Its slanted sides showed there.
+void clouds_reach_the_edges() {
+    const SkyMemory memory;
+    Screen screen(wide_width);
+    screen.gpu.RenderNumPolygons = 0;
+    ListPiece ground(screen.gpu, {{100, 100}, {100, 192}, {200, 192}, {200, 100}}, 14000000);
+    ListPiece clouds(screen.gpu, {{0, 75}, {42, 192}, {342, 192}, {342, 117}, {299, 0}, {0, 0}}, 16711168);
+    clouds.piece.Translucent = true;
+    clouds.piece.Attr = 0x361000c0;
+    clouds.piece.TexParam = (6u << 26) | (4u << 23) | (4u << 20) | (3u << 16); // A5I3, 128 by 128, repeats
+    for (Vertex& corner : clouds.corners) {
+        const int x = corner.FinalPosition[0], y = corner.FinalPosition[1];
+        corner.TexCoords[0] = static_cast<s16>(12 * x - 4 * y);
+        corner.TexCoords[1] = static_cast<s16>(4 * x + 12 * y);
+    }
+    wide_background::Strips strips;
+    strips.install(screen.gpu, memory.bytes.data(), true, [](const Polygon&, int) { return true; });
+    CHECK(strips.cloud_pictures == 0);
+    strips.restore(screen.gpu);
+    strips.install(screen.gpu, memory.bytes.data(), true, nobody_continues);
+    CHECK(strips.cloud_pictures == 1);
+
+    // After the ground's piece come the clouds, then what continues them.
+    unsigned place = 0;
+    while (screen.gpu.RenderPolygonRAM[place] != &clouds.piece) {
+        ++place;
+    }
+    CHECK(place == 1 && screen.gpu.RenderNumPolygons == place + 3);
+    for (unsigned i = place + 1; i < screen.gpu.RenderNumPolygons; ++i) {
+        const Polygon& piece = *screen.gpu.RenderPolygonRAM[i];
+        CHECK(piece.Attr == clouds.piece.Attr && piece.Translucent);
+        for (unsigned corner = 0; corner < 4; ++corner) {
+            const Vertex& vertex = *piece.Vertices[corner];
+            const int x = vertex.FinalPosition[0], y = vertex.FinalPosition[1];
+            CHECK(x <= wide_side || x >= wide_width - wide_side);
+            CHECK(std::abs(vertex.TexCoords[0] - (12 * x - 4 * y)) <= 1);
+            CHECK(std::abs(vertex.TexCoords[1] - (4 * x + 12 * y)) <= 1);
+        }
+    }
+}
+
+// While a box is open the game cuts the clouds in front of the map into upright pieces around it.
+void cut_clouds_reach_the_edges() {
+    const SkyMemory memory;
+    Screen screen(wide_width);
+    screen.gpu.RenderNumPolygons = 0;
+    std::vector<std::unique_ptr<ListPiece>> clouds;
+    const auto add_piece = [&](int left, int top, int right, int bottom, int first_texel) {
+        clouds.push_back(std::make_unique<ListPiece>(
+            screen.gpu, std::vector<std::array<int, 2>>{{left, top}, {left, bottom}, {right, bottom}, {right, top}},
+            wide_background::mist_depth));
+        ListPiece& cloud = *clouds.back();
+        cloud.piece.Translucent = true;
+        cloud.piece.Attr = 0x001000c0 | static_cast<u32>(clouds.size()) << 24;
+        cloud.piece.TexParam = (6u << 26) | (4u << 23) | (4u << 20) | (3u << 16);
+        for (Vertex& corner : cloud.corners) {
+            const int x = corner.FinalPosition[0], y = corner.FinalPosition[1];
+            corner.TexCoords[0] = static_cast<s16>(first_texel + 16 * x - 4 * y);
+            corner.TexCoords[1] = static_cast<s16>(4 * x + 16 * y);
+        }
+    };
+    const auto add_layer = [&](int first_texel) { // a box at 40..221 x 99..188
+        add_piece(17, 99, 40, 188, first_texel);
+        add_piece(221, 99, 324, 188, first_texel);
+        add_piece(17, 188, 324, 192, first_texel);
+        add_piece(17, 0, 324, 99, first_texel);
+    };
+    add_layer(0);
+    add_layer(500);
+    wide_background::Strips strips;
+    strips.install(screen.gpu, memory.bytes.data(), true, nobody_continues);
+    CHECK(strips.cloud_pictures == 1);
+
+    int covered[2][2]{}; // rows of each layer that reach the picture's left and right edge now
+    for (unsigned i = 0; i < screen.gpu.RenderNumPolygons; ++i) {
+        const Polygon& piece = *screen.gpu.RenderPolygonRAM[i];
+        if (!piece.Translucent) {
+            continue;
+        }
+        const unsigned number = (piece.Attr >> 24) & 63u;
+        const int layer = number > 4 ? 1 : 0;
+        const int first_texel = layer ? 500 : 0;
+        int left = wide_width, right = 0;
+        for (unsigned corner = 0; corner < 4; ++corner) {
+            const Vertex& vertex = *piece.Vertices[corner];
+            const int x = vertex.FinalPosition[0], y = vertex.FinalPosition[1];
+            CHECK(vertex.TexCoords[0] == first_texel + 16 * x - 4 * y && vertex.TexCoords[1] == 4 * x + 16 * y);
+            left = std::min(left, x);
+            right = std::max(right, x);
+        }
+        const int rows = piece.YBottom - piece.YTop;
+        if (left == 0) {
+            CHECK(right == 17);
+            covered[layer][0] += rows;
+        }
+        if (right == wide_width) {
+            CHECK(left == 324);
+            covered[layer][1] += rows;
+        }
+    }
+    for (const auto& layer : covered) {
+        CHECK(layer[0] == 192 && layer[1] == 192);
+    }
+}
+
+// The attack preview over mist: the game cuts the mist around the places of its two panels on the DS. In 16:9 they
+// stand further out, and the map showed there without mist. The panels themselves are left out here: what is seen
+// where they stood has to be the same as with a layer that nobody has cut.
+struct MistPicture {
+    Screen screen{wide_width};
+    std::vector<std::unique_ptr<ListPiece>> pieces;
+
+    MistPicture() {
+        constexpr u32 textures_and_blending = 1u << 0 | 1u << 3;
+        screen.gpu.RenderDispCnt = textures_and_blending;
+        screen.gpu.RenderNumPolygons = 0;
+        GPU& memory = screen.nds->GPU;
+        for (size_t texel = 0; texel < 128 * 128; ++texel) {
+            memory.VRAMFlat_Texture[texel] = static_cast<u8>((texel * 37 + texel / 128 * 11) & 0xffu);
+        }
+        for (size_t byte = 0; byte < 16; ++byte) {
+            memory.VRAMFlat_TexPal[byte] = static_cast<u8>(byte * 29 & 0x7fu);
+        }
+        add({0, 0, wide_width, 192}, wide_background::tile_depth - 1, 0); // the map
+        pieces.back()->piece.TexParam = 0;
+        pieces.back()->piece.Translucent = false;
+    }
+
+    void add(const wide_background::Box& box, int depth, int first_texel) {
+        pieces.push_back(std::make_unique<ListPiece>(
+            screen.gpu,
+            std::vector<std::array<int, 2>>{
+                {box.left, box.top}, {box.left, box.bottom}, {box.right, box.bottom}, {box.right, box.top}},
+            depth));
+        ListPiece& added = *pieces.back();
+        added.piece.Translucent = true;
+        added.piece.Attr = 0x001f00c0 | static_cast<u32>(pieces.size()) << 24;
+        added.piece.TexParam = (6u << 26) | (4u << 23) | (4u << 20) | (3u << 16); // A5I3, 128 by 128, repeats
+        for (Vertex& corner : added.corners) {
+            const int x = corner.FinalPosition[0], y = corner.FinalPosition[1];
+            corner.TexCoords[0] = static_cast<s16>(first_texel + 16 * x - 4 * y);
+            corner.TexCoords[1] = static_cast<s16>(4 * x + 16 * y);
+            std::fill_n(corner.FinalColor, 3, 511);
+        }
+    }
+
+    void add_layer(const std::vector<wide_background::Box>& boxes, int depth, int first_texel) {
+        for (const auto& box : boxes) {
+            add(box, depth, first_texel);
+        }
+    }
+};
+
+// `whole`: the layer while no box is open.
+void check_filled_layer(const wide_background::Box& whole, int depth, const std::vector<wide_background::Box>& cut) {
+    const SkyMemory memory;
+    std::vector<u32> pictures[2];
+    for (const bool is_cut : {false, true}) {
+        MistPicture mist;
+        for (const int first_texel : {0, 500}) { // two layers, one behind the other
+            mist.add_layer(is_cut ? cut : std::vector<wide_background::Box>{whole}, depth, first_texel);
+        }
+        const unsigned own_pieces = mist.screen.gpu.RenderNumPolygons;
+        wide_background::Strips strips;
+        strips.install(mist.screen.gpu, memory.bytes.data(), true, nobody_continues);
+        pictures[is_cut] = picture_of(mist.screen);
+        strips.restore(mist.screen.gpu);
+        CHECK(mist.screen.gpu.RenderNumPolygons == own_pieces);
+    }
+    CHECK(pictures[0] == pictures[1]);
+    for (const int column : {0, wide_side / 2, wide_width / 2, wide_width - 1}) { // the layer is seen everywhere
+        std::vector<u32> pixels;
+        for (size_t y = 0; y < 192; ++y) {
+            pixels.push_back(pictures[0][y * wide_width + static_cast<size_t>(column)]);
+        }
+        CHECK(std::adjacent_find(pixels.begin(), pixels.end(), std::not_equal_to<>()) != pixels.end());
+    }
+}
+
+void mist_is_whole_behind_boxes_that_move() {
+    const wide_background::Box mist{17, 0, 324, 192};
+    constexpr int depth = wide_background::mist_depth;
+    // As recorded: the panels on their way in (picture 18583) and at rest (18590).
+    check_filled_layer(mist, depth, {{114, 144, 224, 188}, {17, 188, 324, 192}, {17, 0, 324, 144}});
+    check_filled_layer(mist, depth,
+                       {{299, 144, 324, 188}, {151, 144, 187, 188}, {17, 188, 324, 192}, {17, 144, 40, 188},
+                        {17, 0, 324, 144}});
+    // Two boxes that overlap leave a hole with a step in it.
+    check_filled_layer(mist, depth,
+                       {{17, 0, 324, 40}, {17, 40, 80, 90}, {200, 40, 324, 60}, {260, 60, 324, 120},
+                        {17, 90, 140, 120}, {17, 120, 324, 192}});
+}
+
+// Rain ends exactly at the edges of the DS picture. A speech box comes in from the right (recorded, picture 6769).
+void rain_reaches_the_edges_behind_a_box() {
+    constexpr int rain_depth = 2659840;
+    check_filled_layer({43, 0, 299, 192}, rain_depth,
+                       {{43, 24, 287, 76}, {43, 76, 299, 192}, {43, 0, 299, 24}});
+}
 #endif
 }
 
@@ -483,11 +936,21 @@ int main() {
     check_save_header(8); // the shared corner lands on the old left edge
     check_save_header(43);
     overworld_description_last();
+    glow_is_no_display();
     read_floor_layers();
     spell_layer();
     check_map_bar_edges();
     backdrop_texture_endpoints();
     complete_band_extensions();
+    sky_fills_both_strips();
+    sky_without_pieces_needs_the_map_before_it();
+    full_sky_gets_no_piece();
+    tiles_fill_the_same_holes();
+    strange_sky_is_left_alone();
+    clouds_reach_the_edges();
+    cut_clouds_reach_the_edges();
+    mist_is_whole_behind_boxes_that_move();
+    rain_reaches_the_edges_behind_a_box();
 #endif
     std::mt19937 random(20261221);
     unsigned long long hash = 14695981039346656037ull;

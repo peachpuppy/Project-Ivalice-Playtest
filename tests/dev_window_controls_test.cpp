@@ -140,8 +140,8 @@ static void check_errors(){
     CHECK(mentions(p,5,"fast-forward"));
     CHECK(mentions(p,6,"no value"));
     CHECK(mentions(p,7,"unknown gamepad button \"Hat\""));
-    CHECK(mentions(p,8,"info screen"));
-    CHECK(mentions(p,9,"info screen"));
+    CHECK(mentions(p,8,"both DS screens"));
+    CHECK(mentions(p,9,"both DS screens"));
     CHECK(mentions(p,10,"Windows menu key"));
     CHECK(p.applied==1);
     // Every rejected button keeps exactly its default.
@@ -149,9 +149,48 @@ static void check_errors(){
     const auto w=p.map.win32_table(),e=expected.win32_table();
     for(unsigned k=0;k<256;++k)CHECK(w[k]==e[k]);
     for(unsigned b=0;b<19;++b)CHECK(p.map.pad.apply(1u<<b)==v01_pad(1u<<b));
+    // Invalid duplicates leave the last valid keyboard and pad assignments intact.
+    const Parsed rejected = parse("A = C\npad.A = L2\nA =\nA = J\nA = Z, Bogus\npad.A = R3\npad.A = South, Hat\n");
+    CHECK(rejected.applied == 2 && rejected.errors.size() == 5);
+    CHECK(rejected.map == parse("A = C\npad.A = L2\n").map);
+    for (int line = 3; line <= 7; ++line) CHECK(mentions(rejected, line, "line ignored"));
+
     // A repeated button: the later line wins, with a note.
     const Parsed d=parse("A = C\nA = V\n");
     CHECK(d.errors.empty() && d.map.win32_table()['V']==DEV_BUTTON_A && d.map.win32_table()['C']==0 && d.notes.size()==1);
+}
+
+static void check_panel_key() {
+    constexpr unsigned win_f2 = 0x71; // VK_F2
+    CHECK(reserved_vk('J') && std::string(reserved_vk('J')) == "objective panel or Clan page");
+    CHECK(find_key_vk('J') < 0 && find_key("j") < 0);
+    CHECK(reserved_vk(win_f2) && std::string(reserved_vk(win_f2)) == "no action");
+    CHECK(reserved_vk(win_f2) && find_key_vk(win_f2) < 0 && find_key("f2") < 0); // F2 does nothing, but stays reserved
+
+    // A file that gives J to a button: the line counts as a mistake and the button keeps its default. The other lines
+    // of the file still count.
+    const Parsed file = parse("A = C, J\nSaveState = j\nLoadState = F7\n");
+    CHECK(file.errors.size() == 2 && mentions(file, 1, "objective panel") && mentions(file, 2, "Clan page"));
+    CHECK(file.map.describe_keys(0) == Map{}.describe_keys(0));
+    CHECK(file.map.describe_keys(ROW_SAVE_STATE) == "F5" && file.map.describe_keys(ROW_LOAD_STATE) == "F7");
+    const Parsed sticks = parse("pad.A = L3\npad.B = R3\n");
+    CHECK(mentions(sticks, 1, "objective panel or Clan page") && mentions(sticks, 2, "both DS screens"));
+}
+
+static void check_fast_forward_hint() {
+    const std::string both = "Hold Tab or R2 / RT: fast-forward";
+    const std::string keyboard = "Hold Tab: fast-forward";
+    Map map;
+    CHECK(map.fast_forward_hint() == both);
+    map.set_pad(1, PAD_R2, true);
+    CHECK(map.pad.apply(PAD_R2) == DEV_BUTTON_B && map.fast_forward_hint() == keyboard);
+    map.set_pad(1, PAD_CIRCLE, false);
+    CHECK(map.pad.apply(PAD_R2) == VIEWER_HOST_FAST && map.fast_forward_hint() == both);
+
+    const auto remap = parse("pad.L = RT\nA = Tab\n");
+    CHECK(remap.errors.size() == 1 && mentions(remap, 2, "fast-forward"));
+    CHECK(remap.map.pad.apply(PAD_R2) == DEV_BUTTON_L && remap.map.fast_forward_hint() == keyboard);
+    CHECK(find_key_vk(0x09) < 0 && find_key("Tab") < 0);
 }
 
 static void check_quit_hold(){
@@ -245,14 +284,43 @@ static void check_states(){
     CHECK(moved==(1u<<9) && d.win32_table()['Q']==0 && d.win32_actions()['Q']==2); // Q leaves DS L
 }
 
+static void check_exclusive_state_keys() {
+    // Manual edits can collide with an omitted default. Never guess between saving and loading.
+    const auto shared = parse("LoadState = F5\n");
+    CHECK(shared.errors.size() == 1 && mentions(shared, 1, "SaveState and LoadState"));
+    CHECK(shared.map.describe_keys(ROW_SAVE_STATE) == "none" && shared.map.describe_keys(ROW_LOAD_STATE) == "none");
+    CHECK(shared.map.win32_actions()[0x74] == 0 && shared.map.sdl_actions()[62] == 0);
+    CHECK(parse(rewrite("", shared.map)).map == shared.map);
+
+    const auto partial = parse("SaveState = F6, Ctrl\nLoadState = Control, F7\n");
+    CHECK(partial.errors.size() == 1 && mentions(partial, 2, "Ctrl"));
+    CHECK(partial.map.describe_keys(ROW_SAVE_STATE) == "F6" && partial.map.describe_keys(ROW_LOAD_STATE) == "F7");
+    CHECK(!partial.map.win32_actions()[0x11] && !partial.map.sdl_actions()[224] && !partial.map.sdl_actions()[228]);
+    for (const char* swap : {"SaveState = F8\nLoadState = F5\n", "LoadState = F5\nSaveState = F8\n"}) {
+        const auto parsed = parse(swap);
+        CHECK(parsed.errors.empty() && parsed.notes.empty());
+        CHECK(parsed.map.win32_actions()[0x74] == 2 && parsed.map.win32_actions()[0x77] == 1);
+        CHECK(parsed.map.sdl_actions()[62] == 2 && parsed.map.sdl_actions()[65] == 1);
+    }
+
+    // The dialog explicitly moves a key, including when adding a second key to a row.
+    Map dialog;
+    CHECK(dialog.set_key(ROW_LOAD_STATE, find_key("F5"), true) == (1u << ROW_SAVE_STATE));
+    CHECK(dialog.describe_keys(ROW_SAVE_STATE) == "none" && dialog.describe_keys(ROW_LOAD_STATE) == "F8, F5");
+    CHECK(parse(rewrite("", dialog)).map == dialog);
+}
+
 int main(int argc,char** argv){
     check_defaults();
     check_remap();
     check_errors();
+    check_panel_key();
+    check_fast_forward_hint();
     check_quit_hold();
     check_assign();
     check_rewrite();
     check_states();
+    check_exclusive_state_keys();
     if(argc>1){
         std::ifstream in(argv[1],std::ios::binary);
         CHECK(in.good());

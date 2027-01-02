@@ -60,7 +60,43 @@ static void build_group(uint32_t g,const std::string& objective){
     }
 }
 
+// Invented palette and indices. Old files, wrong section sizes and a subsequent reload must all be safe.
+static void test_menu_wood() {
+    Assets assets;
+    const auto old = asset_file();
+    CHECK(assets.parse(old.data(), old.size()));
+    CHECK(!assets.menu_wood.data());
+    auto file = old;
+    ++file[6]; // section count
+    constexpr unsigned palette_bytes = 512;
+    constexpr unsigned area = 256 * 192;
+    constexpr unsigned size = palette_bytes + area;
+    file.insert(file.end(), {'W', 'O', 'O', 'D'});
+    const auto length_at = file.size();
+    for (int shift = 0; shift < 32; shift += 8) {
+        file.push_back(static_cast<uint8_t>(size >> shift));
+    }
+    const auto first = file.size();
+    file.resize(first + size);
+    file[first + 2] = 31; // full red
+    file[first + 4] = 0xbc; // mixed colour 0x2ebc, like the first parchment probe
+    file[first + 5] = 0x2e;
+    file[first + palette_bytes + 2] = 2;
+    file[first + 511] = 4; // the lowest blue, expanded first to six bits (3), then to eight (12)
+    file[first + palette_bytes] = 1;
+    file.back() = 255;
+    CHECK(assets.parse(file.data(), file.size()));
+    const auto* wood = assets.menu_wood.data();
+    CHECK(wood && wood[0] == 0xff0000 && wood[1] == 0 && wood[area - 1] == 12);
+    CHECK(wood[2] == 0xe7ae5d);
+    CHECK(assets.parse(old.data(), old.size()) && !assets.menu_wood.data());
+    file[length_at] = 1;
+    file.push_back(0);
+    CHECK(assets.parse(file.data(), file.size()) && !assets.menu_wood.data());
+}
+
 int main(){
+    test_menu_wood();
     // The game's own list of characters after the 53 of charset_head, as code points in its order (one list for all its
     // languages). Each goes in as one byte of its own and finds its letter again: a text on our pages never shows '?' for one.
     {
@@ -85,10 +121,9 @@ int main(){
     std::vector<uint8_t> bad=file;bad[0]='X';Assets b;CHECK(!b.parse(bad.data(),bad.size()) && !b.ok());
     CHECK(!b.parse(file.data(),file.size()/2));                            // cut short
     CHECK(!a.icons.ok());                                                  // an older file: no icons
-    {   // Jobs matches the art already present on the original lower screen.
-        std::vector<uint32_t> screen(256*192,0),output(32*32,0);
-        viewer_shop::Canvas canvas{output.data(),32,32};
-        CHECK(!a.jobs_portraits.draw(screen.data(),canvas,0,32));          // old cache
+    {   // Dispatch matches the portrait already present on the original lower screen.
+        std::vector<uint32_t> screen(256*192,0);
+        CHECK(!a.jobs_portraits.match(screen.data()));                     // old cache
         std::vector<uint8_t> face={0,0,105,0,24,0,24,0};
         face.resize(520,0);face[10]=31;                                   // colour 1 = red
         face.resize(520+24*24,1);face.back()=0;                           // transparent corner
@@ -98,12 +133,8 @@ int main(){
         CHECK(portraits.set(section.data(),section.size()));
         CHECK(!portraits.match(nullptr) && !portraits.match(screen.data()));
         for(int y=105;y<129;++y)for(int x=0;x<24;++x)screen[y*256+x]=0xff0000;
-        CHECK(portraits.draw(screen.data(),canvas,2,30));
-        std::vector<uint32_t> wide_screen(342*192);
-        for(int y=105;y<129;++y)for(int x=0;x<24;++x)wide_screen[y*342+x]=0xff0000;
-        CHECK(portraits.match(wide_screen.data(),342)==portraits.match(screen.data()));
-        CHECK(!portraits.match(wide_screen.data(),255));
-        CHECK(output[6*32+2]==0xff0000 && output[29*32+25]==0 && output[5*32+2]==0);
+        const auto* found=portraits.match(screen.data());
+        CHECK(found && found->left==0 && found->top==105 && found->width==24 && found->pixels.back()==0);
         screen[105*256]=0; CHECK(!portraits.match(screen.data()));          // overlay or different unit
         screen[105*256]=0xff0000;
         section[0]=2;section.insert(section.end(),face.begin(),face.end());
@@ -187,23 +218,23 @@ int main(){
     constexpr uint32_t charset=0x02300000u,group=0x021CC580u;
     build_charset(charset);
     build_group(group,enc("Defeat Klesta")+"\x73");
-    w32(objective_ptr_addr,group);w8(forbidden_addr,10);w8(privilege_addr,0);
+    w32(objective_group_pointer,group);w8(forbidden_law_address,10);w8(privilege_address,0);
     const viewer_shop::Ram r{ram.data()};
     CHECK(viewer_shop::charset_ok(r,charset));
     State s=read(r,charset,a);
     CHECK(s.ok && std::string(s.objective)=="Defeat Klesta!" && std::string(s.law)=="Ranged Weapons" && s.grant[0]==0);
     // Galerria-like: a privilege with the up arrow and a digit.
-    w8(privilege_addr,1);s=read(r,charset,a);
+    w8(privilege_address,1);s=read(r,charset,a);
     CHECK(s.ok && std::string(s.grant)==std::string("Power")+ch_up+" 1");
     // A law with the game's inline fire icon.
-    w8(forbidden_addr,1);s=read(r,charset,a);
+    w8(forbidden_law_address,1);s=read(r,charset,a);
     CHECK(s.ok && s.law[0]==0x11 && std::string(s.law+1)==" Fire" && is_icon(s.law[0]));
-    const uint64_t key=s.key;w8(forbidden_addr,10);CHECK(read(r,charset,a).key!=key);
+    const uint64_t key=s.key;w8(forbidden_law_address,10);CHECK(read(r,charset,a).key!=key);
     // Nothing invented: out-of-range numbers, a broken group pointer, no assets.
-    w8(forbidden_addr,72);CHECK(!read(r,charset,a).ok);w8(forbidden_addr,10);
-    w8(privilege_addr,65);CHECK(!read(r,charset,a).ok);w8(privilege_addr,1);
-    w32(objective_ptr_addr,group+1);CHECK(!read(r,charset,a).ok);w32(objective_ptr_addr,0x02500000u);CHECK(!read(r,charset,a).ok);
-    w32(objective_ptr_addr,group);CHECK(!read(r,charset,Assets{}).ok);
+    w8(forbidden_law_address,72);CHECK(!read(r,charset,a).ok);w8(forbidden_law_address,10);
+    w8(privilege_address,65);CHECK(!read(r,charset,a).ok);w8(privilege_address,1);
+    w32(objective_group_pointer,group+1);CHECK(!read(r,charset,a).ok);w32(objective_group_pointer,0x02500000u);CHECK(!read(r,charset,a).ok);
+    w32(objective_group_pointer,group);CHECK(!read(r,charset,Assets{}).ok);
     CHECK(read(r,charset,a).ok);
     {   // The game's language picks the lines (authored words). The byte is the game's own: 2 Spanish, 3 French, rest English.
         using dev_game_language::Language;
@@ -224,7 +255,7 @@ int main(){
         section("LBL3",{"N\xC8IN","DOCH"});section("EQF3",{enc("Nur eine")});             // one effect line too few
         section("WRD2",{std::string("\x18\0\0\0Nada",8)});section("WRD3",{std::string("\x18\0\0\0Rien",8)}); // 24, 0
         Assets t;CHECK(t.parse(with.data(),with.size()) && t.ok() && t.spanish.laws_ok() && t.french.laws_ok());
-        w8(forbidden_addr,10);w8(privilege_addr,1);
+        w8(forbidden_law_address,10);w8(privilege_address,1);
         auto lines=[&](const Assets& from,uint8_t language){w8(dev_game_language::language_addr,language);return read(r,charset,from);};
         for(const int language:{2,3,0}){
             w8(dev_game_language::language_addr,static_cast<uint8_t>(language));
@@ -245,10 +276,17 @@ int main(){
         w8(dev_game_language::language_addr,0);
     }
 
-    w8(privilege_addr,0);s=read(r,charset,a);CHECK(s.ok && !s.grant[0]); // no privilege: an empty row
-    // Icons and the extra glyphs have widths (the shared painter; the Unit Info page uses it too).
-    {const Painter p{nullptr,0,0};
-     CHECK(p.glyph(0,0,'\x11',0,0,false)==7 && p.glyph(0,0,ch_up,0,0,false)==5 && p.glyph(0,0,'A',0,0,false)==5);}
+    w8(privilege_address,0);s=read(r,charset,a);CHECK(s.ok && !s.grant[0]); // no privilege: an empty row
+    {   // An element icon is 7 pixels wide and high and touches nothing around it.
+        std::vector<uint32_t> px(12*12,1);
+        Painter{px.data(),12,12}.element_icon(2,3,'\x11');
+        int inside=0,outside=0;
+        for(int y=0;y<12;++y)for(int x=0;x<12;++x){
+            const bool is_inside=x>=2 && x<9 && y>=3 && y<10;
+            if(px[static_cast<size_t>(y*12+x)]!=1)++(is_inside?inside:outside);
+        }
+        CHECK(inside>10 && outside==0);
+    }
     build_group(group,enc("Defeat the very long list of enemies across the whole map"));
     s=read(r,charset,a);CHECK(s.ok);
     {   // v0.4 Judge card: a tiny font in the asset layout ('A' and the up arrow), the Judge sprite, the card.
@@ -272,7 +310,7 @@ int main(){
         CHECK(!wrapped_font.set(wrapped.data(), wrapped.size(), tab.data(), tab.size(), wid.data(), wid.size()));
         for(size_t at=6;at<10;++at)broken[at]=0xFF; // the last place that 32 bits can name
         CHECK(!broken_font.set(broken.data(),broken.size(),tab.data(),tab.size(),wid.data(),wid.size()) && !broken_font.ok());
-        std::vector<uint8_t> tiles(JudgeArt::tiles*32,0),pal(32,0);
+        std::vector<uint8_t> tiles(JudgeArt::tile_count*32,0),pal(32,0);
         tiles[3*32]=0x02;pal[4]=0xFF;pal[5]=0x77;                   // sword tip (tile 3, top-left pixel) in colour 2
         tiles[16*32]=0x01;pal[2]=0x1F;                              // the lower 32x8 part, colour 1 = red
         JudgeArt j;CHECK(j.set(tiles.data(),tiles.size(),pal.data(),pal.size()) && j.at(24,0)==2 && j.at(0,32)==1 && j.at(1,0)==0);
@@ -283,22 +321,22 @@ int main(){
         render_card(cs,ca,card.data(),222,66);
         auto at=[&](int x,int y){return card[static_cast<size_t>(y)*222+x];};
         CHECK(at(0,0)==card_clear && at(221,0)==card_clear && at(0,65)==card_clear && at(221,65)==card_clear); // rounded corners
-        CHECK(at(100,0)==k_outline && at(100,8)==k_bar && at(100,20)==k_strip && at(100,30)==k_paper && at(100,40)==k_rule);
+        CHECK(at(100,0)==outline_colour && at(100,8)==bar_colour && at(100,20)==strip_colour && at(100,30)==paper_colour && at(100,40)==rule_colour);
         CHECK(at(33,3)==ink_objective.ink && at(32,3)==ink_objective.outline);            // objective in the game's font and colours
         CHECK(at(41,27)==ink_law.ink && at(45,26)==ink_law.shadow);                       // law text, then its up arrow
-        CHECK(at(41,51)==ink_grant.ink);
+        CHECK(at(41,51)==ink_privilege.ink);
         {   // The objective read back from the DS bar, for battles whose memory no longer holds it (Asp).
             const auto bar=[&](const char* text,uint32_t red){std::vector<uint32_t> ds(256*192,red);card_text(Painter{ds.data(),256,192},f,32,0,text,ink_objective,252);return ds;};
-            ScreenLine l;l.update(bar("AA A AAA",k_bar).data(),f);CHECK(l.text=="AA A AAA");
+            ScreenLine l;l.update(bar("AA A AAA",bar_colour).data(),f);CHECK(l.text=="AA A AAA");
             l.update(bar("AAAA",0x581814).data(),f);CHECK(l.text=="AA A AAA");              // faded: nothing new
-            auto odd=bar("AA",k_bar);odd[5*256+60]=ink_objective.ink;l.update(odd.data(),f);CHECK(l.text=="AA A AAA"); // no letter fits: not half a line
-            l.update(bar("A A",k_bar).data(),f);CHECK(l.text=="A A");
+            auto odd=bar("AA",bar_colour);odd[5*256+60]=ink_objective.ink;l.update(odd.data(),f);CHECK(l.text=="AA A AAA"); // no letter fits: not half a line
+            l.update(bar("A A",bar_colour).data(),f);CHECK(l.text=="A A");
             std::vector<uint8_t> second_ram(viewer_shop::ram_size,0);Ram second_memory{second_ram.data()};               // no text group in memory
             CHECK(!read(second_memory,0,a).ok);
             const State from_bar=read(second_memory,0,a,l.text);
             CHECK(from_bar.ok && !std::strcmp(from_bar.objective,"A A"));
             {   // After a broken law the bar is teal and its letters are pale; the card there is as wide as the line needs.
-                std::vector<uint32_t> ds(256*192,viewer_broken::k_bar);card_text(Painter{ds.data(),256,192},f,32,0,"A AA",viewer_broken::ink_objective,252);
+                std::vector<uint32_t> ds(256*192,viewer_broken::bar_colour);card_text(Painter{ds.data(),256,192},f,32,0,"A AA",viewer_broken::ink_objective,252);
                 l.update(ds.data(),f);CHECK(l.text=="A AA");
                 const std::string t(40,'A');CHECK(viewer_broken::card_width("A AA",f,222)==222 && viewer_broken::card_width(t.c_str(),f,222)==236);
                 std::vector<uint32_t> px(236u*80u,0);viewer_broken::render({},t.c_str(),f,px.data(),236,80);
@@ -307,15 +345,15 @@ int main(){
             l.reset();CHECK(l.text.empty() && !read(second_memory,0,a,l.text).ok);
             // Another text that looks valid in the same place: the bar wins, memory counts only before the bar was read.
             const auto w32=[&](uint32_t address,uint32_t v){for(int i=0;i<4;++i)second_ram[address-0x02000000u+static_cast<uint32_t>(i)]=static_cast<uint8_t>(v>>(8*i));};
-            w32(objective_ptr_addr,0x02200000u);second_ram[0x200000]=1;w32(0x02200002u,2);w32(0x02200006u,12);second_ram[0x20000C]=2;second_ram[0x20000D]=3; // "AB"
+            w32(objective_group_pointer,0x02200000u);second_ram[0x200000]=1;w32(0x02200002u,2);w32(0x02200006u,12);second_ram[0x20000C]=2;second_ram[0x20000D]=3; // "AB"
             CHECK(!std::strcmp(read(second_memory,0,a).objective,"AB"));
             CHECK(!std::strcmp(read(second_memory,0,a,"A A").objective,"A A"));
         }
-        CHECK(at(4,6)==k_tab || at(4,6)==k_bang || at(4,6)==k_bang_shade);                // the "!" tab
+        CHECK(at(4,6)==tab_colour || at(4,6)==exclamation_colour || at(4,6)==exclamation_shade_colour);                // the "!" tab
         int judge_px=0;for(int y=0;y<66;++y)for(int x=150;x<222;++x)judge_px+=at(x,y)==0xff0000u;
         CHECK(judge_px==1);                                                              // the Judge drawn from the game's sprite
         cs.grant[0]=0;card.assign(card.size(),0);render_card(cs,ca,card.data(),222,66);
-        CHECK(at(41,51)==k_paper);                                                        // no privilege: its row stays paper
+        CHECK(at(41,51)==paper_colour);                                                        // no privilege: its row stays paper
         {   // A long law: less of the DS header's empty paper is left out, up to 22 px ('A' 5 px; 139 px fit the card).
             State ls;ls.ok=true;std::memcpy(ls.objective,"A",2);
             auto width=[&](int law,int grant){
@@ -334,19 +372,19 @@ int main(){
             const int lw=width(32,0);CHECK(lw==243);
             std::vector<uint32_t> wide(static_cast<size_t>(lw)*66,0);render_card(ls,ca,wide.data(),lw,66);
             auto wp=[&](int x,int y){return wide[static_cast<size_t>(y)*lw+x];};
-            CHECK(wp(196,27)==ink_law.ink && wp(202,27)==k_paper);                           // the last letter, clear of the Judge's disc
-            CHECK(wp(0,0)==card_clear && wp(lw-1,0)==card_clear && wp(100,8)==k_bar && wp(100,40)==k_rule);
+            CHECK(wp(196,27)==ink_law.ink && wp(202,27)==paper_colour);                           // the last letter, clear of the Judge's disc
+            CHECK(wp(0,0)==card_clear && wp(lw-1,0)==card_clear && wp(100,8)==bar_colour && wp(100,40)==rule_colour);
             int judge=0;for(int y=0;y<66;++y)for(int x=lw-72;x<lw;++x)judge+=wp(x,y)==0xff0000u;
             CHECK(judge==1);
             // The labels are the state's words.
             State nl=ls;std::memcpy(nl.law_label,"I",2);std::vector<uint32_t> other(wide.size(),0);render_card(nl,ca,other.data(),lw,66);
-            int more=0,less=0;for(int y=18;y<26;++y)for(int x=26;x<90;++x){more+=wp(x,y)==k_label_forbid;less+=other[static_cast<size_t>(y)*lw+x]==k_label_forbid;}
+            int more=0,less=0;for(int y=18;y<26;++y)for(int x=26;x<90;++x){more+=wp(x,y)==forbidden_label_colour;less+=other[static_cast<size_t>(y)*lw+x]==forbidden_label_colour;}
             CHECK(less>0 && more>less);
             {   // E with a grave accent (the privilege label): the accent on the free row above, a blank row, a 6-row E.
                 State gl=ls;std::memcpy(gl.grant,"A",2);std::memcpy(gl.grant_label,"HEH",4);
                 std::vector<uint32_t> plain(wide.size(),0),grave(wide.size(),0);render_card(gl,ca,plain.data(),lw,66);
                 gl.grant_label[1]='\xC8';render_card(gl,ca,grave.data(),lw,66);
-                auto row=[&](const std::vector<uint32_t>& v,int y){std::string pattern;for(int x=32;x<37;++x)pattern+=v[static_cast<size_t>(y)*lw+x]==k_label_grant?'#':'.';return pattern;};
+                auto row=[&](const std::vector<uint32_t>& v,int y){std::string pattern;for(int x=32;x<37;++x)pattern+=v[static_cast<size_t>(y)*lw+x]==privilege_label_colour?'#':'.';return pattern;};
                 CHECK(row(plain,42)=="....." && row(plain,43)=="#####" && row(plain,46)=="####." && row(plain,49)=="#####");
                 CHECK(row(grave,42)==".##.." && row(grave,43)=="....." && row(grave,44)=="#####" && row(grave,46)=="####." && row(grave,49)=="#####");
                 int outside=0;for(int y=0;y<66;++y)for(int x=0;x<lw;++x)if(x<32 || x>=37 || y<42 || y>49){const size_t i=static_cast<size_t>(y)*lw+x;outside+=plain[i]!=grave[i];}
@@ -390,7 +428,7 @@ int main(){
         render_tab(cs,ca,tabpx.data(),tab_w,th);
         auto tp=[&](int x,int y){return tabpx[static_cast<size_t>(y)*tab_w+x];};
         CHECK(tp(0,0)==card_clear && tp(tab_w-1,0)==card_clear && tp(0,th-1)==card_clear && tp(tab_w-1,th-1)==card_clear);
-        CHECK(tp(90,8)==k_bar && tp(90,24)==k_bar && tp(90,33)==k_bar_edge && tp(90,36)==k_strip && tp(90,45)==k_paper && tp(90,56)==k_rule);
+        CHECK(tp(90,8)==bar_colour && tp(90,24)==bar_colour && tp(90,33)==bar_edge_colour && tp(90,36)==strip_colour && tp(90,45)==paper_colour && tp(90,56)==rule_colour);
         CHECK(tp(29,3)==ink_objective.ink && tp(29,19)==ink_objective.ink);              // both objective lines
         CHECK(tp(41,43)==ink_law.ink);                                                    // the law under FORBIDDEN
         std::memcpy(cs.objective,"AA",3);CHECK(tab_height(cs,ca)==42);                    // one line: as short as the card's rows

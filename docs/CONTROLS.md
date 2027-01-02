@@ -1,18 +1,25 @@
 # Controls: quitting, the menu bar, changing buttons and the window
 
-These apply to the game window (Windows viewer and the Linux/SDL viewer).
-Headless runs have no window and are not affected.
+**Standard** stacks the two original screens. **Widescreen** has three
+shortcuts of its own, on both Windows and Linux:
+
+- **L3** (click the left stick), or **J** on the keyboard: the Clan page on the
+  maps, the Judge's objective panel in battle.
+- **R3** (click the right stick), or **I** on the keyboard: both original
+  screens side by side.
+- **F11**: full screen.
+
+Press the same control again to return. The game picture always says L3, also
+when you play with the keyboard.
 
 ## Quitting
 
-- **Hold Esc for about 1.5 seconds** to end the session. While Esc is held, a
-  box says "Keep holding Esc to quit" and a bar fills (the SDL viewer shows the
-  bar and puts the text in the title bar). Letting go earlier cancels, so a
-  stray tap no longer ends the game.
+- **Hold Esc for about 1.5 seconds** to end the session. The game shows
+  "Keep holding Esc to quit" and a filling bar. Release early to cancel.
 - **Closing the window** (its X button, or Alt+F4) still ends the session at
   once.
-- Both end the session the same way, so the launcher keeps the game's save
-  exactly as before. As always, only the game's own in-game save is kept.
+- Both ways keep what you saved in the game. What you did after that is not
+  saved, so save in the game first.
 
 ## Menu bar (Windows)
 
@@ -26,14 +33,14 @@ sits above the picture: the picture keeps exactly the same size (for example
   (the launcher keeps the save the same way).
 - **State** lets you save a state (F5) or load it (F8) with the default keys.
 - **Settings > Controls...:** the Controls window (below).
-- **View:** Full screen (F11), Show DS screens (I), Objective panel / Clan
-  page (J). Items the current layout cannot use are greyed out, as their
-  keys do nothing there.
-- **Help > Controls:** the current keys and buttons. **Help > About:** the
-  version.
+- **View:** Full screen (F11), Show DS screens (R3 / I), Objective panel /
+  Clan page (L3 / J). Items the current layout cannot use are greyed out, as
+  their keys do nothing there.
+- **Help > Controls:** the current keys and buttons. **Help > About Project Ivalice:**
+  the version.
 
-The Linux/SDL window has no menu bar. Use the keyboard shortcuts and edit
-the controls file directly.
+The Linux window has no menu bar. Use the keyboard shortcuts, and change
+buttons in the controls file.
 
 ### The Controls window
 
@@ -48,13 +55,11 @@ the two keyboard-only save-state shortcuts. The game waits while it is open.
 - Keys and buttons the window itself uses are refused with a message (see the
   list below).
 - **Reset to defaults** puts back the built-in controls at once.
-- **Save** writes them to the controls file (`IVALICE_DEV_CONTROLS`). Only the
+- **Save** writes them to `controls.ini` (see below). Only the
   value after each `=` changes; comments, blank lines and anything else in the
   file stay as they were. Buttons with no line yet are added at the end.
 - **Close** with unsaved changes asks whether to save. Unsaved changes still
   last until the game closes.
-- Without `IVALICE_DEV_CONTROLS`, Save is greyed out and changes last for this
-  session only.
 
 ## Window size and place (Windows)
 
@@ -76,24 +81,25 @@ the two keyboard-only save-state shortcuts. The game waits while it is open.
   100 pixels of title bar left to grab) is ignored and the first-start rule is
   used; a size that no longer fits is made smaller. Delete `window.ini` to get
   the first-start size and place back.
-- `IVALICE_DEV_WINDOW_STATE` overrides where `window.ini` is kept; `off`
-  disables remembering. Without it and without `IVALICE_DEV_CONTROLS`, nothing
-  is remembered. Headless runs have no window and never read or write it.
-- The Linux/SDL window keeps its own sizing in v0.3.0 (unchanged).
+- The Linux window does not remember its size and place.
 
 ## Changing buttons in the file
 
-Set the environment variable `IVALICE_DEV_CONTROLS` to the path of a controls
-file. The playtest launcher (`play.py`) does this for you: on the first run it
-writes a fully commented `controls.ini` next to your saves
-(`%LOCALAPPDATA%\ProjectIvalice\controls.ini` on Windows,
-`~/.local/share/project-ivalice/controls.ini` on Linux by default) and passes it every
-time. On Linux an absolute `$XDG_DATA_HOME` replaces `~/.local/share`.
-Edit it with any text editor, save, and start the game again. Delete it
-to get the defaults back.
+Your buttons are in a text file with explanations inside. The game writes it on
+the first start:
 
-Without the variable (or with an empty one) the game uses exactly the built-in
-controls below.
+- Windows: `%LOCALAPPDATA%\ProjectIvalice\controls.ini`
+- Linux: `~/.local/share/project-ivalice/controls.ini` (an absolute
+  `$XDG_DATA_HOME` replaces `~/.local/share`)
+
+Quit the game, edit the file with any text editor, save it, and start the game
+again. To restore defaults, move the shared `controls.ini` somewhere safe.
+If you launch with `--controls`, the file you name must exist. Omit that
+option to use the shared file.
+
+On Linux, letter keys follow their positions on a US QWERTY keyboard.
+For example, on a French AZERTY keyboard, press the key marked **W**
+for the default **Z** shortcut.
 
 ### Format
 
@@ -110,34 +116,44 @@ pad.L = L1, L2
 - DS buttons: `A B X Y L R Start Select Up Down Left Right`.
 - Each line replaces the whole list for that one DS button (keyboard and
   gamepad are separate lists). Buttons the file does not mention keep their
-  defaults. If the same button appears twice, the later line wins.
+  defaults. If a button appears twice, the last valid line wins.
 - Names are not case-sensitive.
-- A key may press two DS buttons at once; the game log notes it.
+- A key may press two DS buttons at once.
 - `SaveState = F5` and `LoadState = F8` are the default keyboard shortcuts.
   Use `none` to disable either shortcut. Give each action its own key because
-  these shortcuts take priority over DS buttons.
+  these shortcuts take priority over DS buttons. If you assign both SaveState
+  and LoadState to the same key in the file, the game logs the conflict and
+  disables both shortcuts on that key. Their other keys still work.
 
-**Keyboard keys:** `A`-`Z`, `0`-`9`, `F1`-`F9`, `F12`, `Up Down Left Right`,
+**Keyboard keys:** `A`-`H`, `K`-`Z`, `0`-`9`, `F1`, `F3`-`F9`, `F12`, `Up Down Left Right`,
 `Enter`, `Space`, `Backspace`, `Shift`, `Ctrl`, `Insert Delete Home End PageUp
 PageDown`, `Num0`-`Num9`, `Comma Period Slash Semicolon Quote LeftBracket
 RightBracket Minus Equals Backslash Backquote`.
 Aliases: `Return`, `Control`, `Del`, `Ins`, `PgUp`, `PgDn`, `Apostrophe`,
 `Grave`, `Plus`.
 Kept for the window and refused: `Esc` (hold to quit), `Tab` (fast-forward),
-`I` (both DS screens), `J` (objective panel or clan page), `F11` (full screen),
-and `F10`/`Alt` (Windows uses them for its menu). `F2` remains reserved but
-no longer changes the layout.
+`I` (both DS screens), `J` (objective panel or Clan page), `F11` (full screen),
+and `F10`/`Alt` (Windows uses them for its menu). `F2` is refused too, but does
+nothing.
 
 **Gamepad buttons**, by position, so Xbox and PlayStation pads behave the same:
 `South`/`Cross`, `East`/`Circle`, `West`/`Square`, `North`/`Triangle`,
 `L1`/`LB`, `R1`/`RB`, `L2`/`LT`, `R2`/`RT`, `Start`/`Options`/`Menu`,
 `Select`/`Back`/`Create`/`Share`/`View`, and the D-pad `DUp DDown DLeft DRight`
-(or `Up Down Left Right`). In Widescreen, `L3` works like `J` (objective panel
-in battle, clan page on the area map) and `R3` works like `I` (both DS screens).
-Both stick clicks are reserved in either layout.
-The left stick always also moves the D-pad.
+(or `Up Down Left Right`). Moving the left stick also moves the D-pad.
 
-### Built-in controls (no file, or an untouched launcher file)
+In Widescreen, press the stick into the controller until it clicks.
+
+| Stick click | Keyboard | What opens |
+| --- | --- | --- |
+| Left stick (`L3`) | `J` | Clan page on the area and world maps, or the Judge's objective panel in battle |
+| Right stick (`R3`) | `I` | Both original screens side by side |
+
+Press the same control again to return. DS **B** also closes the Clan page.
+By default, the controller's Back button maps to DS Select.
+Both stick clicks are reserved in either layout.
+
+### Built-in controls (as long as you change nothing)
 
 | DS button | Keyboard | Gamepad |
 | --- | --- | --- |
@@ -154,23 +170,39 @@ Hold `Tab` or `R2`/`RT` to fast-forward up to 3× normal speed. Assigning
 `R2` to any DS button disables fast-forward on that trigger. `Tab` still works.
 `L2`/`LT` is unassigned by default.
 
+### Which gamepads work
+
+- **Windows:** controllers that Windows treats as an Xbox controller (XInput),
+  and the PlayStation 5 controller (DualSense), by cable or Bluetooth.
+- **Linux:** controllers that the SDL2 library knows.
+
+You can plug a controller in while the game runs. If yours does nothing, please
+report its name.
+
 ### Mistakes in the file
 
-The game never refuses to start because of the controls file. Each problem is
-written to the game's error output (the run's log) with the line number, for
-example:
+Mistakes inside the file do not prevent startup. If a button does
+not do what you wrote, look into the game's log: `stderr.log` in the newest
+`run-` folder, inside `build` > `DevBoot` > `startup-...` of the game folder. It
+names each problem with its line number, for example:
 
 ```text
-IVALICE_DEV_CONTROLS: ...\controls.ini line 2: B: unknown key "Bogus"; keeping the default
+IVALICE_DEV_CONTROLS: ...\controls.ini line 2: B: unknown key "Bogus"; line ignored
 ```
 
-A line with any unknown or refused name is ignored as a whole, and that DS
-button keeps its default. A file that cannot be read means the built-in
-controls. One summary line follows, such as
-`DEV_WINDOW_CONTROLS source=file lines_applied=1 problems=3`.
+A line with any unknown or refused name is ignored as a whole. The button
+keeps its earlier valid setting, or its default if there was none.
+An unreadable file gives you the built-in controls.
 
 ## For developers
 
+- `IVALICE_DEV_CONTROLS` is the path of the controls file; `tools/play.py` sets it.
+  Without it the game uses the built-in controls, Save in the Controls window is
+  greyed out, and changes last for that session only. The log sums the file up in
+  one line, such as `DEV_WINDOW_CONTROLS source=file lines_applied=1 problems=3`.
+- `IVALICE_DEV_WINDOW_STATE` overrides where `window.ini` is kept; `off`
+  disables remembering. Without it and without `IVALICE_DEV_CONTROLS`, nothing
+  is remembered. Runs without a window never read or write it.
 - Parser, built-in map and hold timing: `runtime/dev_window_controls.hpp`
   (portable; no Windows or SDL calls except reading the variable and file).
 - Gamepads: `viewer_pad::PadMap` in `runtime/dev_window_gamepad.hpp` maps

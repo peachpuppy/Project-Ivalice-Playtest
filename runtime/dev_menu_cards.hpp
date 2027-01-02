@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 #include <vector>
 
 #include "dev_auction_bidding.hpp"
@@ -20,10 +21,13 @@
 #include "dev_auction_bidding_state.hpp"
 #include "dev_auction_house.hpp"
 #include "dev_auction_preview.hpp"
+#include "dev_battle_unit_state.hpp"
 #include "dev_clan_transition.hpp"
 #include "dev_fitting_cards.hpp"
+#include "dev_page_resume.hpp"
 #include "dev_pub_cards.hpp"
-#include "dev_pub_trials.hpp"
+#include "dev_pub_page_change.hpp"
+#include "dev_pub_trials_movement.hpp"
 #include "dev_quick_save.hpp"
 #include "dev_selected_unit_view.hpp"
 #include "dev_shown_page.hpp"
@@ -34,7 +38,6 @@
 #include "dev_system_transition.hpp"
 #include "dev_unit_info_view.hpp"
 #include "dev_wide_sheets.hpp"
-#include "dev_window_battle_panel.hpp"
 #include "dev_window_card_owner.hpp"
 #include "dev_window_clan.hpp"
 #include "dev_window_clan_page.hpp"
@@ -56,6 +59,7 @@ void update_unit_view(Window* window, const uint32_t* wide, uint64_t frame) {
     const std::vector<uint32_t>* card = nullptr;
     uint64_t id = 0;
     bool between = false;
+    window->unit_view.is_over_field = false; // of the picture before
     if (shows_widescreen(window) && !classic_view(window) && !trials_view(window)) {
         const auto* ready = ready_menu_view(window).canvas;
         const bool holding = window->ability_cards.holding_parent || window->party_equipment.holding_parent ||
@@ -103,6 +107,13 @@ void update_unit_view(Window* window, const uint32_t* wide, uint64_t frame) {
                                             wide_width);
             }
             return;
+        } else if (ready == &window->item_cards.canvas && is_item_list_over_field(window)) {
+            const auto& list = window->item_cards;
+            const bool has_no_windows = shows_bare_scene(window) || !viewer_unit_pages::items(memory).open;
+            if (!window->unit_view.slide_over_field(*ready, list.coming, list.slide, has_no_windows)) {
+                window->unit_view.reset();
+            }
+            return;
         } else if (ready) {
             window->unit_view.reset(); // another card (a shop's) owns the picture: nothing is held over it
             return;
@@ -137,6 +148,41 @@ bool other_card(const Window* window) {
            bidding_view(window);
 }
 
+// L / R turned from an open quest to an open trial (dev_pub_page_change.hpp). While the trial's page slides in, the
+// picture is still the quest's card with the new page over it. True: it is on its way.
+template <class Window>
+bool slide_trial_in(Window* window) {
+    auto& cards = window->pub_cards;
+    const bool has_quest = cards.visible && cards.quest == viewer_pub_cards::QuestPage::notice &&
+                           cards.page != viewer_pub_cards::Page::moving;
+    if (!has_quest) {
+        return false;
+    }
+    window->trials_movement.reset(); // when it has arrived, it does not come in a second time
+    if (!window->pub_change.slide_in(window->trials_card.canvas, cards.canvas)) {
+        return false;
+    }
+    window->pub_change.draw(cards.canvas);
+    cards.hits.pieces.clear();
+    return true;
+}
+
+// The way back, after the quest's card was drawn.
+template <class Window>
+void slide_trial_out(Window* window) {
+    auto& cards = window->pub_cards;
+    auto& change = window->pub_change;
+    const bool has_quest = cards.visible && cards.page == viewer_pub_cards::Page::notice;
+    if (!change.has_trial() || !has_quest) {
+        change.reset();
+        return;
+    }
+    if (change.slide_out(cards.canvas)) {
+        change.draw(cards.canvas);
+        cards.hits.pieces.clear();
+    }
+}
+
 // Pub > Clan Trials (dev_pub_trials.hpp). The game's memory says whether the page is open. While the card is up, it
 // takes the place of the wide room, and the Pub's quest list stands aside. Never beside the two DS screens.
 template <class Window>
@@ -149,11 +195,29 @@ void update_trials_card(Window* window, uint64_t frame) {
                           frame >= window->frames;
     const Page page = can_show ? viewer_pub_trials::trials_page(window->guest_ram) : Page::none;
     window->trials_visible = page != Page::none;
-    window->trials_movement.update(can_show && window->wide_w > 256u, window->trials_visible,
-                                   has_clan_sheet ? upper : nullptr);
+    window->trial_slides_in = false;
     if (window->trials_visible) {
         window->trials_card.draw(upper, lower, has_clan_sheet, window->wide.data(), static_cast<int>(window->wide_w),
                                  &window->ui);
+    }
+    if (page == Page::notice && slide_trial_in(window)) {
+        window->trials_visible = false;
+        window->trial_slides_in = true;
+        return;
+    }
+    const bool gives_way_to_quest = can_show && window->pub_change.has_trial() &&
+                                    viewer_pub_cards::quest_page(window->guest_ram) ==
+                                        viewer_pub_cards::QuestPage::notice;
+    if (gives_way_to_quest) {
+        window->trials_movement.reset();
+    } else {
+        window->trials_movement.update(can_show && window->wide_w > 256u, window->trials_visible,
+                                       has_clan_sheet ? upper : nullptr);
+    }
+    if (page == Page::notice) {
+        window->pub_change.keep_trial(window->trials_card.canvas);
+    } else if (window->trials_visible) {
+        window->pub_change.reset();
     } else {
         window->trials_card.reset();
     }
@@ -195,13 +259,24 @@ template <class Window>
 void update_pub_card(Window* window, uint64_t frame) {
     const uint32_t* lower = window->pixels.data() + 256 * 192;
     auto& cards = window->pub_cards;
-    const bool stays_away = !window->wide_mode || !hud_mode(window) || other_card(window) ||
+    if (window->trial_slides_in) {
+        return; // the quest's card is only the ground under the new page
+    }
+    const bool stays_away = !hud_mode(window) || other_card(window) ||
                             frame < window->frames || window->trials_visible;
     if (stays_away) {
         cards.reset();
+        if (!window->trials_visible) {
+            window->pub_change.reset();
+        }
     } else {
         cards.update(lower, window->guest_ram,
-                     {window->pixels.data(), &window->law_assets.font, &window->clan_catalog});
+                     {window->pixels.data(), &window->law_assets.font, &window->clan_catalog}, frame);
+        slide_trial_out(window);
+        static_assert(viewer_pub_cards::clear == viewer_pub_trials::opening_colour);
+        if (cards.visible) {
+            window->trials_movement.lay_over(cards.canvas);
+        }
     }
     const int page = static_cast<int>(cards.page);
     if (page != window->pub_logged) {
@@ -223,15 +298,20 @@ bool clan_page_blocks(const Window* window) {
     return window->clan_layer && window->clan_page.blocks() && shows_widescreen(window) && !classic_view(window);
 }
 
-// J / L3: the law card in a battle, the clan page on the area map, nothing elsewhere.
+// L3, J and the View menu follow the displayed view while an I / R3 switch is pending.
+template <class Window>
+viewer_clan_page::Key card_key_target(const Window* window) {
+    if (!shows_widescreen(window)) {
+        return viewer_clan_page::Key::none;
+    }
+    const bool is_battle = window->hud.page == viewer_hud::Page::battle;
+    return viewer_clan_page::key_target(is_battle, window->clan_layer && window->clan_page.visible());
+}
+
 template <class Window>
 void card_key(Window* window) {
     using viewer_clan_page::Key;
-    if (!hud_mode(window)) {
-        return;
-    }
-    const bool is_battle = window->hud.page == viewer_hud::Page::battle;
-    switch (viewer_clan_page::key_target(is_battle, window->clan_layer && window->clan_page.visible())) {
+    switch (card_key_target(window)) {
     case Key::law:
         window->toggle_law();
         break;
@@ -255,7 +335,7 @@ bool clan_page_allowed(const Window* window) {
 // On the other pages with the clan sheet it lies over the page's own card.
 template <class Window>
 bool clan_layer_allowed(const Window* window) {
-    return window->wide_mode && hud_mode(window) && !classic_view(window) && !bidding_view(window);
+    return hud_mode(window) && !classic_view(window) && !bidding_view(window);
 }
 
 template <class Window>
@@ -287,7 +367,6 @@ void update_clan_page(Window* window, uint64_t frame) {
                  window->picture_light,
                  window->pixels.data(),
                  {&window->law_assets, &window->clan_catalog, -1},
-                 window->last_input_pad,
                  spot}, frame);
 
     constexpr int all_in = viewer_clan_page::slide_frames;
@@ -391,7 +470,7 @@ bool draw_bidding_card(Window* window, const uint32_t* upper, const uint32_t* lo
 
 template <class Window>
 bool update_bidding_card(Window* window, const uint32_t* upper, const uint32_t* lower, uint64_t frame) {
-    const bool can_show = window->wide_mode && hud_mode(window) && window->auction_bidding_enabled;
+    const bool can_show = hud_mode(window);
     if (frame < window->frames || !can_show) {
         if (window->bidding_page == BiddingPage::modal) {
             window->cancel_pointer();
@@ -441,23 +520,24 @@ bool update_bidding_card(Window* window, const uint32_t* upper, const uint32_t* 
 
 // ---- Clan Menu and System menu ----
 
-// The clan sheet of the menu's home page is kept as paper for the pages behind it.
+// Only the chosen command is needed to distinguish the Laws and Clan Privileges pages.
 template <class Window>
-void follow_clan_home(Window* window, const uint32_t* upper, const uint32_t* lower) {
+void follow_clan_home(Window* window, const uint32_t* upper, const uint32_t* lower, uint64_t frame) {
+    constexpr size_t old_sheet_pixels = 256 * 192; // states through v0.4.10 also carried a Clan Home screen
+    const auto saved = page_resume::record.take(page_resume::Kind::clan_ledger, frame);
+    if (saved.size() == 1 || saved.size() == 1 + old_sheet_pixels) {
+        window->clan_row = static_cast<int>(saved.front());
+    }
     if (!window->hud.clan_open) {
-        if (!window->clan_paper.empty()) {
-            window->system_paper.swap(window->clan_paper);
-            window->clan_paper.clear();
-        }
         window->clan_row = -1;
     } else if (viewer_clan_transition::home_ready(upper, lower)) {
-        if (window->clan_paper.empty()) {
-            window->clan_paper.assign(lower, lower + 256 * 192);
-        }
         const int row = viewer_clan::home_row(lower);
         if (row >= 0) {
             window->clan_row = row;
         }
+    }
+    if (window->clan_row >= 0) {
+        page_resume::record.remember(page_resume::Kind::clan_ledger, frame, {static_cast<uint32_t>(window->clan_row)});
     }
 }
 
@@ -494,10 +574,10 @@ void draw_system_page(Window* window, const uint32_t* upper, const uint32_t* low
     auto& hits = window->system_hits;
 
     viewer_system_slots::update(slots, lower, wide, window->wide_w, memory);
-    const auto* paper = window->system_paper.empty() ? nullptr : window->system_paper.data();
+    const auto* paper = window->law_assets.menu_wood.data();
     viewer_clan::DrawData data{&window->law_assets};
     auto commands = viewer_system_menu::commands(memory);
-    motion.config_motion.read(memory);
+    motion.config_motion.read(memory, !window->has_last_picture());
     if (viewer_system_slots::active(slots)) {
         viewer_system_slots::compose(slots, upper, lower, canvas, paper, data, hits, wide, window->wide_w);
         window->system_page = Page::slots;
@@ -553,15 +633,15 @@ void update_menu_cards(Window* window, bool has_wide, uint64_t frame) {
     if (has_other_page) {
         return;
     }
-    follow_clan_home(window, upper, lower);
+    follow_clan_home(window, upper, lower, frame);
     if (hud_mode(window)) {
-        const auto* clan_paper = window->clan_paper.empty() ? nullptr : window->clan_paper.data();
-        window->clan_transition.update(upper, lower, wide, window->wide_w, window->hud.clan_open, clan_paper,
+        window->clan_transition.update(upper, lower, wide, window->wide_w, window->hud.clan_open,
+                                       window->law_assets.menu_wood.data(),
                                        {&window->law_assets, &window->clan_catalog, window->clan_row},
-                                       {window->guest_ram}, frame);
+                                       {window->guest_ram});
     }
     window->system_page = Page::none;
-    const bool can_draw = window->wide_mode && hud_mode(window) && window->law_assets.font.ok();
+    const bool can_draw = hud_mode(window) && window->law_assets.font.ok();
     if (can_draw && !draw_sheet_page(window, upper, lower, frame)) {
         draw_system_page(window, upper, lower, wide);
     }
@@ -574,6 +654,7 @@ void forget_pages(Window* window) {
         window->cancel_pointer();
     }
     window->clan_transition.reset();
+    window->clan_row = -1;
     window->fitting_cards.reset();
     window->jobs_cards.reset();
     window->selected_unit.reset();
@@ -587,9 +668,12 @@ void forget_pages(Window* window) {
     window->bazaar_cards.reset();
     window->new_item.reset();
     window->dispatch.reset();
+    window->battle_unit.forget();
     window->trials_card.reset();
     window->trials_movement.reset();
     window->trials_visible = false;
+    window->trial_slides_in = false;
+    window->pub_change.reset();
     window->house_card.reset();
     window->held_card.clear();
     window->held_family = viewer_card_owner::Family::none;
@@ -620,7 +704,16 @@ void forget_restarted(Window* window) {
     window->law_open = false;
     window->law_slide = 0;
     window->place_card.reset();
-    window->bpage = {};
+}
+
+// Even before its values are complete, the tracker can keep the old unit for several pictures of a loaded field. Outside
+// a battle it belongs to the menus.
+template <class Window>
+void leave_unit_after_load(Window* window) {
+    if (viewer_shown_page::hud_mode(window) &&
+        viewer_hud::battle_view(window->hud, static_cast<int>(window->wide_w))) {
+        window->fitting.leave();
+    }
 }
 
 // A load can jump between visits. Ask for the restored shop's room only after the old cards are gone.
@@ -631,13 +724,24 @@ void reset_loaded_pages(Window* window) {
     window->map_dial = {};
     window->incoming_dial = 0;
     window->restart = {};
+    const auto unit_info_before = window->battle_unit;
     forget_pages(window);
     window->law_cards.page.reset();
     window->law_cards.popup.reset();
     window->unit_view.reset();
     window->shop_cards.prepare_for_loaded_state(window->guest_ram);
+    window->pub_cards.prepare_for_loaded_state(window->guest_ram);
     window->names.align_badges_after_load();
-    viewer_battle_panel::reset_after_load(window);
+    leave_unit_after_load(window);
+    window->hud.is_state_loaded = true;
+    if (viewer_shown_page::hud_mode(window)) {
+        const viewer_battle_unit::State state = viewer_battle_unit::read({window->guest_ram});
+        window->battle_unit.prepare_for_loaded_state(state, unit_info_before);
+        if (state.page != viewer_battle_unit::Page::none) {
+            window->fitting.leave();
+            window->fitting.is_battle_ability_page_loaded = state.page == viewer_battle_unit::Page::abilities;
+        }
+    }
 }
 
 } // namespace viewer_menu_cards

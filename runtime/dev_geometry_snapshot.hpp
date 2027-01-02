@@ -119,6 +119,7 @@ inline void save_engine_with_original_polygons(DevSnap* snap, melonDS::GPU3D& gp
     if (added_piece_count) {
         gpu.RenderNumPolygons = first_added_piece;
     }
+    background_strips.snapshot_originals(gpu);
     terrain_preview.snapshot(gpu);
     if (gpu.RenderNumPolygons > gpu.RenderPolygonRAM.size()) {
         dev_snap_fail(snap, "snapshot: invalid polygon count");
@@ -169,6 +170,7 @@ inline void save_or_load_engine(DevSnap* snap, melonDS::GPU3D& gpu, melonDS::Sof
         (void)snapshot_quiesce(soft);
         // The previous scene must not put its temporary list back at VBlank.
         spell_wings.reset();
+        background_strips.reset();
         terrain_preview.reset();
         added_piece_count = first_added_piece = 0;
         band_undo.piece = nullptr;

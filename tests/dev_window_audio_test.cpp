@@ -24,9 +24,11 @@ struct FakeOutput {
         frames=capacity;
         return failure==Failure::open?E_FAIL:open_error;
     }
+    bool has_replacement() const{return false;}
     HRESULT padding(UINT32& frames){frames=queued;return failure==Failure::padding?E_FAIL:padding_error;}
     HRESULT write(const int16_t* data,UINT32 frames){
-        CHECK(frames && queued+frames<=capacity && queued+frames<=2048);
+        const UINT32 ending=viewer_audio::Stretcher::sequence; // suspend() finishes the present block and fades
+        CHECK(frames && queued+frames<=capacity && queued+frames<=2048+ending);
         if(failure==Failure::write)return E_FAIL;
         last.assign(data,data+2*frames);queued+=frames;++writes;
         if(record)played.insert(played.end(),data,data+2*frames);
@@ -256,6 +258,7 @@ static void check_recovery_after_playing(Failure failure){
     device.failure=failure;
     device.queued=0; // all played: the next call has to write
     pending=4096;player.present(true);player.suspend();
+    device.queued=0;player.present(false); // the fade has been played: the device is stopped
     CHECK(player.enabled() && device.closes==1 && !device.running);
     device.failure=Failure::open; // the new output is not ready yet
     TestClock::current+=std::chrono::seconds(1);
@@ -286,9 +289,11 @@ static void check_lifecycle(){
         pending=8192;player.present(true);CHECK(device.queued==2048); // endpoint never overfilled
         const unsigned writes=device.writes;
         player.present(true);CHECK(device.writes==writes);           // full: nothing written
-        player.present(false);player.suspend();CHECK(device.clears==1 && !device.queued && !device.running);
+        player.present(false);player.suspend();CHECK(!device.clears && device.queued>2048 && device.running); // the fade
+        device.queued=0;player.present(false);CHECK(device.clears==1 && !device.running);
+        const unsigned ended=device.writes;
         pending=8192;player.present(false);CHECK(pending==8192);
-        player.present(true);CHECK(!pending && !device.queued && device.writes==writes);
+        player.present(true);CHECK(!pending && !device.queued && device.writes==ended);
         pending=4096;player.present(true);CHECK(device.running && device.starts==2);
     }
     CHECK(device.closes==1 && !device.queued && !device.running);

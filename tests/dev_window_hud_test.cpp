@@ -1,5 +1,8 @@
 // Authored pixels and geometry only; no captures, devices or game data.
 #include "dev_window_hud.hpp"
+#include "dev_card_hint.hpp"
+#include <algorithm>
+#include <cstring>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -39,13 +42,13 @@ static std::vector<uint32_t> info_page(){
     return s;
 }
 
-static void check_classify(){
-    CHECK(classify(nullptr)==Page::other);
-    CHECK(classify(blank().data())==Page::other);
-    CHECK(classify(battle_page().data())==Page::battle);
-    CHECK(classify(info_page().data())==Page::info);
-    auto faded=battle_page();for(auto& p:faded)p=(p>>1)&0x7f7f7f;
-    CHECK(classify(faded.data())==Page::other);
+// The page always comes from game memory.
+static std::unique_ptr<Tracker> tracker_on(Page page){
+    auto t=std::make_unique<Tracker>();t->memory={true,page};return t;
+}
+constexpr uint32_t commence_word=0x01080000u,turns_word=0x01000002u; // battle_phase()
+
+static void check_badges(){
     CHECK(!inspecting(battle_page().data()) && inspecting(battle_page(0x00c040e0,true).data()));
     auto lower=blank(0x203040);
     CHECK(!deploying(lower.data()));
@@ -54,7 +57,7 @@ static void check_classify(){
 }
 
 static void check_snapshot(){
-    auto t=std::make_unique<Tracker>();
+    auto t=tracker_on(Page::battle);
     const auto page=battle_page();
     t->update(page.data());
     CHECK(t->queue.count==0);                     // not settled yet (1 frame)
@@ -74,7 +77,7 @@ static void check_snapshot(){
         auto up=battle_page();
         for(int y=156;y<176;++y)for(int x=170;x<188;++x)put(up,x,y,0xebd38a);
         for(int y=155;y<175;++y)for(int x=170;x<188;++x)put(up,x,y,0x00d04848);
-        auto u=std::make_unique<Tracker>();for(int i=0;i<3;++i)u->update(up.data());
+        auto u=tracker_on(Page::battle);for(int i=0;i<3;++i)u->update(up.data());
         CHECK(u->queue.slot[1].oy0==t->queue.slot[1].oy0-1);
     }
     // Short queues: the acting unit with two, one and no units after it, and a very small figure.
@@ -82,7 +85,7 @@ static void check_snapshot(){
         auto few=battle_page();
         for(int y=122;y<184;++y)for(int x=164+30*left;x<256;++x)put(few,x,y,viewer_strip::ground(x,y).rgb);
         if(left==1){for(int y=122;y<184;++y)for(int x=164;x<194;++x)put(few,x,y,viewer_strip::ground(x,y).rgb);block(few,175,166,8,11,0x00d04848);}
-        auto u=std::make_unique<Tracker>();for(int i=0;i<3;++i)u->update(few.data());
+        auto u=tracker_on(Page::battle);for(int i=0;i<3;++i)u->update(few.data());
         CHECK(u->queue.count==1+left);
     }
     // The widest figure (62 columns in the ring) is whole, and a neighbour's edge stays out of a slot.
@@ -90,7 +93,7 @@ static void check_snapshot(){
         auto wide=battle_page();
         block(wide,98,130,62,54,0x00c040e0);
         block(wide,226,156,3,8,0x00d04848);block(wide,252,156,4,20,0x0040a040); // loose edges of the units beyond
-        auto u=std::make_unique<Tracker>();for(int i=0;i<3;++i)u->update(wide.data());
+        auto u=tracker_on(Page::battle);for(int i=0;i<3;++i)u->update(wide.data());
         CHECK(u->queue.slot[0].ox0==A && u->queue.slot[0].ox1==A+61 && u->queue.slot[0].get(A+20,85)!=0);
         CHECK(u->queue.slot[3].ox1==S+23 && u->queue.count==4);
     }
@@ -99,7 +102,7 @@ static void check_snapshot(){
         auto broad=battle_page();
         for(int y=122;y<184;++y)for(int x=164;x<256;++x)put(broad,x,y,viewer_strip::ground(x,y).rgb);
         block(broad,162,150,35,26,0x00d04848);
-        auto u=std::make_unique<Tracker>();for(int i=0;i<3;++i)u->update(broad.data());
+        auto u=tracker_on(Page::battle);for(int i=0;i<3;++i)u->update(broad.data());
         const Sprite& s=u->queue.slot[1];
         CHECK(u->queue.count==2 && s.ox0==S-2 && s.ox1==S+32 && s.whole);
         const Plan p=plan(1920,1080,*u,false,false);
@@ -116,28 +119,27 @@ static void check_snapshot(){
     t->update(next.data());t->update(next.data());t->update(next.data());
     CHECK(!t->inspect && t->queue.slot[0].get(A+14,32)==(0xff000000u|0x0080ff80) && t->version==v+1);
     // Mid-scroll: a strip that changes every frame never gives a snapshot.
-    auto m=std::make_unique<Tracker>();
+    auto m=tracker_on(Page::battle);
     for(int i=0;i<20;++i){auto f=battle_page(0x00c040e0+static_cast<uint32_t>(i)*0x010000);m->update(f.data());}
     CHECK(m->queue.count==0 && m->version==0);
     // Formation: no queue snapshot taken.
-    auto f=std::make_unique<Tracker>();auto lower=blank(0x203040);
+    auto f=tracker_on(Page::battle);auto lower=blank(0x203040);
     for(auto xy:{std::pair{20,6},std::pair{40,10},std::pair{60,8}})put(lower,xy.first,xy.second,0x142c34);
     for(int i=0;i<3;++i)f->update(page.data(),lower.data());CHECK(f->deploy && f->queue.count==0);
     // The same colours there during a turn (the height readout passing by) are not the badge: the queue stays.
-    f->phase_memory=true;f->phase=battle_phase(0x01000002);
+    f->phase=battle_phase(turns_word);
     for(int i=0;i<3;++i)f->update(page.data(),lower.data());CHECK(!f->deploy && f->queue.count==4);
     // Leaving battle drops the queue after the hold.
-    const auto other=blank();
+    const auto other=blank();t->memory.page=Page::other;
     for(unsigned i=0;i<=Tracker::hold_frames;++i)t->update(other.data());
     CHECK(t->page==Page::other && t->queue.count==0);
 }
 
 static bool inside(const Rect& r,int w,int h){return r.x>=0 && r.y>=0 && r.x+r.w<=w && r.y+r.h<=h;}
 static void check_plan(){
-    auto t=std::make_unique<Tracker>();const auto page=battle_page();
-    auto turn=blank();put(turn,4,2,0x4dc786);put(turn,6,5,0x4dc786);
-    put(turn,3,8,0x4dc786);put(turn,0,2,0x142c34);
-    for(int i=0;i<3;++i)t->update(page.data(),turn.data());
+    auto t=tracker_on(Page::battle);const auto page=battle_page();
+    t->phase=battle_phase(commence_word);
+    for(int i=0;i<3;++i)t->update(page.data());
     for(const auto& s:{std::pair{1280,800},std::pair{1920,1200},std::pair{1920,1080},std::pair{800,600}}){
         const int w=s.first,h=s.second;
         const Plan p=plan(w,h,*t,false,false);
@@ -173,7 +175,7 @@ static void check_plan(){
     }
     Plan p=plan(1280,800,*t,false,false);
     CHECK(p.mini==1 && p.law.w>0);                     // law panel shows briefly at battle start
-    for(unsigned i=0;i<Tracker::law_frames;++i)t->update(page.data());
+    t->phase=battle_phase(turns_word);t->update(page.data());
     p=plan(1280,800,*t,false,false);CHECK(p.law.w==0); // then closes
     p=plan(1280,800,*t,false,true);CHECK(p.law.w>0 && inside(p.law,1280,800) && p.law.y>p.helm.y+p.helm.h-1);
     p=plan(1280,800,*t,true,true);CHECK(p.law.w==0);  // both DS screens are shown: no law card over them
@@ -219,7 +221,7 @@ static void check_plan(){
         b.page=Page::info;b.slide=3;const Plan mid=plan(1280,720,b,false,false,342);
         b.slide=Tracker::slide_frames;const Plan open=plan(1280,720,b,false,false,342);
         CHECK(before.wide.w>0 && same(mid.wide,before.wide) && same(open.wide,before.wide) && same(open.base.main,before.base.main));
-        // v0.4.3 (owner: remove the old menus): no old side panel over the field; the drawn battle page (bpage) is the design.
+        // v0.4.3 (owner: remove the old menus): no old side panel over the field; the cards over the field are the design.
         CHECK(same(plan(1280,720,b,true,false,342).wide,before.wide));
         // The game's edge cards stay at the 16:9 edges under a battle page (UNIT MENU attached to the
         // right edge); outside battles the cards on a page read the game's pieces at their DS places (16:9 picture).
@@ -255,39 +257,23 @@ static void check_plan(){
             const viewer_layout::Point q=to_stacked(town,m.x+m.w/2,m.y+m.h/2,&L);CHECK(q.x>=120 && q.x<=136 && q.y>=192);
             CHECK(!before.pieces_in_place); // the battle field keeps its edge rule
         }
-        Plan covered=before;covered.cover={900,100,300,400};                                               // a panel over the field
-        CHECK(to_stacked(covered,1000,200).x==-1 && !refused_point(covered,1000,200) && !edge_point(covered,1000,200,nullptr));
     }
     CHECK(plan(1920,1200,*t,false,false).mini==2);
     {   // v0.4 (owner): back from Unit Info (or any page inside the battle) the law panel does not show
-        // again; after the battle has ended (no battle page for a while) the next battle shows it.
-        const auto info=info_page();
+        // again; after the battle has ended (the game is on the map) the next battle shows it.
+        const auto info=info_page();t->memory.page=Page::info;
         for(int i=0;i<40;++i)t->update(info.data());
         CHECK(t->page==Page::info && t->battle_open);
-        for(int i=0;i<4;++i){t->update(page.data());CHECK(!t->battle_began);} // same battle: the player's J choice stays
+        t->memory.page=Page::battle;
+        for(int i=0;i<4;++i){t->update(page.data());CHECK(!t->battle_began);} // same battle: the player's choice stays
         CHECK(t->page==Page::battle && t->law_auto==0);
-        std::vector<uint32_t> map(256*192,0x204060);
-        for(unsigned i=0;i<Tracker::battle_gap_frames+Tracker::hold_frames+2;++i){t->update(map.data());CHECK(!t->battle_began);}
+        std::vector<uint32_t> map(256*192,0x204060);t->memory={true,Page::other,false,true};
+        for(unsigned i=0;i<Tracker::hold_frames+2;++i){t->update(map.data());CHECK(!t->battle_began);}
         CHECK(t->page==Page::other && !t->battle_open);
-        t->update(page.data(),turn.data());
+        t->memory={true,Page::battle};t->phase=battle_phase(commence_word);t->update(page.data());
         CHECK(t->law_auto>0 && t->battle_began); // the next battle: the viewer closes a card left open (J outside battles)
         t->update(page.data());CHECK(!t->battle_began);
-        for(unsigned i=0;i<Tracker::law_frames;++i)t->update(page.data());
-    }
-    {   // v0.4.1 (owner): a battle that begins with deployment opens the Judge card only once deployment
-        // ends (during it the card would cover the game's "Select units for the battle party." line).
-        Tracker d;
-        auto formation=blank();for(auto xy:{std::pair{20,6},std::pair{40,10},std::pair{60,8}})
-            put(formation,xy.first,xy.second,0x142c34);
-        d.update(page.data());CHECK(d.law_waiting && !d.law_auto);
-        d.update(page.data(),formation.data());CHECK(d.deploy && !d.law_auto);
-        for(int i=0;i<350;++i)d.update(page.data()); // privilege menu can stay open indefinitely
-        CHECK(d.law_waiting && !d.law_auto);
-        std::vector<uint32_t> wide(342*192);
-        for(int y=0;y<192;++y)std::copy_n(turn.data()+y*256,256,wide.data()+y*342);
-        d.update(page.data(),nullptr,wide.data(),342);
-        CHECK(d.law_auto==Tracker::law_frames && !d.law_waiting);
-        d.update(page.data(),turn.data());CHECK(d.law_auto==Tracker::law_frames-1);
+        t->phase=battle_phase(turns_word);t->update(page.data());CHECK(t->law_auto==0);
     }
     {   // v0.4.3 (owner, playtest #11): with the battle phase from game memory the card shows by itself
         // during the "COMMENCE!" banner only: not during deployment, the privilege menu or dialogue, and it
@@ -298,10 +284,10 @@ static void check_plan(){
         CHECK(turns.turns && !turns.commence && !battle_phase(0).known && !battle_phase(0x02080000u).known);
         // The story intro before the Klesta battle (0x01090000) and the pre-battle state (0x01050000) are not COMMENCE.
         CHECK(battle_phase(0x01090000u).known && !battle_phase(0x01090000u).commence && !battle_phase(0x01050000u).commence);
-        Tracker d;
-        auto step=[&](BattlePhase ph,const std::vector<uint32_t>* lower,int n){d.phase=ph;for(int i=0;i<n;++i)d.update(page.data(),lower?lower->data():nullptr);};
-        step(deploying,nullptr,30);CHECK(d.law_waiting && !d.law_auto);
-        step(privilege,nullptr,30);
+        Tracker d;d.memory={true,Page::battle};
+        auto step=[&](BattlePhase ph,int n){d.phase=ph;for(int i=0;i<n;++i)d.update(page.data());};
+        step(deploying,30);CHECK(d.law_waiting && !d.law_auto);
+        step(privilege,30);
         {   // v0.4.3 gap 6 (owner choice B): the privilege menu gets the narrow objective/law tab, right-aligned
             // under the Judge button at 85 % scale, clear of the game's list; not with the card, I/R3 or in 4:3.
             CHECK(privilege.privilege && !commence.privilege && !deploying.privilege && !dialogue.privilege && !battle_phase(0x01060002u).privilege);
@@ -315,76 +301,99 @@ static void check_plan(){
             CHECK(plan(1920,1080,d,false,true,342).law_tab.w==0 && plan(1920,1080,d,true,false,342).law_tab.w==0);
             CHECK(plan(1920,1080,d,false,false).law_tab.w==0 && plan(1920,1080,d,false,false,300).law_tab.w==0); // 4:3; too narrow
         }
-        d.memory={};
-        step(dialogue,nullptr,200);
+        d.memory={true,Page::battle};
+        step(dialogue,200);CHECK(d.law_waiting && !d.law_auto);
         CHECK(plan(1920,1080,d,false,false,342).law_tab.w==0);
-        step(dialogue,&turn,5);CHECK(d.law_waiting && !d.law_auto); // the "h" readout alone no longer opens it
-        step(commence,nullptr,1);CHECK(d.law_auto==Tracker::law_commence_frames && !d.law_waiting);
-        step(commence,nullptr,249);CHECK(d.law_auto==Tracker::law_commence_frames-249);
-        step(turns,&turn,1);CHECK(d.law_auto==0 && !d.law_waiting);       // first turn: the card slides away
-        step(turns,&turn,300);step(commence,nullptr,5);CHECK(d.law_auto==0); // never again by itself in this battle
+        step(commence,1);CHECK(d.law_auto==Tracker::law_commence_frames && !d.law_waiting);
+        step(commence,249);CHECK(d.law_auto==Tracker::law_commence_frames-249);
+        step(turns,1);CHECK(d.law_auto==0 && !d.law_waiting);       // first turn: the card slides away
+        step(turns,300);step(commence,5);CHECK(d.law_auto==0); // never again by itself in this battle
         CHECK(plan(1920,1080,d,false,false).law.w==0 && plan(1920,1080,d,false,true).law.w>0); // helm / J still opens it
         // A battle joined after its turns began (a loaded state): nothing opens by itself.
-        Tracker late;late.phase=turns;for(int i=0;i<20;++i)late.update(page.data(),turn.data());
+        Tracker late;late.memory={true,Page::battle};late.phase=turns;for(int i=0;i<20;++i)late.update(page.data());
         CHECK(!late.law_waiting && !late.law_auto);
         // The banner ending without a turn flag (safety) also closes it.
-        Tracker e;e.phase=commence;e.update(page.data());CHECK(e.law_auto>0);
+        Tracker e;e.memory={true,Page::battle};e.phase=commence;e.update(page.data());CHECK(e.law_auto>0);
         e.phase=dialogue;e.update(page.data());CHECK(e.law_auto==0);
-        // Owner's Legion flash (Dec 8, Klesta): a battle page with the "h" readout during the story cutscene,
-        // while the phase word is not a battle phase yet. With game memory that must not open the card, and the
-        // card still opens at COMMENCE afterwards. Without game memory (SDL viewer) the v0.4.1 rule stays.
-        Tracker c;c.phase_memory=true;
-        auto cut=[&](BattlePhase ph,int n){c.phase=ph;for(int i=0;i<n;++i)c.update(page.data(),turn.data());};
+        // Owner's Legion flash (Dec 8, Klesta): a battle page during the story cutscene, while the phase word is not a
+        // battle phase yet. That must not open the card, and the card still opens at COMMENCE afterwards.
+        Tracker c;c.memory={true,Page::battle};
+        auto cut=[&](BattlePhase ph,int n){c.phase=ph;for(int i=0;i<n;++i)c.update(page.data());};
         cut(battle_phase(0),14);CHECK(c.law_waiting && !c.law_auto);
         cut(dialogue,200);CHECK(c.law_waiting && !c.law_auto);
         c.phase=commence;c.update(page.data());CHECK(c.law_auto==Tracker::law_commence_frames && !c.law_waiting);
-        Tracker s;s.phase=battle_phase(0);s.update(page.data());s.update(page.data(),turn.data());
-        CHECK(s.law_auto==Tracker::law_frames);
     }
-    {   // v0.4.3 memory pages (owner: "we must find a fix"): with the page from game memory no colour check decides.
-        // A nearly black upper screen in a brownish fade passes the Auction House's dimmed-page check, so on colours
-        // alone the Klesta camera cut slid the auction column in for the hold time; memory says "other" there.
+    {   // v0.4.3 memory pages (owner: "we must find a fix"): the page comes from game memory, never from colours.
+        // The nearly black, brownish fade of the Klesta camera cut could pass for a dimmed Auction House.
         const auto dim=blank(0x100c08);
-        CHECK(viewer_auction::page_dim(dim.data()));
-        Tracker old;old.clan_side=true;old.update(dim.data(),dim.data());
-        CHECK(old.page==Page::auction && old.slide==1);
-        Tracker m;m.clan_side=true;m.memory={true,Page::other};
+        Tracker m;m.memory={true,Page::other};
         for(int i=0;i<20;++i)m.update(dim.data(),dim.data());
         CHECK(m.page==Page::other && m.slide==0 && !m.battle_open);
         // Memory decides even when the colours say otherwise (a battle page drawn, memory says Unit Info) ...
         Tracker i;i.memory={true,Page::info};
-        for(int k=0;k<3;++k)i.update(page.data(),turn.data());
+        for(int k=0;k<3;++k)i.update(page.data());
         CHECK(i.page==Page::info && i.slide==3 && !i.battle_open);
-        // ... and the colour checks are never consulted for pages the viewer does not lay out (clan_side off).
-        Tracker sdl;sdl.memory={true,Page::clan};sdl.update(dim.data(),dim.data());
-        CHECK(sdl.page==Page::other && !sdl.clan_open);
-        Tracker c;c.clan_side=true;c.memory={true,Page::clan};c.update(dim.data(),dim.data());
+        // ... and while the memory cannot be read, no page is open.
+        Tracker unread;unread.update(page.data());CHECK(unread.page==Page::other && !unread.battle_open);
+        Tracker c;c.memory={true,Page::clan};c.update(dim.data(),dim.data());
         CHECK(c.page==Page::clan && c.clan_open && c.slide==1);
         c.memory={true,Page::other};c.update(dim.data(),dim.data());CHECK(!c.clan_open);
         // A battle from memory: begins once, keeps battle_open, and the strip is still read from the pixels.
         {   // Soft reset: the screens are switched off (white) while memory still says battle. Nothing may stay.
             std::vector<uint32_t> white(page.size(),0xffffffffu);
             Tracker w;w.memory={true,Page::battle};
-            for(int k=0;k<3;++k)w.update(page.data(),turn.data());
+            for(int k=0;k<3;++k)w.update(page.data());
             CHECK(w.page==Page::battle);w.queue.count=3;
             w.update(white.data(),white.data());CHECK(w.page==Page::other && w.queue.count==0 && !w.deploy);
             white[256*100+7]=0xff303030u;w.update(white.data(),white.data());CHECK(w.page==Page::battle); // something on it: a page
         }
         Tracker b;b.memory={true,Page::battle};
-        b.update(page.data(),turn.data());CHECK(b.page==Page::battle && b.battle_began && b.battle_open);
-        b.update(page.data(),turn.data());CHECK(!b.battle_began && b.queue.count>0);
+        b.update(page.data());CHECK(b.page==Page::battle && b.battle_began && b.battle_open);
+        b.update(page.data());CHECK(!b.battle_began && b.queue.count>0);
+        // A state is loaded that has Unit Info open: nothing of the battle page before the load fades out over it.
+        for (const bool is_loaded : {false, true}) {
+            Tracker other = b;
+            other.memory = {true, Page::info};
+            other.fading = true;
+            other.is_state_loaded = is_loaded;
+            other.update(dim.data(), dim.data());
+            CHECK((other.page == Page::info) == is_loaded && other.battle_open && !other.battle_began);
+            CHECK((other.queue.count == 0) == is_loaded);
+
+            // Loaded on the map, or back in the battle, where the queue is that of the state in the first picture.
+            Tracker on_map = b;
+            on_map.memory = {true, Page::other, false, true};
+            on_map.is_state_loaded = is_loaded;
+            on_map.update(dim.data(), dim.data());
+            CHECK((on_map.page == Page::other) == is_loaded);
+            Tracker in_battle;
+            in_battle.memory = {true, Page::battle};
+            in_battle.is_state_loaded = is_loaded;
+            in_battle.update(page.data());
+            CHECK((in_battle.queue.count > 0) == is_loaded);
+        }
         // Two battles close together (less than battle_gap_frames apart): leaving the battle module ends the first at
         // once, so the second one begins like any other. A pause inside the module is still the same battle.
         b.memory={true,Page::other};for(int k=0;k<60;++k)b.update(dim.data(),dim.data());
         CHECK(b.page==Page::other && b.battle_open);
-        b.memory={true,Page::battle};b.update(page.data(),turn.data());CHECK(!b.battle_began);
+        b.memory={true,Page::battle};b.update(page.data());CHECK(!b.battle_began);
         b.memory={true,Page::other,false,true};for(int k=0;k<60;++k)b.update(dim.data(),dim.data());
         CHECK(!b.battle_open);
-        b.memory={true,Page::battle};b.update(page.data(),turn.data());CHECK(b.battle_began && b.battle_open);
+        b.memory={true,Page::battle};b.update(page.data());CHECK(b.battle_began && b.battle_open);
+        // The player reads Unit Info, or the game plays a scene, for longer than battle_gap_frames: still the same battle.
+        for(const Page inside:{Page::info,Page::other}){
+            b.memory={true,inside};
+            for(unsigned k=0;k<3*Tracker::battle_gap_frames;++k)b.update(dim.data(),dim.data());
+            CHECK(b.page==inside && b.battle_open);
+            b.memory={true,Page::battle};b.update(page.data());CHECK(!b.battle_began && b.battle_open);
+        }
+        b.memory={true,Page::info,false,true};for(unsigned k=0;k<60;++k)b.update(dim.data(),dim.data());
+        CHECK(b.page==Page::info && !b.battle_open); // the Unit Info of the main menu
+        b.memory={true,Page::battle};b.update(page.data());CHECK(b.battle_began);
         // Fitting Room exit (spare check fitopen 4485-4493): memory ends the page while the card is still shown, the
         // hold keeps it; when the card drops, the page ends at once (no empty side-slot frame on the black screen).
         const auto black=blank(0x000000);
-        Tracker f;f.clan_side=true;f.memory={true,Page::info};
+        Tracker f;f.memory={true,Page::info};
         for(int k=0;k<8;++k){f.update(black.data(),black.data());f.card_frame(true);}
         CHECK(f.page==Page::info && f.page_card && f.slide==viewer_hud::Tracker::slide_frames);
         f.memory={true,Page::other};
@@ -394,23 +403,23 @@ static void check_plan(){
         CHECK(f.page==Page::other && f.slide==0 && f.hold==0 && !f.page_card);
         f.update(black.data(),black.data());f.card_frame(false);CHECK(f.page==Page::other && f.slide==0);
         // A one-frame memory gap while the card stays: the page stays and slides on.
-        Tracker g;g.clan_side=true;g.memory={true,Page::info};
+        Tracker g;g.memory={true,Page::info};
         for(int k=0;k<3;++k){g.update(black.data(),black.data());g.card_frame(true);}
         g.memory={true,Page::other};g.update(black.data(),black.data());g.card_frame(true);
         g.memory={true,Page::info};g.update(black.data(),black.data());g.card_frame(true);
         CHECK(g.page==Page::info && g.hold==viewer_hud::Tracker::hold_frames);
         // A page without a card (party Unit Info side slot) keeps the hold as before.
-        Tracker u;u.clan_side=true;u.memory={true,Page::info};
+        Tracker u;u.memory={true,Page::info};
         for(int k=0;k<3;++k){u.update(black.data(),black.data());u.card_frame(false);}
         u.memory={true,Page::other};u.update(black.data(),black.data());u.card_frame(false);
         CHECK(u.page==Page::info && !u.page_card);
         for(unsigned k=0;k<viewer_hud::Tracker::hold_frames;++k){u.update(black.data(),black.data());u.card_frame(false);}
         CHECK(u.page==Page::other);
         // The card dropping while memory still says Unit Info changes nothing; without memory nothing changes either.
-        Tracker v;v.clan_side=true;v.memory={true,Page::info};
+        Tracker v;v.memory={true,Page::info};
         v.update(black.data(),black.data());v.card_frame(true);v.update(black.data(),black.data());v.card_frame(false);
         CHECK(v.page==Page::info);
-        Tracker w;w.clan_side=true;w.memory={true,Page::info};
+        Tracker w;w.memory={true,Page::info};
         w.update(black.data(),black.data());w.card_frame(true);
         w.memory={false,Page::other};w.update(black.data(),black.data());w.card_frame(false);
         CHECK(w.page==Page::info && w.hold==viewer_hud::Tracker::hold_frames-1);
@@ -423,7 +432,7 @@ static void check_plan(){
     auto none=std::make_unique<Tracker>();p=plan(1280,800,*none,false,true);
     CHECK(!p.queue && p.helm.w==0 && p.law.w==0);
     // Info page on a 4:3 frame (v0.4.3 decision 3): no old side column; the game's own screen, 4:3, at full height.
-    auto in=std::make_unique<Tracker>();const auto info=info_page();
+    auto in=tracker_on(Page::info);const auto info=info_page();
     for(int i=0;i<10;++i)in->update(info.data());
     p=plan(1280,800,*in,false,false);
     CHECK(in->slide>0 && p.base.main==viewer_layout::fit(0,0,1280,800));
@@ -431,8 +440,7 @@ static void check_plan(){
     CHECK(p.base.main==viewer_layout::fit(0,0,1280,720));
 }
 
-// Widescreen menus: the Clan Menu (parchment lower screen + clan upper page)
-// slides the clan page in beside the play view, only when enabled (wide mode).
+// Widescreen menus: the Clan Menu (parchment lower screen + clan upper page).
 static void check_clan_menu(){
     auto upper=blank(0x203040),lower=blank(0x203040);
     put(upper,123,42,0xc3d392);put(upper,226,21,0xd3c379);put(upper,62,21,0x189279);put(upper,164,0,0x283830);
@@ -440,58 +448,31 @@ static void check_clan_menu(){
     CHECK(clan_menu(upper.data(),lower.data()));
     CHECK(!clan_menu(upper.data(),blank(0x203040).data()));   // area/world map: same upper page, other lower screen
     CHECK(!clan_menu(blank(0x203040).data(),lower.data()));
-    CHECK(classify(upper.data())==Page::other);                // the upper page alone is not a page of its own
-    auto off=std::make_unique<Tracker>();                      // standard layout: unchanged
-    for(int i=0;i<10;++i)off->update(upper.data(),lower.data());
-    CHECK(off->page==Page::other && off->slide==0);
-    auto on=std::make_unique<Tracker>();on->clan_side=true;
+    auto on=tracker_on(Page::clan);
     for(int i=0;i<10;++i)on->update(upper.data(),lower.data());
     CHECK(on->page==Page::clan && on->slide==Tracker::slide_frames);
     Plan p=plan(1280,720,*on,false,false,342);
     // v0.4.3 (owner: remove the old menus): no old clan column; the Clan card owns the page, the game's 16:9 screen otherwise.
     CHECK(p.wide.w==1280);
     CHECK(shows_wide(*on,false,342));
-    // v0.4 next: a sub-page (Quest List, Loot, Laws...) covers the parchment but keeps the clan page
-    // above: the clan layout stays, however long the sub-page is open.
-    const auto sub=blank(0xc35d41);
-    for(int i=0;i<200;++i)on->update(upper.data(),sub.data());
-    CHECK(on->page==Page::clan && on->slide==Tracker::slide_frames && on->clan_open);
-    for(int i=0;i<3;++i)on->update(upper.data(),lower.data());                 // back to the Clan Menu
-    CHECK(on->page==Page::clan);
-    // Leaving the menu: the lower screen fades to black; after the hold the page drops and the panel goes,
-    // and the main menu over the map (the same upper page) stays without it.
+    CHECK(on->clan_open);
+    // Leaving the menu: after the hold the page drops.
     const auto black=blank(0x000000),map=blank(0x203040);
-    on->update(upper.data(),black.data());CHECK(!on->clan_open);
+    on->memory.page=Page::other;on->update(upper.data(),black.data());CHECK(!on->clan_open);
     for(int i=0;i<=static_cast<int>(Tracker::hold_frames);++i)on->update(upper.data(),map.data());
     CHECK(on->page==Page::other && on->slide==0);
-    for(int i=0;i<50;++i)on->update(upper.data(),map.data());
-    CHECK(on->page==Page::other);
-    // The same upper page over the map without the Clan Menu first: never the clan layout.
-    auto fresh=std::make_unique<Tracker>();fresh->clan_side=true;
-    for(int i=0;i<20;++i)fresh->update(upper.data(),sub.data());
-    CHECK(fresh->page==Page::other);
     CHECK(faded_out(black.data()) && !faded_out(map.data()));
 }
 
 static void check_bazaar(){
-    auto upper=blank(0x203040);
-    const int pts[][3]={{17,0,0x08718a},{251,0,0x08828a},{0,13,0x08828a},{150,19,0x08718a},{255,26,0x08828a},
-                        {19,110,0x089a8a},{173,110,0x08828a},{60,185,0x281828},{120,190,0xb24941},{250,185,0xb24941}};
-    for(const auto& q:pts)put(upper,q[0],q[1],static_cast<uint32_t>(q[2]));
-    CHECK(bazaar_page(upper.data()));
-    auto most=upper;put(most,60,185,0x08828a);CHECK(!bazaar_page(most.data()));   // teal alone is not enough
-    CHECK(classify(upper.data())==Page::other);
-    const auto shop=blank(0x302018);
-    auto off=std::make_unique<Tracker>();                      // standard layout: unchanged
-    for(int i=0;i<10;++i)off->update(upper.data(),shop.data());
-    CHECK(off->page==Page::other && off->slide==0);
-    auto on=std::make_unique<Tracker>();on->clan_side=true;
+    const auto upper=blank(0x203040),shop=blank(0x302018);
+    auto on=tracker_on(Page::bazaar);
     for(int i=0;i<10;++i)on->update(upper.data(),shop.data());
     CHECK(on->page==Page::bazaar && on->slide==Tracker::slide_frames);
     Plan p=plan(1280,720,*on,false,false,342);
     CHECK(p.wide.w==1280 && shows_wide(*on,false,342)); // v0.4.3: no old side column (the Bazaar card owns the page)
     CHECK(!moves_edge_cards(*on,false,342,false)); // the Bazaar card reads the game's pieces at their DS places (build 41)
-    const auto room=blank(0x203040);                            // back to the shop counter
+    const auto room=blank(0x203040);on->memory.page=Page::other; // back to the shop counter
     for(int i=0;i<=static_cast<int>(Tracker::hold_frames);++i)on->update(room.data(),shop.data());
     CHECK(on->page==Page::other && on->slide==0);
 }
@@ -501,17 +482,14 @@ static void check_auction(){
     const int pts[][3]={{9,0,0x594979},{80,0,0x924959},{160,0,0xb26971},{246,0,0x594979},{44,5,0xb26971},{100,20,0x924959},
                         {182,18,0x924959},{1,60,0x924959},{100,44,0x924959},{1,150,0x924959},{254,44,0x924959}};
     for(const auto& q:pts)put(upper,q[0],q[1],static_cast<uint32_t>(q[2]));
-    CHECK(auction_page(upper.data()) && !bazaar_page(upper.data()));
+    CHECK(auction_page(upper.data()));
     // v0.4.3: a fourth area row's band at (254,150) keeps the page (Fluorgis lists four areas).
     {auto four=upper;put(four,254,150,0x692849);CHECK(auction_page(four.data()));}
     // v0.4.0: the Areas page's selection arrow (x 0..10, row 2 selected: 0xeb8a00 at 3,100) keeps the page.
     {auto arrow=upper;for(int y=88;y<=104;++y)for(int x=2;x<=9;++x)put(arrow,x,y,0xeb8a00);CHECK(auction_page(arrow.data()));}
     auto most=upper;put(most,254,44,0x203040);CHECK(!auction_page(most.data()));
     const auto room=blank(0x302018);
-    auto off=std::make_unique<Tracker>();
-    for(int i=0;i<10;++i)off->update(upper.data(),room.data());
-    CHECK(off->page==Page::other && off->slide==0);                // standard layout: unchanged
-    auto on=std::make_unique<Tracker>();on->clan_side=true;
+    auto on=tracker_on(Page::auction);
     for(int i=0;i<10;++i)on->update(upper.data(),room.data());
     CHECK(on->page==Page::auction && on->slide==Tracker::slide_frames);
     // v0.4.3 (owner, Dec 12: "You must remove those not just patch over"): no old side column in widescreen. Under
@@ -522,12 +500,13 @@ static void check_auction(){
     // v0.4.3 (decision 3): a 4:3 wide-gate frame shows the game's own screen; no side column there either.
     const Plan dev=plan(1280,720,*on,false,false,256);
     CHECK(dev.base.main.w>0 && dev.wide.w==0);
+    on->memory.page=Page::other;
     for(int i=0;i<=static_cast<int>(Tracker::hold_frames);++i)on->update(room.data(),room.data());
     CHECK(on->page==Page::other && on->slide==0);
 }
 
 static void check_touch(){
-    auto t=std::make_unique<Tracker>();const auto page=battle_page();for(int i=0;i<3;++i)t->update(page.data());
+    auto t=tracker_on(Page::battle);const auto page=battle_page();for(int i=0;i<3;++i)t->update(page.data());
     const Plan p=plan(1280,800,*t,false,true);
     CHECK(to_stacked(p,p.queue_area.x+2,p.queue_area.y+2).x==-1);  // queue is not a touch area
     CHECK(to_stacked(p,p.helm.x+2,p.helm.y+2).x==-1);              // helm plate is a HUD button
@@ -568,10 +547,10 @@ static void check_preview(){
         CHECK(weak_box(teal.data()));
         block(teal,100,60,60,30,0x206971);CHECK(!weak_box(teal.data()));
     }
-    auto t=std::make_unique<Tracker>();for(int i=0;i<3;++i)t->update(upper.data(),lower.data());
+    auto t=tracker_on(Page::battle);for(int i=0;i<3;++i)t->update(upper.data(),lower.data());
     CHECK(t->preview);
     // No preview on the lower screen.
-    auto n=std::make_unique<Tracker>();const auto plain=blank(0x203040);for(int i=0;i<3;++i)n->update(upper.data(),plain.data());
+    auto n=tracker_on(Page::battle);const auto plain=blank(0x203040);for(int i=0;i<3;++i)n->update(upper.data(),plain.data());
     CHECK(!n->preview);
 
     // v0.4.3 (audit #37): in a 16:9 window the edge mover moves the preview with the attacker's
@@ -585,19 +564,116 @@ static void check_preview(){
         arrow([&](int x,int y,uint32_t c){wput(o+x,y,c);},0,0,0xd7ef45);
         CHECK(hit_preview_shift(plain.data(),wide.data(),342)==dx);
         CHECK(!hit_preview_shift(plain.data(),wide.data(),256).has_value()); // no widened frame: DS place only
-        auto w=std::make_unique<Tracker>();for(int i=0;i<3;++i)w->update(upper.data(),plain.data(),wide.data(),342);
+        auto w=tracker_on(Page::battle);for(int i=0;i<3;++i)w->update(upper.data(),plain.data(),wide.data(),342);
         CHECK(w->preview && w->preview_dx==dx);
         // Leaving the battle page clears the shift.
-        const auto other=blank(0x102030);for(unsigned i=0;i<=Tracker::hold_frames;++i)w->update(other.data(),plain.data());
+        const auto other=blank(0x102030);w->memory.page=Page::other;for(unsigned i=0;i<=Tracker::hold_frames;++i)w->update(other.data(),plain.data());
         CHECK(!w->preview && w->preview_dx==0);
     }
     // The old behaviour stays: a preview at its DS place on the lower screen has no shift.
-    auto d=std::make_unique<Tracker>();for(int i=0;i<3;++i)d->update(upper.data(),lower.data(),nullptr,342);
+    auto d=tracker_on(Page::battle);for(int i=0;i<3;++i)d->update(upper.data(),lower.data(),nullptr,342);
     CHECK(d->preview && d->preview_dx==0);
 }
 
+// Only the viewer state needed by the shared Judge renderer.
+struct JudgeWindow {
+    Tracker hud;
+    struct Cards {
+        struct Popup { unsigned left = 0; } popup;
+    } law_cards;
+    bool law_open = false;
+    unsigned law_slide = 0;
+};
+
+// Judge and Close appear only at rest, in free space outside the clickable helm.
+static void check_judge_shortcuts() {
+    using viewer_card_hint::Action;
+    auto window = std::make_unique<JudgeWindow>();
+    const auto page = battle_page();
+    window->hud.memory = {true, Page::battle};
+    for (int frame = 0; frame < 3; ++frame) window->hud.update(page.data());
+    window->hud.law_auto = 0;
+    Plan hud = plan(1280, 720, window->hud, false, false, 342);
+    const Rect box = viewer_card_hint::battle_box(hud);
+    CHECK(box.w > 0 && box.h > 0 && box.x + box.w < hud.helm.x);
+    const auto painted = [&](bool covered) {
+        std::vector<Rect> cells;
+        if (!viewer_card_hint::is_battle_hint_due(*window, covered)) return cells;
+        const Action action = viewer_card_hint::battle_action(window->law_open);
+        viewer_card_hint::draw(action, viewer_card_hint::battle_box(hud), [&](Rect cell, uint32_t) {
+            CHECK(box.contains(cell.x, cell.y) && box.contains(cell.x + cell.w - 1, cell.y + cell.h - 1));
+            cells.push_back(cell);
+        });
+        return cells;
+    };
+    const auto expected = [&](Action action) {
+        std::vector<Rect> cells;
+        viewer_card_hint::draw(action, box, [&](Rect cell, uint32_t) { cells.push_back(cell); });
+        return cells;
+    };
+    const auto judge = painted(false);
+    CHECK(!judge.empty() && judge == expected(Action::judge));
+    CHECK(painted(true).empty());
+    window->hud.law_auto = 1;
+    CHECK(painted(false).empty());
+    window->hud.law_auto = 0;
+    window->law_cards.popup.left = 1;
+    CHECK(painted(false).empty());
+    window->law_cards.popup.left = 0;
+    window->law_slide = 1;
+    CHECK(painted(false).empty());
+    window->law_open = true;
+    hud = plan(1280, 720, window->hud, false, true, 342);
+    CHECK(painted(false).empty());
+    window->law_slide = law_slide_frames;
+    CHECK(painted(false) == expected(Action::close) && painted(false) != judge);
+    hud.panels[1] = box;
+    CHECK(painted(false).empty());
+}
+
+// The hint speaks the game's language, and the plate is as wide as L3 and its words need.
+static void check_judge_hint_in(viewer_words::Language language, const char* judge, const char* close) {
+    using viewer_card_hint::Action;
+    viewer_words::Store store;
+    CHECK(std::strcmp(viewer_card_hint::words_of(store).judge, "Judge") == 0);
+    CHECK(std::strcmp(viewer_card_hint::words_of(store).close, "Close") == 0);
+    store.language = language;
+    std::strcpy(store.text[viewer_words::back], close); // the game's own word, from its text file
+    store.known[viewer_words::back] = true;
+    const viewer_card_hint::Words words = viewer_card_hint::words_of(store);
+    CHECK(std::strcmp(words.judge, judge) == 0 && std::strcmp(words.close, close) == 0);
+
+    auto tracker = tracker_on(Page::battle);
+    const auto page = battle_page();
+    for (int frame = 0; frame < 3; ++frame) tracker->update(page.data());
+    const Plan hud = plan(1280, 720, *tracker, false, false, 342);
+    const Rect english_box = viewer_card_hint::battle_box(hud);
+    const Rect box = viewer_card_hint::battle_box(hud, words);
+    CHECK(box.w >= english_box.w && box.x + box.w == english_box.x + english_box.w);
+    for (const Action action : {Action::judge, Action::close}) {
+        const int word_width = viewer_shop::text_w(action == Action::judge ? judge : close) - 1;
+        int left_edge = box.x + box.w; // of the word beside L3
+        int right_edge = 0;
+        const auto measure = [&](Rect cell, uint32_t colour) {
+            CHECK(box.contains(cell.x, cell.y) && box.contains(cell.x + cell.w - 1, cell.y + cell.h - 1));
+            if (colour != viewer_card_hint::ink || cell.x < box.x + ds_to_px(hud, viewer_card_hint::stick_width)) return;
+            left_edge = std::min(left_edge, cell.x);
+            right_edge = std::max(right_edge, cell.x + cell.w);
+        };
+        viewer_card_hint::draw(action, box, measure, words);
+        CHECK(right_edge - left_edge >= ds_to_px(hud, word_width) - 1); // the whole word
+        CHECK(right_edge <= box.x + box.w - ds_to_px(hud, 2));          // and no letter on the plate's edge
+    }
+}
+
+static void check_translated_judge_hints() {
+    check_judge_hint_in(viewer_words::Language::english, "Judge", "Close");
+    check_judge_hint_in(viewer_words::Language::french, "Juge", "Retour");
+    check_judge_hint_in(viewer_words::Language::spanish, "Juez", "Volver");
+}
+
 static void check_widescreen(){
-    auto t=std::make_unique<Tracker>();const auto page=battle_page();for(int i=0;i<3;++i)t->update(page.data());
+    auto t=tracker_on(Page::battle);const auto page=battle_page();for(int i=0;i<3;++i)t->update(page.data());
     const Plan p=plan(1280,720,*t,false,false,342);
     CHECK(p.wide.x==0 && p.wide.y==0 && p.wide.w==1280 && p.wide.h==720); // 342x192 fills a 16:9 window, no black row
     for(const auto& [w,h]:{std::pair<int,int>{1536,864},{1616,909},{1920,1080},{2560,1440},{3840,2160}}){
@@ -647,7 +723,7 @@ static void check_ui_groups(){
         CHECK(ui_touch_x(F,330,70,&edge)==255 && edge); // another row: the edge itself
     }
     // Through the window plan: a click on the moved Commands reaches the game.
-    auto t=std::make_unique<Tracker>();const auto page=battle_page();for(int i=0;i<3;++i)t->update(page.data());
+    auto t=tracker_on(Page::battle);const auto page=battle_page();for(int i=0;i<3;++i)t->update(page.data());
     const Plan p=plan(1280,720,*t,false,false,342);
     const int px=p.wide.x+static_cast<int>(static_cast<int64_t>(43+220+43)*p.wide.w/342),py=p.wide.y+p.wide.h*130/192;
     const viewer_layout::Point q=to_stacked(p,px,py,&L);CHECK(q.x>=219 && q.x<=221 && q.y>=192+129 && q.y<=192+131);
@@ -679,7 +755,7 @@ static void check_scene_group(){
     CHECK(ui_touch_x(L,173,41)==173 && ui_touch_x(L,247,100)==247);
 }
 static void check_targeting(){
-    auto t=std::make_unique<Tracker>();const auto page=battle_page();for(int i=0;i<3;++i)t->update(page.data());
+    auto t=tracker_on(Page::battle);const auto page=battle_page();for(int i=0;i<3;++i)t->update(page.data());
     const int groups[]={0,0,40,12,-43, 214,2,250,22,43, 0,140,120,191,-43}; // readout, Back, nameplate
     UiLayout L;set_groups(L,groups,3,342);
     const int sizes[][2]={{1280,720},{1920,1080},{2560,1440},{1280,800},{1366,768},{3440,1440},{1024,768}};
@@ -730,7 +806,9 @@ static void check_targeting(){
 }
 
 int main(){
-    check_classify();check_snapshot();check_plan();check_clan_menu();check_bazaar();check_auction();check_touch();check_preview();check_widescreen();check_ui_groups();check_scene_group();check_targeting();
+    check_judge_shortcuts();
+    check_translated_judge_hints();
+    check_badges();check_snapshot();check_plan();check_clan_menu();check_bazaar();check_auction();check_touch();check_preview();check_widescreen();check_ui_groups();check_scene_group();check_targeting();
     std::puts("dev_window_hud: pages, queue snapshot/freeze, layout, law panel and touch PASS");
     return 0;
 }

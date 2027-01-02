@@ -1,0 +1,139 @@
+# Words that stand on a DS screen and not in the 16:9 picture, and why that is all right. list_findings.py leaves
+# them out.
+#
+# One entry for each reason:
+#   page     how to recognise the moment: regular expressions that must all be found on the two DS screens, joined
+#            by " & ". Write the words as the check reads them (see the lists in WORK/out): it does not know every
+#            letter of every font, and it reads headings in pieces.
+#   without  regular expression that must not be found on them (may be left out)
+#   missing  regular expression for the whole line that is missing
+#   screen   top or low (may be left out)
+#   area     left top right bottom on that DS screen, 256 x 192 (may be left out)
+#   open     yes: a real gap that is known and not repaired yet. The list names it each time. Take the entry out
+#            after the repair.
+#   reason   why, and who decided it
+#
+# Say with "page" where an entry holds, so that it does not hide the same word on another page.
+
+# --- Decided: may stay out ---
+
+[Clan card on the maps, in menus and in talks]
+page = Dispatch d|En mission|xp dici.n
+screen = top
+missing = .*
+reason = The card with members, quests, talents, CP and date is behind L3 Clan (owner). Talks do without it (Dec 22).
+
+[Law and objective in a battle]
+page = RIDDE|VIIECE|PRI|ERDICTI|VIIEGE|VICENTE|BEN
+screen = top
+area = 0 0 255 66
+missing = .*
+reason = The law card is behind L3 Judge (owner).
+
+[Objective of the battle]
+page = [!.]$
+screen = top
+area = 28 0 255 8
+missing = .+ .+[!.]
+reason = Behind L3 Judge as well (owner). Stands alone at the top while the law is announced and after a broken law.
+
+[Abilities of the marked item in the Item List]
+page = Item Info|Caract & Edged Weapons|Bludgeons|Ranged Weapons|Helms|Armor|Shields|Items|Armes
+screen = top
+area = 0 72 150 191
+# The Fitting Room comparison shares these headings. Its MVP plate (AS in French and Spanish) belongs to the unit.
+missing = (?!(?:MVP|AS)$).*
+reason = 16:9 shows abilities, AP and jobs after L or R, Item Info (stays so, Dec 29).
+
+[Names of stats without a value]
+page = Item Info|Caract|Datos del|Original Equipment
+screen = top
+missing = Move|Jump|Evasion|E sion|Speed|Attack|Defense|Magick|Resistance|o iite|Sa t|Es i e|apidite|Atta e|a ie
+    |voonte|o iidad|Sato|E a ion|apide|At fi i o|Def fi i a|ode ma i o|Def ma i a
+reason = The DS names all eight stats of an item, 16:9 only those that the item has. A missing value is still listed.
+
+[Name of the place under Config]
+page = Cursor Movement|D.placement du curseur|Movimiento cursor
+screen = low
+area = 0 0 128 14
+missing = .*
+reason = It belongs to the map that Config covers (owner, Dec 12: a panel may cover what lies below it).
+
+[Question over a page]
+page = Proceed\?|Send these items to the bazaar|interrompre la partie|interrumpes el juego|Quick Save\?
+missing = (?!.*(?:Proceed\?|Send these items to the bazaar|interrompre la partie|interrumpes el juego|Quick Save\?))
+    (?!(?:Yes|No|Oui|Non|Si|Sí)$).*
+reason = A panel may cover what lies below it until it is answered (owner, Dec 12). In a battle the label under the turn
+    order goes away for that time.
+
+# --- Known gaps without a repair in this version ---
+
+[Buttons that do nothing now]
+page = Optimize|TAL
+screen = low
+missing = Remove Equipment|Item Info
+open = yes
+reason = The DS shows them in grey, 16:9 leaves them out. The owner is asked.
+
+[Hint over the description in the Item List]
+page = to sort items by type|classer l`inventaire|puedes ordenar todos
+missing = (?!.*(?:to sort items by type|classer l`inventaire|puedes ordenar todos)).*
+open = yes
+reason = Our hint covers part of the item's description and values until a button is pressed. It is on the
+    list for the design work.
+
+[Label under the turn order while a fallen unit speaks]
+page = I was ill-prepared|I leave to recover|Defeat Ugohr
+screen = top
+area = 100 90 255 186
+missing = Wolf|Lv.*|01
+open = yes
+reason = Looked at on Dec 29 (whole-seg14, 8979 to 9379): the label goes away with the talk and comes back a moment
+    after it. Nobody has decided this yet.
+
+[Label under the turn order after a surrender]
+page = Defeat all foes & ^Warrior$
+without = Attack|Action|Unit I
+screen = top
+area = 100 90 255 186
+missing = Warrior|Lv.*|01
+open = yes
+reason = Looked at on Dec 29 (over-en, 5412 to 6273): after "Exit to title screen" the DS keeps the label until the
+    battle has faded away, 16:9 clears it at once. Nobody has decided this yet.
+
+# --- In 16:9 after all, but the check does not recognise it there ---
+
+[Headings that 16:9 writes in another font]
+page = UNITMENU|E.UIPMENT|ABILITIES|ITE|TAL|EXP|MENU|.VIPEMENT|PETEN|B.ET|AteIerdes|Nombre|Gan|^A.*TION.*Ds$
+    |^IT.M$|^..ALITE$|^N.I.MENU$|^RE.LA.ES$|^PRE.ERENCIAS$
+missing = UNITMENU|E.UIPMENT|ABILITIES|ITEM|ITE.?|TOTAL|TAL|EXP|MENU|E.VIPEMENT|.*PETEN.*|.?B.ET|AteIerdes|these|vn
+    |A.*TION.*Ds|N.I.MENU|RE.LA.ES|PRE.ERENCIAS|Nombre
+    |IT.M|.an|..ALITE|Tenes|CLASE|Gan|Cate|ora|gora|MaIabarsta
+reason = Looked at on Dec 29: Unit Menu, Fitting Room, Shop, Item List, Bazaar, Config and Auction Records have them.
+
+[Level in the label under the turn order]
+page = RIDDE|VIIECE|PRI|ERDICTI|VIIEGE|VICENTE|BEN|Defeat all foes in the final bout
+screen = top
+area = 100 90 255 115
+missing = Lv.*
+reason = Looked at on Dec 29: the label has it. The heading is not found while the label moves.
+
+[Words that the edge of the DS screen cuts]
+page = View E|^Ve$
+screen = low
+missing = View Al?|Hal
+reason = Looked at on Dec 29: "View Abilities" (Habilidades) is there, the DS shows only its beginning.
+
+[HP and MP on the roster page and in the Unit Menu]
+page = Item List|Inventaire
+screen = top
+area = 0 25 100 75
+missing = [0-9 ]+
+reason = Looked at on Dec 29: the card at the portrait has them. Its large figures are not always read.
+
+[Fold of the open book]
+page = ^[1l]$
+screen = top
+area = 140 4 156 24
+missing = [1l]
+reason = Looked at on Dec 29: no number, only the fold in the picture of the book before a battle.

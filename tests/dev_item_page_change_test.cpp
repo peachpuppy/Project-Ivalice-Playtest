@@ -177,10 +177,47 @@ static void test_colours_of_the_list_do_not_open_it() {
     CHECK(page.state.canvas != words && page.state.hits.pieces.empty());
 }
 
+static Canvas under_help(Canvas screen) {
+    item_info_picture::paint_area(screen, {4, 6, 248, 50}, viewer_item_cards::message_ground);
+    item_info_picture::paint_area(screen, {10, 12, 60, 6}, viewer_item_cards::light_letter);
+    return screen;
+}
+
+// Item Info with `marked` as its chosen ability before Help was opened.
+static ItemPage page_with_abilities(int marked) {
+    ItemPage page;
+    page.show(item_list);
+    page.show(item_list);
+    page.memory.set(is_away, rests);
+    show_softly(page, item_info_picture::item_info({{{30, 20}}, {{40}}}, marked));
+    CHECK(page.state.page == viewer_item_cards::Page::abilities);
+    return page;
+}
+
+// Up and Down choose another ability while Help is open: the mark on our page goes with the cursor.
+static void test_mark_follows_the_cursor_under_help() {
+    const Canvas first_marked = under_help(item_info_picture::item_info({{{30, 20}}, {{40}}}, 0));
+    const Canvas second_marked = under_help(item_info_picture::item_info({{{30, 20}}, {{40}}}, 1));
+    ItemPage page = page_with_abilities(0);
+    page.show(first_marked);
+    CHECK(page.state.page == viewer_item_cards::Page::help);
+    const Canvas before = page.state.canvas;
+    page.show(second_marked);
+    CHECK(page.state.page == viewer_item_cards::Page::help && page.state.canvas != before);
+
+    ItemPage opened_on_second = page_with_abilities(1);
+    opened_on_second.show(second_marked);
+    CHECK(page.state.canvas == opened_on_second.state.canvas);
+
+    page.show(first_marked);
+    CHECK(page.state.canvas == before);
+}
+
 int main() {
     test_words_and_abilities_change_softly();
     test_the_panel_beside_the_jobs_changes_softly();
     test_unreadable_picture_does_not_empty_the_page();
     test_colours_of_the_list_do_not_open_it();
+    test_mark_follows_the_cursor_under_help();
     std::puts("dev_item_page_change: PASS");
 }

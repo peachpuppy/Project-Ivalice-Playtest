@@ -2,6 +2,7 @@
 // Brings the cards of the shop, the Fitting Room, the Item List and the pages of a unit up to date. Both windows
 // (Windows and Linux) call update_merchant_cards() once for each picture of the game, and update_card_hold() after all
 // other cards. The order in update_merchant_cards() is the rule: the first page that is open closes the ones after it.
+// In a battle only the Item List can be up.
 //
 // The functions are templates because each window has its own `struct DevWindow`. Where the windows differ, they answer
 // through a member of the same name:
@@ -26,6 +27,23 @@ void close_shop_and_item_list(Window* window) {
     window->item_cards.reset();
 }
 
+template <class Window>
+void close_all_but_item_list(Window* window) {
+    window->shop_cards.reset();
+    window->fitting_cards.reset();
+    window->jobs_cards.reset();
+    window->party_equipment.reset();
+    window->selected_unit.reset();
+    window->ability_cards.reset();
+}
+
+// Of these menus the game can open only the Item List in a battle (X). But a battle has its own Unit Info, and the Set
+// Abilities card took View Abilities there for its page: it waited for rows that never came, and meanwhile the window
+// left the game's list out of the picture. A battle has pages of its own (dev_battle_unit_view.hpp).
+inline bool is_in_battle(const uint8_t* ram) {
+    return ram && viewer_hud::battle_phase(viewer_shop::Ram{ram}.u32(viewer_hud::battle_phase_addr)).known;
+}
+
 // One line for each change of what was read of Change Equipment and what its card made of it.
 template <class Window>
 void log_equipment(Window* window, uint64_t frame) {
@@ -42,23 +60,29 @@ void log_equipment(Window* window, uint64_t frame) {
                  static_cast<unsigned long long>(frame));
 }
 
+template <class Window>
+void update_item_list(Window* window, const uint32_t* upper, const uint32_t* lower, uint64_t frame) {
+    const uint32_t* paper = window->law_assets.menu_wood.data();
+    const auto& fitting = window->fitting;
+    const bool is_choosing_unit = fitting.active && fitting.unit_menu && fitting.unit.ok &&
+                                  fitting.step == viewer_fitting_room::Step::choose_unit;
+    window->item_cards.update(upper, lower, window->shop, &window->law_assets, paper, is_choosing_unit,
+                              window->guest_ram, frame);
+}
+
 // No other page of a unit is up: the Shop, the Item List, or else the Unit Menu.
 template <class Window>
 void update_shop_or_unit_menu(Window* window, const uint32_t* upper, const uint32_t* lower, const uint32_t* wide,
                               uint64_t frame) {
     const int wide_width = static_cast<int>(window->wide_w);
-    const uint32_t* paper = window->system_paper.empty() ? nullptr : window->system_paper.data();
-    const auto& fitting = window->fitting;
-    if (fitting.tracking) {
+    if (window->fitting.tracking) {
         window->shop_cards.reset();
     } else {
         window->shop_cards.update(upper, lower, wide, wide_width, window->shop, window->law_assets,
                                   window->guest_ram, shows_bare_scene(window), frame);
     }
-    const bool is_choosing_unit = fitting.active && fitting.unit_menu && fitting.unit.ok &&
-                                  fitting.step == viewer_fitting_room::Step::choose_unit;
-    auto& items = window->item_cards;
-    items.update(upper, lower, window->shop, &window->law_assets, paper, is_choosing_unit, window->guest_ram, frame);
+    update_item_list(window, upper, lower, frame);
+    const auto& items = window->item_cards;
     const bool has_other_card =
         window->shop_cards.visible || items.visible || items.native_pair || items.hold_previous_parent;
     if (has_other_card) {
@@ -76,22 +100,25 @@ template <class Window>
 void update_merchant_cards(Window* window, const uint32_t* upper, const uint32_t* lower, const uint32_t* wide,
                            uint64_t frame) {
     const int wide_width = static_cast<int>(window->wide_w);
-    const uint32_t* paper = window->system_paper.empty() ? nullptr : window->system_paper.data();
+    const uint32_t* paper = window->law_assets.menu_wood.data();
     const auto update_unit_card = [&](auto& card) {
         card.update(upper, lower, wide, wide_width, window->fitting, window->law_assets, window->icon_memory,
                     window->guest_ram);
     };
-    if (frame < window->frames) { // a save state was loaded
-        close_shop_and_item_list(window);
-        window->fitting_cards.reset();
-        window->jobs_cards.reset();
-        window->party_equipment.reset();
-        window->selected_unit.reset();
-        window->ability_cards.reset();
+    const bool is_battle = is_in_battle(window->guest_ram);
+    const bool was_state_loaded = frame < window->frames;
+    if (is_battle || was_state_loaded) {
+        close_all_but_item_list(window);
+    }
+    if (was_state_loaded) {
+        window->item_cards.reset();
+    }
+    if (is_battle) {
+        update_item_list(window, upper, lower, frame);
+        return;
     }
 
-    const bool is_fitting_room =
-        viewer_fitting_cards::guest_owner(window->guest_ram, window->fitting_cards.visible, upper, lower);
+    const bool is_fitting_room = window->fitting_cards.is_in_room(window->guest_ram, upper, lower, frame);
     window->fitting_room_owner = is_fitting_room;
     window->fitting_cards.update(upper, lower, wide, wide_width, window->fitting, window->law_assets,
                                  window->icon_memory, is_fitting_room, window->guest_ram, paper, frame);
@@ -168,7 +195,7 @@ void update_card_hold(Window* window, uint64_t frame) {
         window->held_card.clear();
     }
     window->held_family = window->held_card.empty() ? Family::none : next;
-    if (!window->wide_mode) {
+    if (!hud_mode(window)) {
         return;
     }
 

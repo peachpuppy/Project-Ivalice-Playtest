@@ -309,7 +309,7 @@ struct Card {
     bool visible=false;
     int level=16;        // brightness of the shown panel (16 = full, 0 = black)
     int rows=0;          // rows on the page last read
-    int full_rows=0;     // rows on this visit's last full-brightness page (kept through fades)
+    int full_rows=0;     // rows on the last full-brightness page (kept while it fades out; 0: none since black)
     void reset(){visible=false;canvas.clear();hits.pieces.clear();level=16;rows=0;full_rows=0;}
     // Once per game frame while the window shows the Auction House. The panel is read from the house page at its
     // current brightness; while the upper screen shows something else, the last panel stays (black when the lower
@@ -317,13 +317,17 @@ struct Card {
     void update(Screen upper,Screen lower){
         if(!upper || !lower){reset();return;}
         int k=page_level(upper);
-        if(k==0 && visible && faint_page(upper))k=1; // the fade's last step (see faint_page)
+        if(k==0 && visible && full_rows>0 && faint_page(upper))k=1; // the fade's last step (see faint_page)
         if(k>0){
             if(k>=16)full_rows=viewer_auction::rows(upper);
             paint_panel(canvas,upper,k,full_rows);level=k;
             rows=k>=16?full_rows:full_rows>0?full_rows:rows_at(upper);
         }else if(canvas.empty()){visible=false;hits.pieces.clear();return;}
-        else if(viewer_hud::faded_out(lower) && level!=0){std::fill(canvas.begin(),canvas.end(),0u);level=0;}
+        else if(viewer_hud::faded_out(lower) && level!=0){
+            std::fill(canvas.begin(),canvas.end(),0u);
+            level=0;
+            full_rows=0; // the page that comes out of the black may list another number of rows
+        }
         for(int y=0;y<192;++y)std::copy_n(lower+y*256,256,canvas.begin()+(arena_y+y)*width+arena_x);
         hits.pieces.clear();
         if(level==16)hits.map({0,0,256,192},arena_x,arena_y);

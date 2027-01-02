@@ -38,11 +38,14 @@ struct FakePage {
     bool between = false;
     bool page = false;
     bool is_room_only = false;
+    bool bare = false;
     int above = 0;
+    bool list_moving = false;
     Canvas canvas = full_canvas();
     viewer_clan::Layout hits;
 
     const Canvas& picture() const { return canvas; }
+    bool needs_bare_scene() const { return false; }
 };
 
 struct FakeFitting : FakePage {
@@ -59,9 +62,19 @@ struct FakeMessages {
     bool has_unreadable_message() const { return is_unreadable; }
 };
 
+// Unit Info in a battle (dev_battle_unit_view.hpp).
+struct FakeBattleUnit {
+    bool is_open = false;
+    bool is_shown = false;
+    bool native_pair = false;
+
+    bool is_visible() const { return is_shown; }
+    void forget() { *this = {}; }
+};
+
 struct FakeWindow {
+    FakeBattleUnit battle_unit;
     viewer_layout::Options layout{};
-    bool wide_mode = true;
     unsigned wide_w = 384;
     int frame_presented = 0;
     const uint8_t* guest_ram = nullptr;
@@ -75,7 +88,6 @@ struct FakeWindow {
     bool has_doubt = false;
     bool has_last_picture() const { return is_picture_up; }
 
-    bool clan_menu_prototype = true;
     viewer_system_transition::Page system_page = viewer_system_transition::Page::none;
     Canvas system_canvas = full_canvas();
     viewer_clan::Layout system_hits;
@@ -90,7 +102,6 @@ struct FakeWindow {
     FakePage shop_cards, item_cards, selected_unit, trials_card, house_card, plain_roster, pub_cards, new_item;
     FakeFitting fitting_cards;
 
-    bool shop_panel = false;
     bool fitting_room_owner = false;
     struct {
         bool active = false;
@@ -152,6 +163,15 @@ void test_a_page_can_ask_for_both_ds_screens() {
     CHECK(classic_view(&window) && !shows_both_screens(&window) && still_picture(&window));
 }
 
+// Clan Trials gliding to its place or away is a page, not the bare scene, whatever comes next under it.
+void test_a_gliding_trials_page_is_a_page() {
+    FakeWindow window;
+    window.trials_movement.movement.is_on = true;
+    CHECK(shown_view(&window) == (viewer_last_step::View{Kind::card, Page::trials, false}));
+    window.pub_cards.visible = true;
+    CHECK(shown_view(&window) == (viewer_last_step::View{Kind::card, Page::trials, false}));
+}
+
 void test_card_without_a_picture_is_not_shown() {
     FakeWindow window;
     window.jobs_cards.visible = true;
@@ -183,7 +203,6 @@ void test_nothing_stays_after_a_soft_reset() {
 // The kept picture of a shop takes no clicks. The test switch makes the ready card drop out.
 void test_shop_keeps_its_picture_when_the_card_drops_out() {
     FakeWindow window;
-    window.shop_panel = true;
     window.shop.active = true;
     window.shop.visit.list = 1;
     window.shop_cards.visible = true;
@@ -203,13 +222,117 @@ void test_message_lies_over_the_card() {
     CHECK(page_view(&window).canvas == &window.jobs_cards.canvas);
 }
 
+// The game's memory in a battle, with or without its Item List.
+class BattleMemory {
+public:
+    BattleMemory() { write_word(battle_word, turn_in_battle); }
+
+    const uint8_t* data() const { return bytes_.data(); }
+
+    void write_word(uint32_t address, uint32_t value) {
+        for (int byte = 0; byte < 4; ++byte) {
+            bytes_[address - viewer_shop::ram_base + byte] = static_cast<uint8_t>(value >> (8 * byte));
+        }
+    }
+
+    void open_item_list() {
+        constexpr uint32_t list_kind = 0x02139d68, at_rest = 7;
+        write_word(viewer_unit_pages::item_use, 2);
+        write_word(viewer_parts::list, list_object);
+        write_word(viewer_parts::list_count, 1);
+        write_word(list_object, list_kind);
+        write_word(list_object + 0x78, at_rest);
+    }
+
+    void end_battle() { write_word(battle_word, 0); }
+
+    static constexpr uint32_t list_object = 0x02030000;
+
+private:
+    static constexpr uint32_t battle_word = 0x0212ee24, turn_in_battle = 0x01000002;
+    std::vector<uint8_t> bytes_ = std::vector<uint8_t>(viewer_shop::ram_size);
+};
+
+// The Item List comes and goes over the live field. Its page is then a layer, and the field is drawn without the game's
+// own list and signs. At rest it is a card for the whole window, as in the Unit Menu.
+void test_item_list_slides_over_a_battle() {
+    BattleMemory memory;
+    memory.open_item_list();
+    FakeWindow window;
+    window.guest_ram = memory.data();
+    window.item_cards.visible = true;
+    CHECK(menu_view(&window).canvas == &window.item_cards.canvas && !item_list_sliding(&window));
+    CHECK(!wants_bare_scene(&window)); // each of those pictures costs a second drawing of the field
+    window.item_cards.list_moving = true;
+    CHECK(wants_bare_scene(&window) && menu_view(&window).canvas == &window.item_cards.canvas);
+
+    constexpr int rows_gone = 97;
+    CHECK(window.unit_view.slide_over_field(window.item_cards.canvas, 0, rows_gone, true));
+    CHECK(item_list_sliding(&window) && !menu_view(&window).canvas);
+    CHECK(shown_view(&window) == (viewer_last_step::View{Kind::card, Page::items, false}));
+    CHECK(!moves_edge_pieces(&window)); // the game's list is still open
+
+    window.layout.info = true; // the two DS screens
+    CHECK(!item_list_sliding(&window) && !wants_bare_scene(&window));
+    window.layout.info = false;
+    memory.end_battle(); // the Unit Menu's list, over the roster
+    CHECK(!wants_bare_scene(&window));
+}
+
+// The runtime moves the game's pieces from the DS screen's edges to those of the 16:9 picture. In a battle that is right
+// behind Unit Info, which lies over the field, and wrong behind the Item List, which covers the field and reads them.
+void test_edge_pieces_in_a_battle() {
+    BattleMemory memory;
+    FakeWindow window;
+    window.guest_ram = memory.data();
+    window.hud.battle_open = true;
+    CHECK(moves_edge_pieces(&window)); // the field with its commands
+
+    window.selected_unit.visible = true; // Unit Info
+    CHECK(moves_edge_pieces(&window));
+    window.selected_unit.visible = false;
+
+    window.battle_unit.is_open = true; // Unit Info over the field: its pages are read from the DS places
+    CHECK(!moves_edge_pieces(&window));
+    window.battle_unit.forget();
+    CHECK(moves_edge_pieces(&window));
+
+    memory.open_item_list();
+    CHECK(!moves_edge_pieces(&window)); // our page is not up yet, but it looks for the list at its DS place
+    window.item_cards.visible = true;
+    CHECK(!moves_edge_pieces(&window));
+
+    // Item Info: the list has gone from the screen, but it is still open.
+    constexpr uint32_t left_behind = 3;
+    memory.write_word(BattleMemory::list_object + 0x78, left_behind);
+    CHECK(!moves_edge_pieces(&window));
+
+    // After B our page stays until the battle can be seen again. Its pieces must be in their places by then.
+    memory.write_word(viewer_parts::list, 0);
+    CHECK(moves_edge_pieces(&window));
+}
+
+// The pages of a battle's Unit Info leave the live field in view. Standard shows the two DS screens instead.
+void test_battle_unit_info_lies_over_the_field() {
+    FakeWindow window;
+    CHECK(!battle_unit_view(&window));
+    window.battle_unit.is_shown = true;
+    CHECK(battle_unit_view(&window));
+    window.layout.info = true;
+    CHECK(!battle_unit_view(&window));
+}
+
 } // namespace
 
 int main() {
+    test_battle_unit_info_lies_over_the_field();
+    test_edge_pieces_in_a_battle();
+    test_item_list_slides_over_a_battle();
     test_no_page_shows_the_scene();
     test_pages_cover_each_other_in_a_fixed_order();
     test_no_card_beside_the_two_ds_screens();
     test_a_page_can_ask_for_both_ds_screens();
+    test_a_gliding_trials_page_is_a_page();
     test_card_without_a_picture_is_not_shown();
     test_last_picture_stays_while_a_menu_opens();
     test_nothing_stays_after_a_soft_reset();

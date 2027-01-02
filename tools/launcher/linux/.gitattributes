@@ -1,0 +1,2 @@
+# A desktop entry with Windows line ends does not start anything on Linux.
+*.desktop text eol=lf

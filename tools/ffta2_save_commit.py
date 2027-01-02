@@ -30,11 +30,48 @@ def _has_directory_checksum(block):
     return unpack_from('<I', block)[0] == checksum
 
 
+def is_whole_save(data):
+    """False when neither of the two lists of saves has its checksum right.
+
+    The game rewrites one list at a time, so one of them is right even after a write that was cut off. Without either,
+    the game cannot find any save: the file is damaged or was not made by the game."""
+    return len(data) == EEPROM_SIZE and any(
+        _has_directory_checksum(data[base:base + DIRECTORY_SIZE]) for base in (0, DIRECTORY_SIZE))
+
+
+def has_damaged_list(data):
+    """True when one of the two lists of saves is damaged, or both. The game needs only the newer one."""
+    return len(data) == EEPROM_SIZE and not all(
+        _has_directory_checksum(data[base:base + DIRECTORY_SIZE]) for base in (0, DIRECTORY_SIZE))
+
+
 def _directory_valid(block):
     """Match the original directory signature, game checksum and scratch entry."""
     return (len(block) == DIRECTORY_SIZE and block[12:44] == DIRECTORY_SIGNATURE
             and _has_directory_checksum(block)
             and any(block[i + 5] for i in range(ENTRY_SIZE, DIRECTORY_SIZE, ENTRY_SIZE)))
+
+
+def _newer_directory(data):
+    """Which of the two lists of saves the game takes when both are whole: 0 or 1."""
+    first = unpack_from('<I', data, 4)[0]
+    second = unpack_from('<I', data, DIRECTORY_SIZE + 4)[0]
+    return 0 if first > second else 1  # Original tie handling selects copy 1.
+
+
+def has_lost_last_save(data, copy):
+    """True when the newer list of saves is damaged in `data`, but whole in `copy`, and the older one is the same.
+
+    The game then takes the older list and goes back to the save before, without a word. The bytes of `data` alone do
+    not prove that: which list is newer is written in the lists themselves, and a damaged one can also belong to a save
+    that was cut off and never counted."""
+    if len(data) != EEPROM_SIZE or len(copy) != EEPROM_SIZE:
+        return False
+    newer = _newer_directory(copy) * DIRECTORY_SIZE
+    older = DIRECTORY_SIZE - newer
+    return (data[older:older + DIRECTORY_SIZE] == copy[older:older + DIRECTORY_SIZE]
+            and _directory_valid(copy[newer:newer + DIRECTORY_SIZE])
+            and not _directory_valid(data[newer:newer + DIRECTORY_SIZE]))
 
 
 def _recognized_directories(data):
@@ -93,9 +130,7 @@ def only_uncommitted_changes(before, after):
         return not any(_directory_valid(after[base:base + DIRECTORY_SIZE]) for base in (0, DIRECTORY_SIZE))
     if not _recognized_directories(before):
         return False
-    first = unpack_from('<I', before, 4)[0]
-    second = unpack_from('<I', before, DIRECTORY_SIZE + 4)[0]
-    index = 0 if first > second else 1  # Original tie handling selects copy 1.
+    index = _newer_directory(before)
     base = index * DIRECTORY_SIZE
     selected = before[base:base + DIRECTORY_SIZE]
     if not _directory_valid(selected):

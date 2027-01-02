@@ -1,6 +1,7 @@
 """How tools/build_from_rom.py and tools/build_private_dev_boot.py compile the ARM9 body on Linux:
 as the recipe's equal parts with several compilers at once, plus the "still compiling" line.
 Mocked compiler and authored text only: no ROM, no generated game code, nothing is compiled."""
+import gc
 import io
 import json
 import os
@@ -13,6 +14,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
+import weakref
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,8 +28,8 @@ from dev_boot_build_inputs import prepared_build_inputs  # noqa: E402
 class RecipeArchive(unittest.TestCase):
     def test_one_read_and_no_rewind(self):
         files = {'a.txt': b'first', 'b.txt': b'second', 'empty.txt': b''}
-        archive = B.R.deterministic_tar(files)
-        manifest = {'archive': 'sample.tar.xz', 'archive_sha256': B.R.sha256(archive),
+        archive = B.tester_recipe.deterministic_tar(files)
+        manifest = {'archive': 'sample.tar.xz', 'archive_sha256': B.tester_recipe.sha256(archive),
                     'files': {name: {'kind': 'text'} for name in files},
                     'banks': []}
         # A forward-only reader catches a second pass even when the entire test archive fits in memory.
@@ -38,16 +40,16 @@ class RecipeArchive(unittest.TestCase):
         read.assert_called_once()
 
     def test_bad_digest_stops_before_decompression(self):
-        manifest = {'archive': 'sample.tar.xz', 'archive_sha256': B.R.sha256(b'expected')}
-        with patch.object(Path, 'read_bytes', return_value=b'changed'), patch.object(B.R, 'read_tar') as unpack:
+        manifest = {'archive': 'sample.tar.xz', 'archive_sha256': B.tester_recipe.sha256(b'expected')}
+        with patch.object(Path, 'read_bytes', return_value=b'changed'), patch.object(B.tester_recipe, 'read_tar') as unpack:
             with self.assertRaisesRegex(SystemExit, 'recipe archive differs from its manifest'):
                 B.read_recipe_archive(Path('recipe'), manifest)
         unpack.assert_not_called()
 
     def test_later_member_still_requires_a_plain_file_name(self):
-        archive = B.R.deterministic_tar({'a.txt': b'first', 'folder/b.txt': b'second'})
+        archive = B.tester_recipe.deterministic_tar({'a.txt': b'first', 'folder/b.txt': b'second'})
         with self.assertRaisesRegex(ValueError, 'unexpected recipe archive member'):
-            B.R.read_tar(archive)
+            B.tester_recipe.read_tar(archive)
 
     def test_duplicate_name_cannot_replace_an_earlier_file(self):
         buffer = io.BytesIO()
@@ -57,12 +59,12 @@ class RecipeArchive(unittest.TestCase):
                 info.size = len(content)
                 tar.addfile(info, io.BytesIO(content))
         with self.assertRaisesRegex(ValueError, 'duplicate recipe archive member'):
-            B.R.read_tar(buffer.getvalue())
+            B.tester_recipe.read_tar(buffer.getvalue())
 
     def test_invalid_flat_member_names(self):
         for name in ('C:sample.txt', 'sample.txt:note', 'file.', 'file ', 'line\nbreak'):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'unexpected recipe archive member'):
-                B.R.read_tar(B.R.deterministic_tar({name: b''}))
+                B.tester_recipe.read_tar(B.tester_recipe.deterministic_tar({name: b''}))
 
     def test_archive_contains_exactly_text_and_referenced_patches(self):
         manifest = {'archive': 'sample.tar.xz',
@@ -70,9 +72,9 @@ class RecipeArchive(unittest.TestCase):
                     'banks': [{'files': {'a.c': {'patch': 'a.patch.json'}}}]}
 
         def read(files):
-            data = B.R.deterministic_tar(files)
+            data = B.tester_recipe.deterministic_tar(files)
             with patch.object(Path, 'read_bytes', return_value=data):
-                return B.read_recipe_archive(Path('recipe'), dict(manifest, archive_sha256=B.R.sha256(data)))
+                return B.read_recipe_archive(Path('recipe'), dict(manifest, archive_sha256=B.tester_recipe.sha256(data)))
 
         exact = {'a.txt': b'first', 'a.patch.json': b'[]'}
         self.assertEqual(read(exact), exact)
@@ -94,32 +96,59 @@ class CachedTranslation(unittest.TestCase):
         self.rom.write_bytes(b'input')
         self.outputs = {'unit.c': b'int run(void) { return 1; }', 'unit.h': b'int run(void);'}
         self.bank = {'bank': 'unit', 'files': dict.fromkeys(self.outputs, {}), 'config': 'options', 'bin': 'input'}
-        files = {'input': {'kind': 'rom', 'offset': 0, 'length': 5, 'sha256': B.R.sha256(b'input')},
-                 'options': {'kind': 'text', 'sha256': B.R.sha256(b'options')}}
+        files = {'input': {'kind': 'rom', 'offset': 0, 'length': 5, 'sha256': B.tester_recipe.sha256(b'input')},
+                 'options': {'kind': 'text', 'sha256': B.tester_recipe.sha256(b'options')}}
         for name, data in self.outputs.items():
             (self.source / name).write_bytes(data)
-            files[name] = {'kind': 'translate', 'bank': 'unit', 'sha256': B.R.sha256(data)}
+            files[name] = {'kind': 'translate', 'bank': 'unit', 'sha256': B.tester_recipe.sha256(data)}
         self.manifest = {'pre_package': 'before', 'package': 'after', 'files': files, 'banks': [self.bank],
                          'stitch': {'counts': [], 'options': []}, 'stitched': {}}
 
-    def prepare(self):
+    def prepare(self, translator=None, before_stitch=None):
         def stitch(command, **options):
+            if before_stitch is not None:
+                before_stitch()
             source = Path(command[command.index('--package') + 1])
             target = Path(command[command.index('--out') + 1])
             shutil.copytree(source, target)
             return SimpleNamespace(returncode=0)
 
-        with patch.object(B.R, 'load_manifest', return_value=self.manifest), \
+        with patch.object(B.tester_recipe, 'load_manifest', return_value=self.manifest), \
              patch.object(B, 'read_recipe_archive', return_value={'options': b'options'}), \
-             patch.object(B.R, 'verify_rom', return_value=b'') as verify, patch.object(B, 'say'), \
-             patch.object(B, 'translate', return_value=self.outputs) as translate, \
-             patch.object(B.subprocess, 'run', side_effect=stitch):
+             patch.object(B.tester_recipe, 'verify_rom', return_value=b'') as verify, patch.object(B, 'say'), \
+             patch.object(B, 'translate', return_value=self.outputs, side_effect=translator) as translate, \
+             patch.object(B, 'run_in_background', side_effect=stitch):
             _, final = B.regenerate(self.root, self.rom, self.root, Path('translator'), self.root / 'out',
                                     1, cached_source=self.source)
         self.assertEqual(verify.call_count, 2)
         for name, data in self.outputs.items():
             self.assertEqual((final / name).read_bytes(), data)
         return translate.call_count
+
+    def test_translation_buffers_are_released_before_stitching(self):
+        class Buffer(bytearray):
+            pass
+
+        references = []
+
+        def translate(*args):
+            outputs = {name: Buffer(data) for name, data in self.outputs.items()}
+            references.extend(weakref.ref(data) for data in outputs.values())
+            return outputs
+
+        def check_buffers():
+            gc.collect()
+            self.assertEqual(len(references), len(self.outputs))
+            self.assertTrue(all(reference() is None for reference in references))
+
+        (self.source / 'unit.h').write_bytes(b'stale')
+        self.assertEqual(self.prepare(translate, check_buffers), 1)
+
+    def test_bad_translator_output_stops_before_stitching(self):
+        (self.source / 'unit.h').write_bytes(b'stale')
+        with self.assertRaisesRegex(SystemExit, 'MISMATCH unit.h'):
+            self.prepare(lambda *args: {**self.outputs, 'unit.h': b'wrong'},
+                         lambda: self.fail('stitching started with an unchecked bank'))
 
     def test_exact_translation_needs_no_translator_and_uses_independent_files(self):
         self.assertEqual(self.prepare(), 0)
@@ -159,6 +188,23 @@ class CompileCommand(unittest.TestCase):
                               split_banks=banks)
         return seen[0]
 
+    def test_failed_cmake_only_names_the_log_that_exists(self):
+        for linux in (True, False):
+            with self.subTest(linux=linux), tempfile.TemporaryDirectory() as temporary, \
+                 patch.object(B, 'run_with_heartbeat', return_value=1), patch.object(B, 'say'):
+                final = Path(temporary) / 'café & setup' / 'startup-synthetic'
+                output = final / 'native-build-01'
+                output.mkdir(parents=True)
+                for name in (None, 'configure.log', 'build.log'):
+                    if name:
+                        (output / name).write_text('private diagnostic')
+                    with self.subTest(log=name):
+                        with self.assertRaises(SystemExit) as stopped:
+                            B.compile_package(final.parent, final, Path('source'), linux=linux)
+                        expected = ('See native-build-01/' + name if name else
+                                    'Check the earlier Setup output for the cause.')
+                        self.assertEqual(str(stopped.exception), 'compile failed. ' + expected)
+
     def test_linux_passes_each_split_copy_bank(self):
         command = self.command(True, 16, 16, ['copy_cpu0_244=9', 'copy_cpu0_240=7'])
         at = [i for i, x in enumerate(command) if x == '--split-bank']
@@ -170,6 +216,7 @@ class CompileCommand(unittest.TestCase):
         self.assertEqual(command[command.index('--jobs') + 1], '16')
         self.assertEqual(command[command.index('--cpu0-parts') + 1], '16')
         self.assertIn('--generated-opt=-O1', command)
+        self.assertIn('--light-rows', command)
 
     def test_linux_without_a_split_recipe_keeps_the_one_file(self):
         command = self.command(True, 4, 0)
@@ -178,7 +225,7 @@ class CompileCommand(unittest.TestCase):
 
     def test_windows_developer_route_is_unchanged(self):
         command = self.command(False, 16, 16, ['copy_cpu0_244=9'])
-        self.assertFalse([x for x in command if x.startswith('--generated-opt')])
+        self.assertFalse([x for x in command if x.startswith(('--generated-opt', '--light-rows'))])
         for flag in ('--sdl-window', '--jobs', '--cpu0-parts', '--split-bank'):
             self.assertNotIn(flag, command)
 
@@ -261,7 +308,8 @@ class VersionChange(unittest.TestCase):
         self.said.clear()
         self.setup_version(['copy_cpu0_1'])
         self.assertEqual({path.name: path.stat().st_mtime_ns for path in self.mirror.iterdir()}, times)
-        self.assertEqual([line for line in self.said if 'removed' in line or 'scratch' in line], [])
+        changes = ('setup cache: removed', 'setup cache: starting from scratch')
+        self.assertEqual([line for line in self.said if line.startswith(changes)], [])
 
     def test_something_unknown_in_the_copy_starts_the_cache_afresh(self):
         self.setup_version(['copy_cpu0_1'])
@@ -273,7 +321,7 @@ class VersionChange(unittest.TestCase):
         self.assertEqual(sum('starting from scratch' in line for line in self.said), 1)
         self.said.clear()
         self.setup_version(['copy_cpu0_1'])  # and is used again after that
-        self.assertFalse([line for line in self.said if 'scratch' in line])
+        self.assertFalse([line for line in self.said if 'starting from scratch' in line])
 
     def test_a_linked_work_folder_is_refused_and_not_followed(self):
         self.setup_version(['copy_cpu0_1'])
@@ -292,6 +340,26 @@ class VersionChange(unittest.TestCase):
 @unittest.skipIf(os.name == 'nt' or not shutil.which('bash'), 'setup.sh runs on Linux')
 class StoppedSetup(unittest.TestCase):
     """What the player reads when Setup stops (why_stopped in tools/launcher/linux/setup.sh)."""
+    def test_sudo_is_refused_before_anything_is_written(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shutil.copy(ROOT / 'tools/launcher/linux/setup.sh', root / 'setup.sh')
+            (root / 'bin').mkdir()
+            fake = root / 'bin' / 'id'
+            fake.write_text('#!/bin/sh\necho 0\n')
+            fake.chmod(0o755)
+            before = tree(root)
+            path = str(root / 'bin') + os.pathsep + os.environ['PATH']
+
+            def run(sudo_uid):
+                return subprocess.run(['bash', str(root / 'setup.sh'), '--check'], capture_output=True, text=True,
+                                      env=dict(os.environ, PATH=path, SUDO_UID=sudo_uid))
+            refused = run('1000')
+            self.assertEqual(refused.returncode, 7)
+            self.assertIn('Please run ./setup.sh without sudo. Nothing was changed.', refused.stdout)
+            self.assertNotIn('without sudo', run('0').stdout)  # a computer that is only used as root
+            self.assertEqual(tree(root), before)
+
     def test_full_compiler_counter_does_not_announce_linking(self):
         script = (ROOT / 'tools/launcher/linux/setup.sh').read_text()
         start = script.index('while kill -0 "$BUILDER"')
@@ -353,12 +421,15 @@ echo "$elapsed"
                                     check=True, capture_output=True, text=True)
             self.assertEqual(int(result.stdout), min(runtime, 20))
 
-    def reason(self, log, compile='', ours=True, cache=True, code=1, work=()):
+    def reason(self, log, compile='', ours=True, cache=True, code=1, work=(), configure=None):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             label = root / 'build' / 'DevBoot' / 'startup-1' / 'native-build-01'
             label.mkdir(parents=True)
-            (label / 'build.log').write_text(compile)
+            if configure is not None:
+                (label / 'configure.log').write_text(configure)
+            if compile is not None:
+                (label / 'build.log').write_text(compile)
             (root / 'log').write_text(log)
             (root / 'cache').mkdir()
             if ours:
@@ -373,6 +444,23 @@ echo "$elapsed"
                                      str(root / 'cache') if cache else '', str(code)], capture_output=True, text=True)
             self.assertEqual((result.returncode, result.stderr), (0, ''))
             return result.stdout.replace(str(root), 'ROOT')
+
+    def test_missing_source_stops_at_configuration(self):
+        config = 'CMake Error at /private/path/CMakeLists.txt:68:\n  Cannot find source file:\n  tests/example.cpp\n'
+        text = self.reason('compile failed. See native-build-01/configure.log\n', compile=None, configure=config)
+        self.assertIn('configure.log', text)
+        self.assertIn('complete package', text)
+        for private in ('build.log', '/private/path', 'ROOT/cache'):
+            self.assertNotIn(private, text)
+        full = self.reason('No space left on device\n', compile=None, configure=config)
+        self.assertIn('the disk is full', full)
+        self.assertNotIn('configure.log', full)
+
+    def test_configuration_diagnostic_does_not_depend_on_cmake_wording(self):
+        text = self.reason('failed', compile=None, configure='Fehler: /private/path')
+        self.assertIn('configure.log', text)
+        self.assertNotIn('/private/path', text)
+        self.assertNotIn('ROOT/cache', text)
 
     def test_the_reason_and_what_to_do(self):
         text = self.reason('Traceback (most recent call last):\nValueError: missing current prepared build input: a.h\n'
@@ -415,6 +503,50 @@ echo continued
                                     check=True, text=True, capture_output=True)
             self.assertEqual('Space warning:' in result.stdout, available in ('0', '9765624'))
             self.assertTrue(result.stdout.endswith('continued\n'))
+
+    def test_cache_space_warning_only_on_another_drive(self):
+        script = (ROOT / 'tools/launcher/linux/setup.sh').read_text()
+        start = script.index('warn_if_low_space() {')
+        function = script[start:script.index('\n}\n', start) + 3]
+        selection = script[script.index('CACHE="${XDG_CACHE_HOME'):script.index('CACHEVOL=')]
+        harness = """
+say() { echo "$*"; }
+device=$1
+free=$2
+IVALICE_SETUP_CACHE=$3
+ROOT='/install here'
+GAME="$ROOT/game"
+XDG_CACHE_HOME='/cache here'
+ARGS=()
+grep() { return 0; }
+mkdir() { [[ "$device" != unwritable ]]; }
+stat() {
+    [[ "$device" != unavailable ]] || return 1
+    case "$4" in
+        '/install here') echo 12 ;;
+        '/cache here/project-ivalice/setup') echo "$device" ;;
+        *) return 1 ;;
+    esac
+}
+df() {
+    [[ "$3" == '/cache here/project-ivalice/setup' && "$free" != unavailable ]] || return 1
+    echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'
+    echo "cache 20000000 10 $free 1% /cache here"
+}
+"""
+        command = function + harness + selection + 'echo continued "${#ARGS[@]}"'
+        for device, free, mode, warning in [
+            ('12', '0', 'on', False), ('13', '3906249', 'on', True), ('13', '3906250', 'on', False),
+            ('unavailable', '0', 'on', False), ('13', 'unavailable', 'on', False), ('13', 'unknown', 'on', False),
+            ('13', '0', 'off', False), ('unwritable', '0', 'on', False),
+        ]:
+            with self.subTest(device=device, free=free, mode=mode):
+                result = subprocess.run(['bash', '-euo', 'pipefail', '-c', command, 'test', device, free, mode],
+                                        check=True, text=True, capture_output=True)
+                self.assertEqual('Space warning:' in result.stdout, warning)
+                self.assertEqual('IVALICE_SETUP_CACHE=off' in result.stdout, warning)
+                arguments = 0 if mode == 'off' or device == 'unwritable' else 2
+                self.assertTrue(result.stdout.endswith(f'continued {arguments}\n'))
 
     def test_a_build_stopped_from_outside(self):
         outside = 'Reason: the build was stopped from outside.'
@@ -795,7 +927,7 @@ class Heartbeat(unittest.TestCase):
 
 
 class CMakeOptions(unittest.TestCase):
-    def build(self, extra, parts_present=True, bank_parts=0):
+    def build(self, extra, parts_present=True, bank_parts=0, fail_at=None):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / 'DevBoot'; root.mkdir()
             package = root / 'startup-authored'; package.mkdir()
@@ -814,6 +946,8 @@ class CMakeOptions(unittest.TestCase):
 
             def compile(command, **kwargs):
                 commands.append(command)
+                if fail_at and Path(kwargs['stdout'].name).name == fail_at:
+                    return SimpleNamespace(returncode=3)
                 if '--build' in command:
                     build = Path(command[command.index('--build') + 1])
                     executable = build / ('Debug/ivalice_dev_boot.exe' if os.name == 'nt' else 'ivalice_dev_boot')
@@ -827,9 +961,19 @@ class CMakeOptions(unittest.TestCase):
                  patch.object(builder, 'video_identity', return_value=mock), \
                  patch.object(builder, 'soft3d_identity', return_value=mock), \
                  patch.object(builder.subprocess, 'run', side_effect=compile):
+                if fail_at:
+                    self.assertEqual(builder.main(), 3)
+                    self.assertTrue((package / 'native-build-01' / fail_at).is_file())
+                    return
                 self.assertEqual(builder.main(), 0)
             record = json.loads((package / 'native-build-01' / 'build.json').read_text())
             return commands[-2], commands[-1], record
+
+    def test_builder_names_the_failed_stage_log(self):
+        for name in ('configure.log', 'build.log'):
+            with self.subTest(stage=name), patch('sys.stdout', io.StringIO()) as output:
+                self.build([], fail_at=name)
+                self.assertIn('See ' + name + ' in the build folder.', output.getvalue())
 
     def test_default_is_the_one_file_and_two_jobs(self):
         configure, build, record = self.build([])
@@ -845,6 +989,12 @@ class CMakeOptions(unittest.TestCase):
         configure, _, record = self.build(['--generated-opt=-O1'])
         self.assertIn('-DIVALICE_DEV_BOOT_GENERATED_OPT:STRING=-O1', configure)
         self.assertEqual(record['generated_opt'], '-O1')
+
+    def test_light_rows_reach_cmake(self):
+        for extra, wanted in ([], 'OFF'), (['--light-rows'], 'ON'):
+            configure, _, record = self.build(extra)
+            self.assertIn('-DIVALICE_DEV_BOOT_LIGHT_ROWS=' + wanted, configure)
+            self.assertEqual('light_rows' in record, bool(extra))
 
     def test_split_copy_banks_reach_cmake(self):
         configure, _, record = self.build(['--split-bank', 'copy_cpu0_244=3'], bank_parts=3)

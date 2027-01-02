@@ -1,0 +1,12 @@
+# You see this text instead of Setup?
+#   1. Extract the whole archive, if you have not yet.
+#   2. Double-click "Project Ivalice Setup" in the extracted folder.
+#   3. Choose "Launch", not "Open".
+
+[Desktop Entry]
+Type=Application
+Name=Project Ivalice Setup
+Comment=Builds the game from your own copy
+Exec=bash -c "cd \\"\\$(dirname \\"\\$0\\")\\"; [ -f setup.sh ] || exec kdialog --error \\"Please extract the whole archive first. Then open this file in the extracted folder.\\"; exec bash setup.sh --window" %k
+Icon=system-software-install
+Terminal=false

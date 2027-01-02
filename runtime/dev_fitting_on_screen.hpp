@@ -14,9 +14,11 @@ struct GamePicture {
     const viewer_law::Assets& assets;
     const uint8_t* ram;
     const uint32_t* parchment;
-    const viewer_shop::IconMemory& icons; // the colours of the items' icons seen so far
+    uint64_t frame = 0; // the picture's number, for saved states; 0: none
 
     viewer_shop::Ram memory() const { return {ram}; }
+
+    SlotsPanel slots_panel() const { return {lower, ram}; }
 };
 
 struct RoomOnScreen {
@@ -53,9 +55,10 @@ inline RoomOnScreen read_room(const GamePicture& game) {
 }
 
 // The page before stays until the game's own panel is in its place, and ours until that one has gone.
-inline bool has_item_info(const uint32_t* lower, bool has_list) {
-    const int panel_x = viewer_shop_cards::info_left(lower);
-    return panel_x > 0 && panel_x <= viewer_shop_cards::settled_info_left && !is_slots_page(lower) && !has_list;
+inline bool has_item_info(const GamePicture& game, bool has_list) {
+    const int panel_x = viewer_shop_cards::info_left(game.lower);
+    return panel_x > 0 && panel_x <= viewer_shop_cards::settled_info_left && !is_slots_page(game.slots_panel()) &&
+           !has_list;
 }
 
 } // namespace viewer_fitting_cards

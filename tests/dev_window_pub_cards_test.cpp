@@ -1,6 +1,8 @@
 // Widescreen Pub quest list and notice cards (dev_pub_cards.hpp). Authored pixels only: every
 // frame below is drawn by this test from the colour constants; nothing comes from a game.
 #include "dev_pub_cards.hpp"
+#include "dev_pub_trials.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -12,6 +14,7 @@ static void check(bool value,int line){
 
 using namespace viewer_pub_cards;
 using Screen=std::vector<uint32_t>;
+constexpr uint32_t tab_bar_colour=0x752c24;
 static void fill(Screen& s,int x,int y,int w,int h,uint32_t v){
     for(int j=0;j<h;++j)for(int i=0;i<w;++i)s[(y+j)*256+x+i]=v;
 }
@@ -36,21 +39,21 @@ static void put_notice(std::vector<uint8_t>& ram,int header_rows,int text_rows,b
 }
 // Game memory with the Pub's room widget and one of its pages open, or none.
 // For the list `rows` is what its panel still has to go, and `kind` which of the Pub's lists it is.
-static std::vector<uint8_t> pub_ram(Quest page,int rows=0,uint32_t kind=1){
+static std::vector<uint8_t> pub_ram(QuestPage page,int rows=0,uint32_t kind=1){
     std::vector<uint8_t> ram(viewer_shop::ram_size);
     const auto word=[&](uint32_t address,uint32_t value){std::memcpy(ram.data()+address-viewer_shop::ram_base,&value,4);};
     word(0x021310a8,1);word(0x02130fc8,0x02200000);word(0x02200000,0x020f8434);
-    if(page==Quest::list){
+    if(page==QuestPage::list){
         word(0x022000d0,0x02201000);word(0x02201000,0x021383fc);word(0x02201084,kind);
         word(0x021310a8,2);word(0x02130fcc,0);word(0x02130fd0,0x02204000); // behind an empty place, and behind the count
         word(0x02204000,0x02136af8);word(0x02204078,rows?0x107:7);word(0x02204060,0x00020000u|uint32_t(4096-rows*4096/160));
     }
-    if(page==Quest::notice){word(0x022000d4,0x02202000);word(0x02202000,0x0213cc28);word(0x02202084,0x00170001);put_notice(ram,0,0);}
+    if(page==QuestPage::notice){word(0x022000d4,0x02202000);word(0x02202000,0x0213cc28);word(0x02202084,0x00170001);put_notice(ram,0,0);}
     return ram;
 }
 // An open quest whose header still has to come down and whose text still has to come up by these rows.
 static std::vector<uint8_t> quest_ram(int header_rows,int text_rows,bool text_is_drawn=true){
-    auto ram=pub_ram(Quest::notice);
+    auto ram=pub_ram(QuestPage::notice);
     put_notice(ram,header_rows,text_rows,text_is_drawn);
     return ram;
 }
@@ -64,17 +67,17 @@ static void at_once(State& s,const Screen& lower,const std::vector<uint8_t>& ram
 // the selection pill on `row`, a scroll thumb over the first half of the track.
 static Screen list_frame(int row,bool fee=true){
     Screen s(256*192,0x18142c);
-    fill(s,0,6,256,1,0);fill(s,0,7,256,1,0x863c28);fill(s,0,8,256,13,bar);fill(s,0,21,256,1,0x863c2c);fill(s,0,22,256,1,0);
+    fill(s,0,6,256,1,0);fill(s,0,7,256,1,0x863c28);fill(s,0,8,256,13,tab_bar_colour);fill(s,0,21,256,1,0x863c2c);fill(s,0,22,256,1,0);
     fill(s,3,12,10,4,0xffffef);                 // a "D-pad" glyph
     fill(s,26,10,8,8,0xdfd7cf);                 // the selected tab's lettering
-    fill(s,1,28,254,1,0x040408);fill(s,2,29,252,1,rim_outer);fill(s,2,30,252,1,rim_inner);
-    fill(s,4,31,248,10,heading_band);         // the band spans DS columns 4..251
-    fill(s,15,33,26,6,heading_ink);             // QUEST
-    fill(s,151,33,22,6,heading_ink);            // RANK, its full DS extent
-    fill(s,179,33,22,6,heading_ink);            // DAYS
-    if(fee)fill(s,219,33,14,6,heading_ink);     // FEE
+    fill(s,1,28,254,1,0x040408);fill(s,2,29,252,1,outer_rim_colour);fill(s,2,30,252,1,inner_rim_colour);
+    fill(s,4,31,248,10,heading_band_colour);         // the band spans DS columns 4..251
+    fill(s,15,33,26,6,heading_colour);             // QUEST
+    fill(s,151,33,22,6,heading_colour);            // RANK, its full DS extent
+    fill(s,179,33,22,6,heading_colour);            // DAYS
+    if(fee)fill(s,219,33,14,6,heading_colour);     // FEE
     fill(s,3,41,250,118,0xa65138);              // the see-through body
-    fill(s,12,row_top+row*row_step+2,224,12,pill);
+    fill(s,12,row_top+row*row_step+2,224,12,pill_colour);
     fill(s,20,row_top+5,30,6,0xdfd7cf);         // row 0 title
     fill(s,215,row_top+5,10,6,0xffffe7);        // row 0 fee
     constexpr int half_widths[viewer_scroll_bar::arrow_rows] = {1, 2, 3, 3, 4, 5, 6};
@@ -90,14 +93,14 @@ static Screen list_frame(int row,bool fee=true){
 static Screen notice_frame(bool modal){
     Screen s(256*192,0x181028);
     fill(s,4,2,249,1,0x040408);fill(s,4,3,249,28,0xa24938);
-    fill(s,90,7,159,6,heading_band);           // ends at DS column 248
-    fill(s,151,8,20,4,heading_ink);fill(s,191,8,20,4,heading_ink);fill(s,221,8,20,4,heading_ink); // RANK FEE DAYS
+    fill(s,90,7,159,6,heading_band_colour);           // ends at DS column 248
+    fill(s,151,8,20,4,heading_colour);fill(s,191,8,20,4,heading_colour);fill(s,221,8,20,4,heading_colour); // RANK FEE DAYS
     fill(s,0,1,82,13,0x1c0c00);fill(s,1,2,80,11,0xcfae5d);            // the tab
     fill(s,20,18,30,6,0xdfd7cf);                                     // title
     fill(s,215,18,10,6,0xffffe7);                                    // fee value
     fill(s,4,31,249,1,0);
     fill(s,4,32,249,140,0xa65138);
-    fill(s,4,33,1,139,0x040408);fill(s,5,33,1,139,rim_outer);fill(s,6,33,1,139,rim_inner); // its left edge
+    fill(s,4,33,1,139,0x040408);fill(s,5,33,1,139,outer_rim_colour);fill(s,6,33,1,139,inner_rim_colour); // its left edge
     fill(s,12,40,60,6,0xdfd7cf);                                     // body text
     if(modal){
         fill(s,82,69,92,56,0x963c2c);fill(s,82,69,1,56,0);fill(s,83,69,1,53,0xef6545);
@@ -125,13 +128,13 @@ static void window_in(std::vector<uint8_t>& ram,int size,uint32_t options=0xffff
 }
 // The quest's page while the Accept question is open or on its way: 4096 is all of it.
 static std::vector<uint8_t> question_ram(int size=4096){
-    auto ram=pub_ram(Quest::notice);window_in(ram,size,0x000bffffu,0x16);
+    auto ram=pub_ram(QuestPage::notice);window_in(ram,size,0x000bffffu,0x16);
     return ram;
 }
 static void test_pub_ledger(){
     const Screen upper=clan_sheet(),elsewhere(256*192);
-    CHECK(clan_ledger(upper.data()) && !clan_ledger(elsewhere.data()) && !clan_ledger(nullptr));
-    const auto open=pub_ram(Quest::list),quest=pub_ram(Quest::notice),asked=question_ram();
+    CHECK(is_clan_sheet(upper.data()) && !is_clan_sheet(elsewhere.data()) && !is_clan_sheet(nullptr));
+    const auto open=pub_ram(QuestPage::list),quest=pub_ram(QuestPage::notice),asked=question_ram();
     State s;auto roster=list_frame(1),question=notice_frame(true),notice=notice_frame(false);
     auto show=[&](const Screen& scene,const Screen& sheet){
         at_once(s,scene,&scene==&roster?open:&scene==&notice?quest:asked,{sheet.data(),nullptr,nullptr});
@@ -155,7 +158,7 @@ static void test_pub_ledger(){
         CHECK(at(t.canvas,273,111)==0xffe6a5 && at(t.canvas,359,111)==0xffe6a5 && at(t.canvas,362,111)==0x321e19);
     }
     for(int i=0;i<question_steps;++i)show(question,elsewhere);
-    CHECK(s.accept_open && at(s.canvas,332,97)==0xffe6a5 && at(s.canvas,320,111)==0xffe6a5);
+    CHECK(s.is_question_open && at(s.canvas,332,97)==0xffe6a5 && at(s.canvas,320,111)==0xffe6a5);
     CHECK(at(s.canvas,105,82+notice_shift)==0xdfd7cf); // The native choices stay exposed.
     for(int i=0;i<question_steps;++i)show(notice,elsewhere);
     CHECK(!s.roster_ledger.valid);
@@ -187,9 +190,9 @@ static void test_pub_ledger(){
         const auto ram=question_ram(std::min(4096,bigger_each_picture*(k+1)));
         at_once(s,steps[k],ram,{upper.data(),nullptr,nullptr});
     };
-    for(int k=0;k<6;++k){show_step(k);CHECK(s.accept_open);look(k);}
+    for(int k=0;k<6;++k){show_step(k);CHECK(s.is_question_open);look(k);}
     for(int k=4;k>=0;--k){show_step(k);look(k);}
-    show(notice,upper);CHECK(!s.accept_open && at(s.canvas,300,106)!=0x683727);
+    show(notice,upper);CHECK(!s.is_question_open && at(s.canvas,300,106)!=0x683727);
 }
 
 // The footer pieces: one run of their colours from each edge, copied whole to the 16:9 corners, at rest and on the way.
@@ -205,7 +208,7 @@ static void test_footers(){
         const Screen plain=s;                          // a page's words right beside the pieces stay behind
         for(int y=178;y<188;++y)for(int x=0;x<256;++x)if(s[static_cast<size_t>(y*256+x)]==0x142c2c && x>=103-moved && x<120-moved)s[static_cast<size_t>(y*256+x)]=0xdfd7cf;
         Canvas c(static_cast<size_t>(width)*height,clear);Layout hits;
-        footers(s.data(),c,&hits);
+        draw_footers(s.data(),c,&hits);
         s=plain;
         int copied=0,want=0;
         for(int y=0;y<192;++y)for(int x=0;x<256;++x)want+=s[static_cast<size_t>(y*256+x)]!=0x142c2c && y!=165;
@@ -218,32 +221,121 @@ static void test_footers(){
         CHECK(sort.x==10 && sort.y==192+184 && back.x==252 && back.y==192+184);
     }
     Screen none(256*192,0x142c2c);Canvas c(static_cast<size_t>(width)*height,clear);Layout hits;
-    footers(none.data(),c,&hits);
+    draw_footers(none.data(),c,&hits);
     CHECK(hits.pieces.empty() && std::count(c.begin(),c.end(),clear)==width*height);
 }
+
+// After a dispatch the game leaves its Gil bar over the B button (measured Dec 30: rows 180 to 191, from column 159 on).
+// The card's button is whole all the same, wherever the button or the bar is on its way.
+static void test_back_button_under_the_gil_bar() {
+    constexpr uint32_t room = 0x142c2c, outline = 0x652c0c, body = 0xe7a634, bar_edge = 0xcf6d55, bar = 0x9e3424;
+    constexpr int reach[] = {25, 27, 28, 29, 30, 31, 31, 32, 32, 32, 32, 32, 31, 31, 30, 29, 28, 27, 25};
+    const auto screen_with = [&](int button_by, int bar_x) {
+        Screen s(256 * 192, room);
+        for (int row = 0; row < 19; ++row) {
+            for (int column = button_by; column < reach[row]; ++column) {
+                const bool is_badge = column > 16 && column < 27 && row > 3 && row < 15;
+                const uint32_t colour = column == reach[row] - 1 ? outline : is_badge ? 0xffffef : body;
+                s[static_cast<size_t>((173 + row) * 256 + 255 - (column - button_by))] = colour;
+            }
+        }
+        for (int y = 180; y < 192; ++y) {
+            for (int x = bar_x; x < 256; ++x) {
+                s[static_cast<size_t>(y * 256 + x)] = y == 180 || x == bar_x ? bar_edge : bar;
+            }
+        }
+        return s;
+    };
+    const auto footers_of = [](const uint32_t* lower) {
+        Canvas canvas(static_cast<size_t>(width) * height, clear);
+        Layout hits;
+        draw_footers(lower, canvas, &hits);
+        CHECK(hits.pieces.size() == 1);
+        return canvas;
+    };
+    constexpr int no_bar = 256;
+    const Screen whole = screen_with(0, no_bar);
+    const Screen covered = screen_with(0, 159);
+    BackButton button;
+    CHECK(button.uncover(covered.data()) == covered.data()); // it has never been seen whole
+    CHECK(button.uncover(whole.data()) == whole.data());
+    CHECK(footers_of(covered.data()) != footers_of(whole.data())); // the fault
+    for (const int button_by : {0, 1, 9, 20}) {
+        const Screen uncovered = screen_with(button_by, no_bar);
+        CHECK(button.uncover(uncovered.data()) == uncovered.data());
+        for (const int bar_x : {159, 200, 235, 250}) {
+            const Screen s = screen_with(button_by, bar_x);
+            const Screen before = s;
+            CHECK(footers_of(button.uncover(s.data())) == footers_of(uncovered.data()));
+            CHECK(s == before);
+        }
+    }
+    const Screen only_bar = screen_with(32, 159); // the button is not there
+    CHECK(button.uncover(only_bar.data()) == only_bar.data());
+
+    // A state saved under the bar, loaded by a new session. The edges of the wide picture stand before the button.
+    auto& saved = pub_resume::covered_button;
+    std::vector<uint32_t> data{1};
+    const auto edges = sizeof(uint32_t);
+    button.uncover(whole.data(), 49);
+    saved.append(data, 49); // not covered: nothing to save
+    CHECK(data.size() == 1);
+    button.uncover(covered.data(), 50);
+    saved.append(data, 51);
+    CHECK(data.size() == 1);
+    saved.append(data, 50);
+    const auto bytes = data.size() * sizeof(uint32_t);
+    CHECK(bytes > edges && saved.read(data.data(), bytes - 4, edges) == bytes - 4 && !saved.is_loaded);
+    CHECK(saved.read(data.data(), bytes, edges) == edges && saved.is_loaded);
+    BackButton of_new_session;
+    CHECK(footers_of(of_new_session.uncover(covered.data(), 51)) == footers_of(whole.data()) && !saved.is_loaded);
+    data[2] = 200; // a row that is longer than the button
+    CHECK(saved.read(data.data(), bytes, edges) == edges);
+    BackButton of_damaged_state;
+    CHECK(of_damaged_state.uncover(covered.data(), 51) == covered.data());
+    data[1] ^= 1; // another page's part
+    CHECK(saved.read(data.data(), bytes, edges) == bytes && !saved.is_loaded);
+    saved = {};
+}
+
 static void test_quest_page(){
     std::vector<uint8_t> ram(viewer_shop::ram_size);
     const auto word=[&](uint32_t address,uint32_t value){std::memcpy(ram.data()+address-viewer_shop::ram_base,&value,4);};
-    CHECK(quest_page(nullptr)==Quest::none && quest_page(ram.data())==Quest::none);
+    CHECK(quest_page(nullptr)==QuestPage::none && quest_page(ram.data())==QuestPage::none);
     word(0x021310a8,1);word(0x02130fc8,0x02200000);word(0x02200000,0x020f8434);
     word(0x022000d0,0x02201000);word(0x02201000,0x021383fc);word(0x02201084,0x0201);
-    CHECK(quest_page(ram.data())==Quest::list);
-    for(const uint32_t other:{0u,2u,3u}){word(0x02201084,other);CHECK(quest_page(ram.data())==Quest::none);} // Rumors, Current Quests, Clan Trials
+    CHECK(quest_page(ram.data())==QuestPage::list);
+    CHECK(quest_list(ram.data())==QuestList::roster);
+    word(0x02201084,0x30002);CHECK(quest_page(ram.data())==QuestPage::list && quest_list(ram.data())==QuestList::current);
+    for(const uint32_t other:{0u,3u}){ // Rumors, Clan Trials
+        word(0x02201084,other);CHECK(quest_page(ram.data())==QuestPage::none && quest_list(ram.data())==QuestList::none);
+    }
     word(0x022000d0,0);word(0x022000d4,0x02202000);word(0x02202000,0x0213cc28);word(0x02202084,0x00170001);
-    CHECK(quest_page(ram.data())==Quest::notice);
-    word(0x02202084,0x00050006);CHECK(quest_page(ram.data())==Quest::none);                             // a trial
-    word(0x02202084,1);word(0x021310a8,65);CHECK(quest_page(ram.data())==Quest::none);
-    word(0x021310a8,1);word(0x022000d4,0x02202001);CHECK(quest_page(ram.data())==Quest::none);
+    CHECK(quest_page(ram.data())==QuestPage::notice);
+    word(0x02202084,0x00050006);CHECK(quest_page(ram.data())==QuestPage::none);                             // a trial
+    // Accepted (kind 4): the game's record of the quest or trial decides. Without a record there is no card.
+    constexpr uint32_t table=0x02300000;
+    word(0x02202084,390u<<16|4);CHECK(quest_page(ram.data())==QuestPage::none);
+    word(0x021314b0,table);CHECK(quest_page(ram.data())==QuestPage::none);              // type 0: no quest has it
+    word(table+390*100,2);CHECK(quest_page(ram.data())==QuestPage::notice);
+    word(0x02202084,390u<<16|0x204);CHECK(quest_page(ram.data())==QuestPage::notice);   // the picture after B
+    word(table+85*100,4);word(0x02202084,85u<<16|4);CHECK(quest_page(ram.data())==QuestPage::none);
+    word(0x02202084,600u<<16|4);CHECK(quest_page(ram.data())==QuestPage::none);         // no such number
+    // Dispatched (kind 5): in the same way.
+    word(0x02202084,390u<<16|5);CHECK(quest_page(ram.data())==QuestPage::notice);
+    word(0x02202084,85u<<16|5);CHECK(quest_page(ram.data())==QuestPage::none);
+    word(0x02202084,1);word(0x021310a8,65);CHECK(quest_page(ram.data())==QuestPage::none);
+    word(0x021310a8,1);word(0x022000d4,0x02202001);CHECK(quest_page(ram.data())==QuestPage::none);
     // The barkeeper's speech: still on the screen, over, forgotten; and the other steps of the room.
-    CHECK(!page_coming(nullptr) && !page_coming(ram.data()));
+    CHECK(!is_page_coming(nullptr) && !is_page_coming(ram.data()));
     word(0x0220007c,7);word(0x022000c8,0x02203000);word(0x02203000,0x020f68b4);word(0x02203080,7);
-    CHECK(!page_coming(ram.data()));
-    word(0x02203080,13);CHECK(page_coming(ram.data()));
-    word(0x02203000,0x020e40bc);CHECK(!page_coming(ram.data())); // something else
-    word(0x022000c8,0);CHECK(page_coming(ram.data()));
+    CHECK(!is_page_coming(ram.data()));
+    word(0x02203080,13);CHECK(is_page_coming(ram.data()));
+    word(0x02203000,0x020e40bc);CHECK(!is_page_coming(ram.data())); // something else
+    word(0x022000c8,0);CHECK(is_page_coming(ram.data()));
     State state;const Screen room(256*192,0x181028);
-    state.update(room.data(),ram.data());CHECK(state.bare && !state.visible && state.quest==Quest::none);
-    for(const uint32_t step:{4u,5u,6u,8u,9u,10u}){word(0x0220007c,step);CHECK(!page_coming(ram.data()));}
+    state.update(room.data(),ram.data());CHECK(state.bare && !state.visible && state.quest==QuestPage::none);
+    for(const uint32_t step:{4u,5u,6u,8u,9u,10u}){word(0x0220007c,step);CHECK(!is_page_coming(ram.data()));}
     state.update(room.data(),ram.data());CHECK(!state.bare);  // another page opened: its pieces stay
 }
 
@@ -266,13 +358,13 @@ static void test_question_over_the_destination(){
     }
     State s;
     const BoardData data{upper.data(),nullptr,nullptr};
-    for(int i=0;i<8;++i)at_once(s,page,pub_ram(Quest::notice),data);
-    CHECK(s.page==Page::notice && s.question==0 && !s.accept_open);
+    for(int i=0;i<8;++i)at_once(s,page,pub_ram(QuestPage::notice),data);
+    CHECK(s.page==Page::notice && s.question_step==0 && !s.is_question_open);
     int before=0;
     for(int size=768;size<4096+768;size+=768){
         at_once(s,size<4096?page:asked,question_ram(std::min(size,4096)),data);
-        CHECK(s.question==before+1);
-        before=s.question;
+        CHECK(s.question_step==before+1);
+        before=s.question_step;
     }
     CHECK(before==question_steps);
 }
@@ -280,7 +372,7 @@ static void test_question_over_the_destination(){
 static void test_page_names_its_messages() {
     constexpr uint32_t window = 0x021ddc60;
     const Screen notice = notice_frame(false), question = notice_frame(true), list = list_frame(1);
-    auto ram = pub_ram(Quest::notice);
+    auto ram = pub_ram(QuestPage::notice);
     State page;
     for (int i = 0; i < 4; ++i) page.update(notice.data(), ram.data());
     CHECK(page.visible && !page.messages.has(window));
@@ -300,18 +392,90 @@ static void test_page_names_its_messages() {
     CHECK(page.page == Page::notice && page.messages.has(window));
 
     // Over the list this page does not draw a question, so the layer must show it.
-    auto over_list = pub_ram(Quest::list);
+    auto over_list = pub_ram(QuestPage::list);
     window_in(over_list, 4096, 0x000bffffu, 0x16);
     State other;
     for (int i = 0; i < 4; ++i) other.update(list.data(), over_list.data());
     CHECK(other.visible && other.page == Page::list && !other.messages.has(window));
 }
+// A quest that can only be accepted later (kind 3): the game's record says that it is a quest. So its page is ours, and
+// "This quest can be accepted in 235 days' time." is drawn once, by the page, and not a second time over it.
+static void test_message_over_a_quest_for_later() {
+    constexpr uint32_t table = 0x02240000, number = 488, second_tab = 2;
+    const auto notice_of = [&](uint8_t type, uint32_t kind = viewer_pub_notice::later_kind) {
+        auto ram = pub_ram(QuestPage::notice);
+        const auto word = [&](uint32_t address, uint32_t value) {
+            std::memcpy(ram.data() + address - viewer_shop::ram_base, &value, 4);
+        };
+        word(0x02202084, number << 16 | kind);
+        word(viewer_pub_notice::record_table_pointer, table);
+        ram[table + number * viewer_pub_notice::record_bytes - viewer_shop::ram_base] = type;
+        return ram;
+    };
+    CHECK(quest_page(notice_of(2).data()) == QuestPage::notice);
+    CHECK(quest_page(notice_of(viewer_pub_notice::trial_type).data()) == QuestPage::none);
+    CHECK(quest_page(notice_of(0).data()) == QuestPage::none);
+    // Recent uses the same notice for both cards. At most one may claim it, even with flags in the next byte.
+    const auto recent = [&](uint8_t type, uint32_t flags, QuestPage quest, viewer_pub_trials::Page trial) {
+        const auto ram = notice_of(type, second_tab | flags);
+        CHECK(quest_page(ram.data()) == quest);
+        CHECK(viewer_pub_trials::trials_page(ram.data()) == trial);
+    };
+    for (const uint32_t flags : {0u, 0x0200u}) {
+        recent(2, flags, QuestPage::notice, viewer_pub_trials::Page::none);
+        recent(viewer_pub_notice::trial_type, flags, QuestPage::none, viewer_pub_trials::Page::notice);
+        recent(0, flags, QuestPage::none, viewer_pub_trials::Page::none);
+    }
+
+    const Screen plain = notice_frame(false);
+    Screen with_message = plain;
+    fill(with_message, 10, 68, 236, 56, 0x963c2c);
+    State s;
+    for (int i = 0; i < 4; ++i) {
+        s.update(plain.data(), notice_of(2).data());
+    }
+    auto ram = notice_of(2);
+    window_in(ram, viewer_prompt::full);
+    s.update(plain.data(), ram.data());
+    s.update(with_message.data(), ram.data());
+    CHECK(s.visible && s.over_page.now.count == 1 && s.messages.has(s.over_page.now.all[0].address));
+    CHECK(at(s.canvas, 20, 100) != 0x963c2c && at(s.canvas, 10 + message_x, 80 + message_y) == 0x963c2c);
+}
+
+// F8 must show the open question and the dispatch message on the first picture, before another update.
+static void test_loaded_messages() {
+    const Screen upper = clan_sheet();
+    const Screen question = notice_frame(true);
+    const auto asked = question_ram();
+    State cards;
+    cards.prepare_for_loaded_state(asked.data());
+    cards.update(question.data(), asked.data(), {upper.data(), nullptr, nullptr});
+    CHECK(cards.visible && cards.is_question_open && cards.question_step == question_steps);
+    const auto first = cards.canvas;
+    cards.update(question.data(), asked.data(), {upper.data(), nullptr, nullptr});
+    CHECK(cards.canvas == first);
+
+    cards.reset();
+    auto ram = quest_ram(0, 0, false);
+    window_in(ram, viewer_prompt::full);
+    Screen header = notice_frame(false);
+    fill(header, 0, 32, 256, 160, 0x203040);
+    window_on(header, viewer_prompt::full);
+    cards.prepare_for_loaded_state(ram.data());
+    cards.update(header.data(), ram.data());
+    CHECK(cards.visible && cards.over_page.now.count == 1);
+    CHECK(at(cards.canvas, message_x + 22, message_y + 80) == 0xdfd7cf);
+    cards.reset();
+    cards.prepare_for_loaded_state(nullptr);
+    CHECK(!cards.over_page.next.count && !cards.over_page.next.question.size);
+}
+
 static void test_messages(){
     const Screen notice=notice_frame(false),question=notice_frame(true);
     Screen header=notice;                                         // Dispatch: the text has left, the room shows under the header
     for(int y=32;y<192;++y)for(int x=0;x<256;++x)header[static_cast<size_t>(y*256+x)]=0x203040;
     fill(header,0,177,12,13,0xe7a634);
-    auto ram=pub_ram(Quest::notice);
+    auto ram=pub_ram(QuestPage::notice);
     for(const Screen& page:{notice,header}){
         const bool whole=page==notice;
         State s;window_in(ram,0);
@@ -322,7 +486,7 @@ static void test_messages(){
         s.update(page.data(),ram.data());
         CHECK(s.visible && s.page==(whole?Page::notice:Page::moving));  // and leaves in the same picture as on the DS
         for(int i=0;i<9;++i)s.update(page.data(),ram.data());
-        CHECK(s.visible && s.page==(whole?Page::notice:Page::moving) && s.over_page.now.n==0);
+        CHECK(s.visible && s.page==(whole?Page::notice:Page::moving) && s.over_page.now.count==0);
         const Canvas bare=s.canvas;
         // Game memory is one picture ahead of the screen. It opens, stands for 200 pictures, longer than any limit, and closes.
         std::vector<int> sizes;for(int k=768;k<4096;k+=768)sizes.push_back(k);
@@ -350,8 +514,8 @@ static void test_messages(){
             for(int y=171;y<192;++y)for(int x=0;x<40-left;++x)on_way[static_cast<size_t>(y*256+x)]=page[static_cast<size_t>(y*256+x+left)];
             put_notice(ram,up,up*notice_text_travel/notice_header_travel,false);
             at_once(s,on_way,ram);
-            CHECK(s.bare && !s.native_pair && s.over_page.now.n==0 && s.hits.pieces.empty());
-            const Off head=notice_at({ram.data()}).header;
+            CHECK(s.bare && !s.native_pair && s.over_page.now.count==0 && s.hits.pieces.empty());
+            const Offset head=find_notice_parts({ram.data()}).header;
             CHECK(head.on==(up<notice_header_travel) && (!head.on || (head.dx==0 && head.dy==-up)));
             CHECK(s.visible==(head.on || left<12));
         }
@@ -360,14 +524,14 @@ static void test_messages(){
     {   // The Accept question has answers: it stays the notice's own.
         State s;window_in(ram,4096,0x000bffffu,0x16);
         for(int i=0;i<8;++i)s.update(question.data(),ram.data());
-        CHECK(s.page==Page::notice && s.over_page.now.n==0 && s.question==question_steps && at(s.canvas,83,90+notice_shift)==0xef6545);
+        CHECK(s.page==Page::notice && s.over_page.now.count==0 && s.question_step==question_steps && at(s.canvas,83,90+notice_shift)==0xef6545);
     }
     {   // A page nobody recognises under a message: the message is shown, and then both screens, as without one.
         Screen odd(256*192,0x203040);window_on(odd,4096);
         State s;window_in(ram,4096);unsigned shown=0;
         for(int i=0;i<90;++i){s.update(odd.data(),ram.data());shown+=s.visible;CHECK(!s.visible || i==0 || at(s.canvas,30+64,81+12)==0xdfd7cf);}
         CHECK(s.native_pair && !s.visible && shown>10 && shown<=State::slide_limit);
-        s.update(notice.data(),pub_ram(Quest::none).data());CHECK(!s.native_pair && s.over_page.now.n==0);
+        s.update(notice.data(),pub_ram(QuestPage::none).data());CHECK(!s.native_pair && s.over_page.now.count==0);
     }
 }
 
@@ -380,9 +544,9 @@ static const std::array<Language,3> languages{{
     {{{{12,39},{152,172},{183,198},{209,234}}},{{{24,55},{86,125},{150,173}}},31,126}}};  // Spanish
 static Screen list_in(const Language& l,int rows,int bar_up){
     Screen from=list_frame(1),s(256*192,0x203040);
-    fill(from,4,31,248,10,heading_band);
-    for(const auto& h:l.heads){fill(from,h[0],33,h[1]-h[0]+1,6,heading_ink);fill(from,h[0]+4,l.accent,2,1,heading_ink);}
-    fill(from,20,8,215,13,bar);fill(from,20,21,215,1,0x863c2c);
+    fill(from,4,31,248,10,heading_band_colour);
+    for(const auto& h:l.heads){fill(from,h[0],33,h[1]-h[0]+1,6,heading_colour);fill(from,h[0]+4,l.accent,2,1,heading_colour);}
+    fill(from,20,8,215,13,tab_bar_colour);fill(from,20,21,215,1,0x863c2c);
     for(const auto& t:l.tabs)fill(from,t[0],10,t[1]-t[0]+1,9,0x6d6965);
     for(int y=0;y<192;++y)for(int x=0;x<256;++x){
         const bool in_bar=y>=6 && y<=22,in_panel=y>=28 && y<160 && x>=1 && x<255;const int to=y+(in_bar?-bar_up:rows);
@@ -393,46 +557,46 @@ static Screen list_in(const Language& l,int rows,int bar_up){
     return s;
 }
 static void test_board(){
-    CHECK(!board_at(nullptr).on && !board_at(pub_ram(Quest::none).data()).on && !board_at(pub_ram(Quest::notice).data()).on);
-    CHECK(board_at(pub_ram(Quest::list).data()).rest);
-    for(const uint32_t other:{0u,2u,3u})CHECK(!board_at(pub_ram(Quest::list,0,other).data()).on); // same part, same frame, another list
+    CHECK(!read_board(nullptr).on && !read_board(pub_ram(QuestPage::none).data()).on && !read_board(pub_ram(QuestPage::notice).data()).on);
+    CHECK(read_board(pub_ram(QuestPage::list).data()).rest);
+    for(const uint32_t other:{0u,3u})CHECK(!read_board(pub_ram(QuestPage::list,0,other).data()).on); // same part, same frame, another list
     {   // All 28 places are read, the last one too; a count that no list has decides nothing.
-        auto last=pub_ram(Quest::list);
+        auto last=pub_ram(QuestPage::list);
         const auto word=[&](uint32_t address,uint32_t value){std::memcpy(last.data()+address-0x02000000,&value,4);};
-        word(0x02130fd0,0);CHECK(!board_at(last.data()).on);
-        word(0x02131034,0x02204000);CHECK(board_at(last.data()).rest);
-        word(0x02131034,0);word(0x02131038,0x02204000);CHECK(!board_at(last.data()).on); // the drawing order begins here
-        word(0x02131034,0x02204000);word(0x021310a8,29);CHECK(!board_at(last.data()).on);
+        word(0x02130fd0,0);CHECK(!read_board(last.data()).on);
+        word(0x02131034,0x02204000);CHECK(read_board(last.data()).rest);
+        word(0x02131034,0);word(0x02131038,0x02204000);CHECK(!read_board(last.data()).on); // the drawing order begins here
+        word(0x02131034,0x02204000);word(0x021310a8,29);CHECK(!read_board(last.data()).on);
     }
     // The way in as the game takes it, and where the panel and the bar were in the picture after each value.
     const std::array<std::array<int,3>,8> in{{{0,160,32},{799,129,26},{1567,99,20},{2276,72,15},{2896,47,10},{3406,27,6},{3784,13,3},{4017,4,1}}};
-    auto ram=pub_ram(Quest::list,1);
-    const auto way=[&](int value){const uint32_t word=0x00020000u|uint32_t(value);std::memcpy(ram.data()+0x204060,&word,4);return board_at(ram.data());};
-    for(const auto& p:in){const Board b=way(p[0]);CHECK(b.on && !b.rest && b.pan==p[1] && b.tabs==p[2]);}
+    auto ram=pub_ram(QuestPage::list,1);
+    const auto way=[&](int value){const uint32_t word=0x00020000u|uint32_t(value);std::memcpy(ram.data()+0x204060,&word,4);return read_board(ram.data());};
+    for(const auto& p:in){const Board b=way(p[0]);CHECK(b.on && !b.rest && b.panel_rows_to_go==p[1] && b.bar_rows_to_go==p[2]);}
     for(const Language& l:languages)for(int visit=0;visit<2;++visit){
         // Memory is one picture ahead: the first picture of the page comes with the second value.
         State s;
         const Screen room(256*192,0x203040);
-        auto coming=pub_ram(Quest::list);coming[0x204078]=3;
+        auto coming=pub_ram(QuestPage::list);coming[0x204078]=3;
         for(int i=0;i<3;++i)s.update(room.data(),coming.data());
         way(in[0][0]);s.update(room.data(),ram.data());CHECK(s.bare);
         for(size_t k=0;k<in.size();++k){
             if(k+1<in.size())way(in[k+1][0]);
-            const auto next=k+1<in.size()?ram:pub_ram(Quest::list);
+            const auto next=k+1<in.size()?ram:pub_ram(QuestPage::list);
             s.update(list_in(l,in[k][1],in[k][2]).data(),next.data());
             CHECK(s.page==Page::moving && s.bare && !s.native_pair && s.hits.pieces.empty());
-            const int up=Off{true,0,in[k][1]}.rise();
-            if(60+up<height)CHECK(at(s.canvas,250,60+up)==0xebd29a && (58+up<0 || at(s.canvas,150,58+up)==(l.heads[1][0]<=166?heading_ink:0x53251f)));
+            const int up=Offset{true,0,in[k][1]}.card_rise();
+            if(60+up<height)CHECK(at(s.canvas,250,60+up)==0xebd29a && (58+up<0 || at(s.canvas,150,58+up)==(l.heads[1][0]<=166?heading_colour:0x53251f)));
         }
-        for(int i=0;i<40;++i){s.update(list_in(l,0,0).data(),pub_ram(Quest::list).data());CHECK(s.page==Page::list && s.row==1 && !s.hits.pieces.empty());}
+        for(int i=0;i<40;++i){s.update(list_in(l,0,0).data(),pub_ram(QuestPage::list).data());CHECK(s.page==Page::list && s.row==1 && !s.hits.pieces.empty());}
         // Every column of every heading and tab word is there, in the panel as on the parchment, and none runs into the next.
         const int head_to[4]={8,-16,-19,-23},note_to[4]={0,89,146,67},tab_to[3]={19,7,1};
         for(int i=0;i<4;++i){
             for(int x=l.heads[size_t(i)][0];x<=l.heads[size_t(i)][1];++x){
-                CHECK(at(s.canvas,x+head_to[i],57)==heading_ink);
+                CHECK(at(s.canvas,x+head_to[i],57)==heading_colour);
                 if(i)CHECK(at(s.canvas,x+note_to[i],163)==0x75462c);
             }
-            CHECK(at(s.canvas,l.heads[size_t(i)][1]+1+head_to[i],57)!=heading_ink && at(s.canvas,l.heads[size_t(i)][0]+4+head_to[i],l.accent+22)==heading_ink);
+            CHECK(at(s.canvas,l.heads[size_t(i)][1]+1+head_to[i],57)!=heading_colour && at(s.canvas,l.heads[size_t(i)][0]+4+head_to[i],l.accent+22)==heading_colour);
             if(i)CHECK(l.heads[size_t(i)][1]+note_to[i]<364);
             if(i<3)CHECK(l.heads[size_t(i)+1][0]+head_to[i+1]-l.heads[size_t(i)][1]-head_to[i]>3); // three columns of the band between two
         }
@@ -448,31 +612,31 @@ static void test_board(){
 static void test_notice_way(){
     struct Step {int way,header_rows,text_rows;};
     constexpr Step steps[]={{799,33,116},{1567,25,89},{2276,18,64},{2896,12,43},{3406,7,25},{3784,4,11},{4017,1,3}};
-    auto ram=pub_ram(Quest::notice);
+    auto ram=pub_ram(QuestPage::notice);
     const auto word=[&](uint32_t address,uint32_t value){std::memcpy(ram.data()+address-viewer_shop::ram_base,&value,4);};
     word(0x02204078,0x107);word(0x02205078,0x107);
     for(const Step& step:steps){
         word(0x02204060,uint32_t(step.way));word(0x02205060,uint32_t(step.way));
-        const NoticeParts parts=notice_at({ram.data()});
+        const NoticeParts parts=find_notice_parts({ram.data()});
         CHECK(!parts.rest() && parts.header.on && parts.text.on);
         CHECK(parts.header.dy==-step.header_rows && parts.text.dy==step.text_rows && !parts.header.dx && !parts.text.dx);
         // The picture is not asked, so the slide is the same whatever the title's letters cover.
         State s;const Screen room(256*192,0x203040);
         at_once(s,room,ram);
         CHECK(s.visible && s.page==Page::moving && s.hits.pieces.empty());
-        const int rim_row=30+parts.header.cy();                // the header's lowest line but one
-        if(rim_row>=0)CHECK(at(s.canvas,200,rim_row-1)==rim_inner || at(s.canvas,200,rim_row-1)==rim_outer);
+        const int rim_row=30+parts.header.card_dy();                // the header's lowest line but one
+        if(rim_row>=0)CHECK(at(s.canvas,200,rim_row-1)==inner_rim_colour || at(s.canvas,200,rim_row-1)==outer_rim_colour);
     }
-    CHECK(notice_at({pub_ram(Quest::notice).data()}).rest());
-    CHECK(!notice_at({quest_ram(0,notice_text_travel).data()}).rest() && !notice_at({quest_ram(0,notice_text_travel).data()}).text.on);
-    const NoticeParts dispatch=notice_at({quest_ram(0,0,false).data()});  // its part says "at rest", but nothing of it is drawn
+    CHECK(find_notice_parts({pub_ram(QuestPage::notice).data()}).rest());
+    CHECK(!find_notice_parts({quest_ram(0,notice_text_travel).data()}).rest() && !find_notice_parts({quest_ram(0,notice_text_travel).data()}).text.on);
+    const NoticeParts dispatch=find_notice_parts({quest_ram(0,0,false).data()});  // its part says "at rest", but nothing of it is drawn
     CHECK(dispatch.header.rest() && !dispatch.text.on && !dispatch.rest() && dispatch.shown());
-    CHECK(!notice_at({nullptr}).shown() && !notice_at({pub_ram(Quest::list).data()}).shown());
+    CHECK(!find_notice_parts({nullptr}).shown() && !find_notice_parts({pub_ram(QuestPage::list).data()}).shown());
     // At the beginning of its way the header is still above the screen, but the text's first rows are there.
     word(0x02204060,0);word(0x02205060,0);
-    CHECK(notice_at({ram.data()}).shown() && notice_at({ram.data()}).text.dy==notice_text_travel);
+    CHECK(find_notice_parts({ram.data()}).shown() && find_notice_parts({ram.data()}).text.dy==notice_text_travel);
     word(0x02205078,3);
-    CHECK(!notice_at({ram.data()}).shown());
+    CHECK(!find_notice_parts({ram.data()}).shown());
 }
 
 // The bare room between two pages is the game's own only when memory says so.
@@ -484,8 +648,8 @@ static void test_between(){
         return ram;
     };
     const uint32_t list_part=0x02136af8,text_part=notice_header_part;
-    const auto at_list=pub_ram(Quest::list),at_text=with(pub_ram(Quest::notice),text_part,0x7fc07,0);
-    auto neither=pub_ram(Quest::none);                      // the room itself, step 11: no list and no text
+    const auto at_list=pub_ram(QuestPage::list),at_text=with(pub_ram(QuestPage::notice),text_part,0x7fc07,0);
+    auto neither=pub_ram(QuestPage::none);                      // the room itself, step 11: no list and no text
     const Screen room(256*192,0x203040),list=list_frame(1),text=notice_frame(false);
     const Language& l=languages[1];
     State s;
@@ -495,9 +659,9 @@ static void test_between(){
     CHECK(!step(list,with(at_list,list_part,0x107,799)));
     CHECK(!step(list_in(l,129,26),with(at_list,list_part,3,799)) && s.visible);
     CHECK(step(room,with(at_list,list_part,3,799)) && s.bare && !s.visible);
-    CHECK(step(room,with(pub_ram(Quest::notice),text_part,3,0)));
-    CHECK(step(room,with(pub_ram(Quest::notice),text_part,0x7fd07,0,false)));   // the header starts one picture before the text
-    CHECK(step(room,with(pub_ram(Quest::notice),text_part,0x7fd07,799))); // on its way, nothing of it on the screen before the next one
+    CHECK(step(room,with(pub_ram(QuestPage::notice),text_part,3,0)));
+    CHECK(step(room,with(pub_ram(QuestPage::notice),text_part,0x7fd07,0,false)));   // the header starts one picture before the text
+    CHECK(step(room,with(pub_ram(QuestPage::notice),text_part,0x7fd07,799))); // on its way, nothing of it on the screen before the next one
     CHECK(!step(room,at_text));                                          // now it should be: a picture without it is told
     for(int i=0;i<5;++i)CHECK(!step(text,at_text) && s.page==Page::notice);
     // And back. A quest that is there in memory and not recognised is never the game's own bare room.
@@ -534,7 +698,7 @@ static Canvas draw_list(const Screen& list, int row, Layout& hits, int still_dow
     Canvas canvas;
     Note note;
     Tabs words;
-    draw_board(Src{list.data(), 256, 0}, canvas, hits, row, {true, 0, 0}, {true, 0, still_down}, {}, note, words, {});
+    draw_board(DsPicture{list.data()}, canvas, hits, row, {true, 0, 0}, {true, 0, still_down}, {}, note, words, {});
     return canvas;
 }
 // The rows of the list with the ground at both sides, without the headings and the paper.
@@ -587,6 +751,188 @@ static void test_scroll_bar_of_the_list() {
     CHECK(viewer_clan::touch(hits_of_seven, width, height, 219, 173).x < 0);
 }
 
+// Current Quests on the same board: two tabs with longer words, a sign in the place of the fee, and no fee on the paper.
+// Tab words and signs stand where they were measured on the DS (Dec 30): English, French, Spanish.
+static void test_current_quests() {
+    constexpr uint32_t sign_edge = 0x14140c, dark = 0x753c34, gold = 0xffe700;
+    constexpr int tabs[3][4] = {{24, 60, 149, 205}, {24, 65, 150, 191}, {24, 66, 150, 208}};
+    for (const auto& words : tabs) {
+        Screen list = list_frame(0, false);
+        fill(list, 20, 8, 215, 13, tab_bar_colour);
+        fill(list, words[0], 10, words[1] - words[0] + 1, 9, 0x6d6965);
+        fill(list, words[2], 10, words[3] - words[2] + 1, 9, 0x6d6965);
+        fill(list, 206, 30, 34, 10, heading_band_colour);
+        fill(list, 206, 44, 28, 112, 0xa65138);
+        const auto add_sign = [&](int row, int first_row, int last_row, uint32_t colour) {
+            const int y = row_top + row * row_step;
+            fill(list, 212, y + first_row, 16, last_row - first_row + 1, sign_edge);
+            fill(list, 213, y + first_row + 1, 14, last_row - first_row - 1, colour);
+        };
+        add_sign(0, 0, 15, gold); // the golden one reaches lower, the dark one higher
+        add_sign(1, -1, 13, dark);
+
+        State s;
+        auto ram = pub_ram(QuestPage::list, 0, 2);
+        for (int picture = 0; picture < 4; ++picture) {
+            s.update(list.data(), ram.data());
+        }
+        CHECK(s.page == Page::list && s.row == 0 && s.bare && !s.native_pair);
+        for (int x = words[0]; x <= words[1]; ++x) {
+            CHECK(at(s.canvas, x + 19, 42) == 0x6d6965);
+        }
+        for (int x = words[2]; x <= words[3]; ++x) {
+            CHECK(at(s.canvas, x - 10, 42) == 0x6d6965);
+        }
+        CHECK(words[1] + 19 < words[2] - 10 && words[3] - 10 < 205);
+        for (int row = 0; row < 2; ++row) {
+            const int y = row_top + row * row_step + list_down_by + (row == 0 ? 0 : -1);
+            CHECK(at(s.canvas, 189, y) == sign_edge && at(s.canvas, 204, y) == sign_edge);
+            CHECK(at(s.canvas, 190, y + 1) == (row == 0 ? gold : dark) && at(s.canvas, 203, y + 1) == at(s.canvas, 190, y + 1));
+            CHECK(at(s.canvas, 189, y + (row == 0 ? 14 : 13)) == sign_edge);
+        }
+        CHECK(at(s.canvas, 190, row_top + list_down_by + 15) == sign_edge); // the last row of the golden one
+        for (int y = 158; y < 180; ++y) {
+            for (int x = 270; x < 312; ++x) {
+                CHECK(at(s.canvas, x, y) != note_colour && at(s.canvas, x, y) != note_heading_colour);
+            }
+        }
+        // The Quest Roster has its own three tabs again.
+        for (int picture = 0; picture < 4; ++picture) {
+            s.update(list_in(languages[0], 0, 0).data(), pub_ram(QuestPage::list).data());
+        }
+        CHECK(at(s.canvas, 86 + 7, 42) == 0x6d6965 && at(s.canvas, 150 + 1, 42) == 0x6d6965);
+    }
+}
+
+// The texts of the Pub in game memory, as far as the tabs need them: "a" for the first tab of a list, "b" for the others.
+static void put_tab_words(std::vector<uint8_t>& ram, uint8_t lit) {
+    constexpr uint32_t group = 0x0212e4e8, texts = 0x02220000, tab_count = 11;
+    const auto put = [&](uint32_t address, uint32_t value, size_t bytes) {
+        std::memcpy(ram.data() + address - viewer_shop::ram_base, &value, bytes);
+    };
+    put(group + 4, 17000, 2);
+    put(group + 0x10, texts, 4);
+    put(texts, tab_count, 2);
+    for (uint32_t i = 0; i < tab_count; ++i) {
+        const uint32_t entry = texts + 2 + 10 * i;
+        const uint32_t offset = 2 + 10 * tab_count + 2 * i;
+        put(entry, 2, 4);
+        put(entry + 4, offset, 4);
+        put(texts + offset, i == 6 || i == 9 ? 3 : 4, 2);
+    }
+    constexpr uint32_t block = 0x02230000;
+    put(dev_quest_numbers::pub_block_pointer, block, 4);
+    put(block + dev_quest_numbers::block_tab, lit, 1);
+}
+
+// The board is in the picture before the DS's bar shows a word of its tabs: the words come with it all the same, the
+// right one lit, and an arrow at each end. The Sort strip and the B button never lie on the board.
+static void test_tabs_come_with_the_board() {
+    viewer_law::Font font; // a space, a full stop, and two letters with one ink pixel each, in rows 5 and 7
+    font.chars = {' ', '.', 'a', 'b'};
+    font.width = {2, 1, 3, 3};
+    font.image = {4, 0, 18, 0, 0, 0, 22, 0, 0, 0, 26, 0, 0, 0, 34, 0, 0, 0,
+                  4, 0, 0, 0, 4, 0, 0, 0, 8, 0x50, 0, 0, 3, 0, 0, 0, 8, 0x70, 0, 0, 3, 0, 0, 0};
+    const BoardData data{nullptr, &font};
+    constexpr uint32_t lit_ink = 0xdfd7cf, dim_ink = 0x6d6965, pressed = 0xf76524;
+    constexpr int rows_to_go = 72, bar_rows_to_go = 15;
+    const int up = Offset{true, 0, rows_to_go}.card_rise();
+    const int top = Tabs::card_y + up;
+    const std::array<std::vector<int>, 2> columns{{{43, 93, 151}, {43, 140}}};
+    for (const uint32_t kind : {1u, 2u}) {
+        const auto& words = columns[kind - 1];
+        for (size_t lit = 0; lit < words.size(); ++lit) {
+            auto ram = pub_ram(QuestPage::list, rows_to_go, kind);
+            put_tab_words(ram, static_cast<uint8_t>(lit));
+            const Screen lower = list_in(languages[0], rows_to_go, bar_rows_to_go);
+            State s;
+            at_once(s, lower, ram, data);
+            CHECK(s.page == Page::moving);
+            for (size_t i = 0; i < words.size(); ++i) {
+                CHECK(at(s.canvas, words[i], top + (i ? 7 : 5)) == (i == lit ? lit_ink : dim_ink));
+                CHECK(at(s.canvas, words[i], top + (i ? 5 : 7)) == 0x682c25); // the empty bar
+            }
+            for (int x = 0; x < 19; ++x) { // the right arrow is the left one's mirror picture
+                for (int y = 0; y < 15; ++y) {
+                    CHECK(at(s.canvas, 18 + x, top + y) == at(s.canvas, 205 + 18 - x, top + y));
+                }
+            }
+            CHECK(at(s.canvas, 18 + 4, top + 5) == pressed && at(s.canvas, 18 + 11, top + 5) == 0xffffef);
+            for (int x = 0; x < width; ++x) {
+                CHECK(at(s.canvas, x, 205) != 0xe7a634);
+            }
+            // Without the texts nothing is invented.
+            State unknown;
+            at_once(unknown, lower, pub_ram(QuestPage::list, rows_to_go, kind), data);
+            CHECK(at(unknown.canvas, words[0], top + 5) == 0x682c25 && at(unknown.canvas, 22, top + 5) == 0x682c25);
+        }
+    }
+    // The footers alone, before the board: the room stays as it is. At rest they are in their corners.
+    State s;
+    auto coming = pub_ram(QuestPage::list);
+    const uint32_t not_yet = 3;
+    std::memcpy(coming.data() + 0x204078, &not_yet, 4);
+    const Screen lower = list_in(languages[0], 160, 32);
+    at_once(s, lower, coming, data);
+    CHECK(s.visible && std::all_of(s.canvas.begin(), s.canvas.end(), [](uint32_t pixel) { return pixel == clear; }));
+    at_once(s, list_in(languages[0], 0, 0), pub_ram(QuestPage::list), data);
+    CHECK(at(s.canvas, 2, 205) == 0xe7a634 && at(s.canvas, width - 3, 205) == 0xe7a634);
+}
+
+// The game's arrows move to and fro. The board's own stand still until the game's are in the same place, then they go
+// along. Another tab on the same board does not stop them again.
+static void test_arrows_wait_for_the_games() {
+    viewer_law::Font font;
+    font.chars = {' ', '.', 'a'};
+    font.width = {2, 1, 3};
+    font.image = {4, 0, 18, 0, 0, 0, 22, 0, 0, 0, 26, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 8, 0x50, 0, 0, 3, 0, 0, 0};
+    TabWords names;
+    names.words = {std::string(1, 3), std::string(1, 3), std::string(1, 3)};
+    names.lit = 0;
+    const auto bar_with_arrows = [](int columns_in) {
+        Screen s(256 * 192, 0x682c25);
+        draw_tab_arrow([&](int x, int y, uint32_t colour) {
+            if (x >= 0) {
+                fill(s, 2 + columns_in + x, 7 + y, 1, 1, colour);
+                fill(s, 235 + 18 - columns_in - x, 7 + y, 1, 1, colour);
+            }
+        });
+        return s;
+    };
+    const auto arrow_ink = [](const Tabs& tabs, int x) { // the upper edge of the control pad's middle
+        return tabs.layer[static_cast<size_t>(Tabs::card_y * width + x)] == 0;
+    };
+    const auto left_at = [&](const Tabs& tabs, int columns_in) {
+        return !arrow_ink(tabs, 18 + 6 + columns_in) && arrow_ink(tabs, 18 + 7 + columns_in);
+    };
+    const auto right_at = [&](const Tabs& tabs, int columns_in) {
+        return !arrow_ink(tabs, 205 + 12 - columns_in) && arrow_ink(tabs, 205 + 11 - columns_in);
+    };
+    const Offset at_rest{true, 0, 0};
+    Tabs tabs;
+    const auto show = [&](int columns_in) {
+        const Screen s = bar_with_arrows(columns_in);
+        tabs.write(&font, names);
+        tabs.read({s.data()}, at_rest);
+    };
+    for (const int away : {2, 1, 2}) {
+        show(away);
+        CHECK(left_at(tabs, 0) && right_at(tabs, 0));
+    }
+    for (const int columns_in : {0, 1, 2, 1}) {
+        names.lit = columns_in;
+        show(columns_in);
+        CHECK(left_at(tabs, columns_in) && right_at(tabs, columns_in));
+    }
+    // An arrow that never looks the same is taken over in the end.
+    tabs.forget();
+    int pictures = 0;
+    for (; pictures < 200 && !left_at(tabs, 2); ++pictures) {
+        show(2);
+    }
+    CHECK(pictures > 1 && pictures <= 90);
+}
+
 // The longest title is whole and ends before the rank, and the fee ends before the scroll bar.
 static void test_places_in_the_list() {
     Screen list = list_frame(1);
@@ -619,7 +965,7 @@ static void test_ticks_in_the_list() {
     Layout hits;
     const Canvas canvas = draw_list(moving, -1, hits, still_down);
     const Extent gold = extent_of(canvas, tick_gold, {0, 0, width, height});
-    const int first_row = row_top + row_step - 1 + list_down + Off{true, 0, still_down}.rise();
+    const int first_row = row_top + row_step - 1 + list_down_by + Offset{true, 0, still_down}.card_rise();
     CHECK(gold.count == 2 * 11 && gold.left == 16 && gold.top == first_row && hits.pieces.empty());
 }
 
@@ -635,7 +981,7 @@ static void test_cursor_moves_nothing_in_the_list() {
         Layout hits;
         return draw_list(list, cursor, hits);
     };
-    const auto is_ground = [](uint32_t pixel) { return pixel == panel_ink || pixel == pill_rim || pixel == pill; };
+    const auto is_ground = [](uint32_t pixel) { return pixel == panel_colour || pixel == pill_rim_colour || pixel == pill_colour; };
     const Canvas before = draw(2), after = draw(3);
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < our_list.x + our_list.w; ++x) {
@@ -653,7 +999,7 @@ static void test_two_quests_with_one_title() {
     constexpr uint32_t block = 0x02210000;
     constexpr uint32_t record = block + dev_quest_numbers::block_records;
     const auto memory = [&](uint8_t cursor) {
-        auto ram = pub_ram(Quest::list);
+        auto ram = pub_ram(QuestPage::list);
         const auto put = [&](uint32_t address, uint32_t value, size_t bytes) {
             std::memcpy(ram.data() + address - viewer_shop::ram_base, &value, bytes);
         };
@@ -713,7 +1059,7 @@ static void test_two_quests_with_one_title() {
 
     // Without the numbers nobody can tell: the title alone, as with an older catalogue.
     State unknown;
-    for (int i = 0; i < 3; ++i) unknown.update(screen(0).data(), pub_ram(Quest::list).data(), data);
+    for (int i = 0; i < 3; ++i) unknown.update(screen(0).data(), pub_ram(QuestPage::list).data(), data);
     CHECK(unknown.page == Page::list && !shows(unknown, 5) && !shows(unknown, 7));
 }
 
@@ -770,7 +1116,7 @@ static void test_page_number_is_whole() {
 
         Canvas canvas;
         Layout hits;
-        draw_notice(Src{screen.data(), 256, 0}, canvas, hits, {true, 0, 0}, {true, 0, 0});
+        draw_notice(DsPicture{screen.data()}, canvas, hits, {true, 0, 0}, {true, 0, 0});
         const auto shown = [&](int x, int y) { return canvas[static_cast<size_t>((y + canvas_down) * width + x)]; };
         CHECK(shown(6, signs_y) == 0 && shown(8, signs_y + 1) == white && shown(8, signs_y + 2) == white);
         CHECK(shown(86, signs_y + 1) == 0 && shown(89, signs_y + 2) == red);
@@ -793,7 +1139,7 @@ static void test_corner_of_the_ds_page_is_not_copied() {
     fill(screen, corner_x, corner_y, 1, 1, frame_colour);
     Canvas canvas;
     Layout hits;
-    draw_notice(Src{screen.data(), 256, 0}, canvas, hits, {true, 0, 0}, {true, 0, 0});
+    draw_notice(DsPicture{screen.data()}, canvas, hits, {true, 0, 0}, {true, 0, 0});
     CHECK((canvas[static_cast<size_t>((corner_y + text_goes_down) * width + corner_x)] & 0xffffffu) != frame_colour);
 }
 
@@ -805,7 +1151,7 @@ static void test_tab_is_whole() {
             const Screen screen = notice_with_tab(colours, has_medal);
             Canvas canvas;
             Layout hits;
-            draw_notice(Src{screen.data(), 256, 0}, canvas, hits, {true, 0, 0}, {true, 0, 0});
+            draw_notice(DsPicture{screen.data()}, canvas, hits, {true, 0, 0}, {true, 0, 0});
             for (int y = 0; y < 17; ++y) {
                 const int first = has_medal ? medal_first[y] : tab_first[y];
                 const int last = tab_last[y] >= 0 ? tab_last[y] : has_medal ? medal_last[y] : -1;
@@ -816,7 +1162,7 @@ static void test_tab_is_whole() {
             }
             CHECK(at(canvas, 8, 18) == 0xdfd7cf && at(canvas, 67, 20) == 0xdfd7cf);
             CHECK(at(canvas, 30, 29) == 0x3c1c1c);
-            CHECK(at(canvas, 150 + shift, 9) == heading_ink && at(canvas, 220 + shift, 9) == heading_ink);
+            CHECK(at(canvas, 150 + added_columns, 9) == heading_colour && at(canvas, 220 + added_columns, 9) == heading_colour);
         }
     }
 }
@@ -827,6 +1173,9 @@ int main(){
     test_page_number_is_whole();
     test_two_quests_with_one_title();
     test_scroll_bar_of_the_list();
+    test_current_quests();
+    test_tabs_come_with_the_board();
+    test_arrows_wait_for_the_games();
     test_places_in_the_list();
     test_ticks_in_the_list();
     test_cursor_moves_nothing_in_the_list();
@@ -834,9 +1183,12 @@ int main(){
     test_board();
     test_question_over_the_destination();
     test_page_names_its_messages();
+    test_loaded_messages();
     test_messages();
+    test_message_over_a_quest_for_later();
     test_pub_ledger();
     test_footers();
+    test_back_button_under_the_gil_bar();
     test_quest_page();
     // Synthetic equal-width font. Strings are native codes; the display measures
     // in pixels and must never cut the last word or invent a continuation.
@@ -869,17 +1221,17 @@ int main(){
     CHECK(two.size()==2 && two[0]==first+sp+second && two[1]==first);
     // --- page recognition ---
     Screen list=list_frame(2);
-    CHECK(list_row(Src{list.data()})==2);
+    CHECK(find_selected_row(DsPicture{list.data()})==2);
     const Screen first_notice=notice_frame(false);
-    CHECK(!notice_page(Src{list.data()}) && notice_page(Src{first_notice.data()}));
+    CHECK(!is_notice_page(DsPicture{list.data()}) && is_notice_page(DsPicture{first_notice.data()}));
 
     // --- the list card ---
     Canvas c;Layout hits;Note note;Tabs words;
-    draw_board(Src{list.data(),256,0},c,hits,2,{true,0,0},{true,0,0},{},note,words,{});
+    draw_board(DsPicture{list.data()},c,hits,2,{true,0,0},{true,0,0},{},note,words,{});
     CHECK(c.size()==static_cast<size_t>(width)*height && at(c,100,0)==clear);
-    CHECK(at(c,200,71+16*2)==pill && at(c,200,71+16)==panel_ink);
+    CHECK(at(c,200,71+16*2)==pill_colour && at(c,200,71+16)==panel_colour);
     CHECK(at(c,240,72)==0xebd29a && at(c,0,100)==clear);
-    CHECK(at(c,22,55)!=heading_ink && at(c,23,55)==heading_ink && at(c,196,55)==heading_ink && at(c,210,55)!=heading_ink);
+    CHECK(at(c,22,55)!=heading_colour && at(c,23,55)==heading_colour && at(c,196,55)==heading_colour && at(c,210,55)!=heading_colour);
     CHECK(at(c,28,70)==0xdfd7cf && at(c,192,70)==0xffffe7);
     CHECK(at(c,219,73)==viewer_scroll_bar::brown.thumb && at(c,219,168)==viewer_scroll_bar::brown.track);
     CHECK(at(c,19,42)==0xffffef && at(c,45,42)==0xdfd7cf);
@@ -892,26 +1244,26 @@ int main(){
     // --- the notice card (after the list) ---
     Screen notice=notice_frame(true);
     fill(notice,0,167,110,25,0xff9614);fill(notice,224,173,32,19,0xe7a634); // the PAGE strip and the B pill
-    draw_notice(Src{notice.data(),256,0},c,hits,{true,0,0},{true,0,0},NoticeHeader::quest,{82,69,92,56});
+    draw_notice(DsPicture{notice.data()},c,hits,{true,0,0},{true,0,0},NoticeHeader::quest,{82,69,92,56});
     CHECK(at(c,200,0)==0x040408 && at(c,0,0)==clear);       // the header starts at the top row (round corner)
     CHECK(at(c,5,6)==0xcfae5d);                             // the tab, from the picture
     CHECK(at(c,25,20)==0xdfd7cf);                           // title left
-    CHECK(at(c,150+shift,9)==heading_ink && at(c,149+shift,9)!=heading_ink && at(c,214+shift,20)==0xffffe7); // columns right
+    CHECK(at(c,150+added_columns,9)==heading_colour && at(c,149+added_columns,9)!=heading_colour && at(c,214+added_columns,20)==0xffffe7); // columns right
     CHECK(at(c,20,42+notice_shift)==0xdfd7cf);              // body text at its place
     CHECK(at(c,100,80+notice_shift)==0xdfd7cf && at(c,83,100+notice_shift)==0xef6545); // Accept box in place
-    CHECK(at(c,300,190)==panel_ink && at(c,300,200)==clear); // the panel, and the room under it
+    CHECK(at(c,300,190)==panel_colour && at(c,300,200)==clear); // the panel, and the room under it
     CHECK(at(c,0,191)==0xff9614 && at(c,109,215)==0xff9614 && at(c,110,205)==clear); // PAGE strip, whole, in the corner
     CHECK(at(c,352,197)==0xe7a634 && at(c,383,215)==0xe7a634 && at(c,351,205)==clear); // B, whole, in the other
     const auto q=viewer_clan::touch(hits,width,height,105,82+notice_shift);
     CHECK(q.x==105 && q.y==192+82);                         // only the Accept box takes the stylus
     CHECK(viewer_clan::touch(hits,width,height,20,205).x<0);
     Screen plain_notice=notice_frame(false);fill(plain_notice,0,167,110,25,0xff9614);
-    draw_notice(Src{plain_notice.data(),256,0},c,hits,{true,0,0},{true,0,0});
+    draw_notice(DsPicture{plain_notice.data()},c,hits,{true,0,0},{true,0,0});
     const auto next=viewer_clan::touch(hits,width,height,20,205);
     CHECK(next.x==20 && next.y==192+181);                   // without the question the footers take it too
 
     // --- state: hold, visits, game state ---
-    const auto on_list=pub_ram(Quest::list),on_notice=pub_ram(Quest::notice),closed=pub_ram(Quest::none);
+    const auto on_list=pub_ram(QuestPage::list),on_notice=pub_ram(QuestPage::notice),closed=pub_ram(QuestPage::none);
     auto coming=on_list;coming[0x204078]=3;                 // the list is open, its panel is not up yet or not any more
     State state;
     Screen room(256*192,0x181028);
@@ -950,8 +1302,8 @@ int main(){
         };
         const Screen feet_notice=dim(good_notice,0,165),head_notice=dim(good_notice,30,165);
         Canvas pieces(static_cast<size_t>(width)*height,clear);
-        CHECK(footers(feet_notice.data(),pieces,nullptr));
-        CHECK(!notice_page(Src{feet_notice.data()}) && !notice_page(Src{head_notice.data()}));
+        CHECK(draw_footers(feet_notice.data(),pieces,nullptr));
+        CHECK(!is_notice_page(DsPicture{feet_notice.data()}) && !is_notice_page(DsPicture{head_notice.data()}));
         const auto stuck=[&](const Screen& bad,const std::vector<uint8_t>& bad_ram,bool settled_before){
             const auto& ram=on_notice;const Screen& good=good_notice;
             State t;at_once(t,good_list,on_list);
@@ -971,14 +1323,14 @@ int main(){
             for(int i=0;i<90;++i)at_once(t,bad,bad_ram);
             CHECK(t.native_pair);
             for(unsigned i=0;i<=State::visit_frames;++i)at_once(t,room,closed);
-            CHECK(!t.visible && !t.native_pair && !t.bare && !t.visit);
+            CHECK(!t.visible && !t.native_pair && !t.bare && !t.is_visiting);
             return first_pair;
         };
         CHECK(stuck(feet_notice,on_notice,true)==State::long_hold+1);
         CHECK(stuck(feet_notice,on_notice,false)==State::slide_limit+1);
         CHECK(stuck(head_notice,quest_ram(0,0,false),true)==State::slide_limit+1);
         // A list that never arrives ends the same way, and is back as soon as it stands.
-        State slow;const auto half=pub_ram(Quest::list,80);unsigned shown=0;
+        State slow;const auto half=pub_ram(QuestPage::list,80);unsigned shown=0;
         for(int i=0;i<90;++i){slow.update(good_list.data(),half.data());shown+=slow.visible;CHECK(slow.visible!=slow.native_pair);}
         CHECK(shown==State::slide_limit && slow.native_pair);
         at_once(slow,good_list,on_list);CHECK(slow.page==Page::list && !slow.native_pair);
@@ -989,9 +1341,9 @@ int main(){
     for(unsigned i=0;i<State::short_hold;++i)state.update(room.data(),closed.data());
     CHECK(state.visible);
     state.update(room.data(),closed.data());
-    CHECK(!state.visible && !state.bare && state.visit);    // gone after the short hold once the page is closed
+    CHECK(!state.visible && !state.bare && state.is_visiting);    // gone after the short hold once the page is closed
     for(unsigned i=0;i<State::visit_frames;++i)state.update(room.data(),closed.data());
-    CHECK(!state.visit);                                    // the visit ends with no Pub piece on screen
+    CHECK(!state.is_visiting);                                    // the visit ends with no Pub piece on screen
     // The page stays open without a piece of it on screen (somebody speaks): the game's pieces come back, once.
     state.reset();
     for(unsigned i=0;i<State::visit_frames;++i){state.update(room.data(),coming.data());CHECK(state.bare);}
@@ -1021,18 +1373,18 @@ int main(){
         };
         const Screen settled=list_frame(1);
         const auto w=moved(settled,-8,40);
-        const Src src{w.data(),256,0};
-        const auto way=[](int rows){return pub_ram(Quest::list,rows);};
-        const Board place=board_at(way(40).data());
-        CHECK(place.on && !place.rest && place.pan==40 && place.tabs==8);
-        const Off pan{true,0,40};
-        CHECK(list_row(src,pan)==1);
+        const DsPicture src{w.data()};
+        const auto way=[](int rows){return pub_ram(QuestPage::list,rows);};
+        const Board place=read_board(way(40).data());
+        CHECK(place.on && !place.rest && place.panel_rows_to_go==40 && place.bar_rows_to_go==8);
+        const Offset pan{true,0,40};
+        CHECK(find_selected_row(src,pan)==1);
         State moving;
         moving.update(w.data(),closed.data());CHECK(!moving.visible);
         at_once(moving,w,way(40));
         CHECK(moving.visible && moving.bare && moving.page==Page::moving && moving.hits.pieces.empty() && moving.row==1);
-        CHECK(pan.rise()==83);
-        CHECK(at(moving.canvas,250,80+83)==0xebd29a && at(moving.canvas,200,panel_y+5)==clear);
+        CHECK(pan.card_rise()==83);
+        CHECK(at(moving.canvas,250,80+83)==0xebd29a && at(moving.canvas,200,35)==clear);
         CHECK(at(moving.canvas,100,5)==clear && at(moving.canvas,0,5)==clear); // nothing is laid over the room any more
         CHECK(at(moving.canvas,45,42+83)==0xdfd7cf && at(moving.canvas,45,42-9)==clear); // the tabs travel with the panel
         {
@@ -1064,17 +1416,17 @@ int main(){
                     if(word)CHECK((dot(19,36+low)==0xffffef)==(visit || up>=-7) && (dot(207,36+low)==0xffffef)==(visit || up>=-7));
                 }
                 for(unsigned i=0;i<=State::visit_frames+1;++i)u.update(room.data(),closed.data());
-                CHECK(!u.visit);
+                CHECK(!u.is_visiting);
             }
         }
-        CHECK(at(moving.canvas,0,201)==0xe7a634 && at(moving.canvas,39,213)==0xe7a634 && at(moving.canvas,40,205)!=0xe7a634);
-        // Only a footer left: it is shown on its own.
+        CHECK(at(moving.canvas,0,201)==clear && at(moving.canvas,39,213)!=0xe7a634); // the board is still over the footers' place
+        // Only a footer left: without the board it is not shown.
         Screen last=room;fill(last,0,177,12,13,0xe7a634);
         moving.update(last.data(),coming.data());
-        CHECK(moving.visible && moving.page==Page::moving && at(moving.canvas,11,205)==0xe7a634 && at(moving.canvas,100,100)==clear);
+        CHECK(moving.visible && moving.page==Page::moving && at(moving.canvas,11,205)!=0xe7a634 && at(moving.canvas,100,100)==clear);
         // Slid away: nothing is held over the room.
         moving.update(room.data(),coming.data());
-        CHECK(!moving.visible && moving.bare && moving.visit);
+        CHECK(!moving.visible && moving.bare && moving.is_visiting);
         // The words on the parchment and the Quests Accepted strip travel with the panel: each picture of the way shows
         // the settled one, moved. On the way back from a quest a row that is still off screen has its last words.
         const Screen sheet=clan_sheet();
@@ -1093,9 +1445,9 @@ int main(){
             CHECK(at(rest,222,206)==0xffe6a5 && (row || on_paper(rest,rest,0,true)>20));
             State fresh;
             for(int dy=90;dy>0;--dy){
-                known.slide=fresh.slide=0;             // every height once, more pictures than any slide has
+                known.slide_pictures=fresh.slide_pictures=0;             // every height once, more pictures than any slide has
                 const auto step=moved(from,-(dy+4)/5,dy);
-                const int up=Off{true,0,dy}.rise();
+                const int up=Offset{true,0,dy}.card_rise();
                 at_once(known,step,way(dy),{sheet.data(),nullptr,nullptr});
                 CHECK(known.page==Page::moving && on_paper(rest,known.canvas,up,true)>=0);
                 CHECK(206+up>=height || at(known.canvas,222,206+up)==0xffe6a5);
@@ -1126,18 +1478,18 @@ int main(){
             State back,other;
             at_once(back,settled,on_list);at_once(other,settled,on_list);
             for(unsigned i=0;i<100;++i){back.update(room.data(),closed.data());other.update(room.data(),closed.data());}
-            CHECK(!back.visit && !back.visible && !back.bare);
+            CHECK(!back.is_visiting && !back.visible && !back.bare);
             for(int dy=126;dy>=0;dy-=18){
                 Screen in(256*192,0x203040);
                 for(int y=0;y<192;++y)for(int x=0;x<256;++x){
                     const bool head=y<30;const int to=y+(head?-dy/4:dy);
                     if(y<172 && to>=0 && to<192 && (head?to<30-dy/4:to>=32+dy))in[static_cast<size_t>(to*256+x)]=quest_frame[static_cast<size_t>(y*256+x)];
                 }
-                if(dy)for(int y=33+dy;y<192;++y){in[static_cast<size_t>(y*256+4)]=0x040408;in[static_cast<size_t>(y*256+5)]=rim_outer;in[static_cast<size_t>(y*256+6)]=rim_inner;}
+                if(dy)for(int y=33+dy;y<192;++y){in[static_cast<size_t>(y*256+4)]=0x040408;in[static_cast<size_t>(y*256+5)]=outer_rim_colour;in[static_cast<size_t>(y*256+6)]=inner_rim_colour;}
                 else in=quest_frame;
                 at_once(back,in,quest_ram(dy/4,dy));other.update(in.data(),closed.data());
-                CHECK(back.visible && back.visit && back.bare && back.page==(dy?Page::moving:Page::notice));
-                CHECK(!other.visible && !other.visit && !other.bare);
+                CHECK(back.visible && back.is_visiting && back.bare && back.page==(dy?Page::moving:Page::notice));
+                CHECK(!other.visible && !other.is_visiting && !other.bare);
             }
         }
         test_notice_way();

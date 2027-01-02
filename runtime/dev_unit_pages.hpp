@@ -63,6 +63,57 @@ inline Parts read(const Ram& r){
     found.ok=true;
     return found;
 }
+
+// The game's word for the phase of a battle has 1 in its top byte as long as one is going on (viewer_hud::battle_phase).
+inline bool is_in_battle(const Ram& r) {
+    constexpr uint32_t battle_word = 0x0212ee24u;
+    return r.u32(battle_word) >> 24 == 1;
+}
+
+// A battle opens the Item List too (X), but not the Unit Menu, so there is no record that says which part is whose.
+// There the kinds of the parts are enough, with the text of the upper screen's button line: items() asks as well for
+// whom the game opened the item. Read from 26 memory pictures of one visit: in, Item Info and back, the jobs, B
+// (Dec 29). The list stays open for the whole visit, also under Item Info, and is gone 15 pictures after B.
+inline Parts read_item_list_in_battle(const Ram& r) {
+    constexpr uint32_t info_line_text = 0x49;
+    constexpr uint32_t is_moving = 0x100;
+    Parts found;
+    const auto open = viewer_parts::open_parts(r);
+    if (!open.readable || !is_in_battle(r)) {
+        return found;
+    }
+    for (const auto& [object, kind] : open) {
+        if (!r.ok(object, 0x80)) {
+            return {};
+        }
+        const uint32_t state = r.u32(object + 0x78);
+        const auto keep = [&, object = object](Part part) {
+            found.part[part] = object;
+            found.state[part] = state;
+        };
+        if (kind == places[item_list].type) {
+            keep(item_list);
+        } else if (kind == places[item_info].type) {
+            keep(item_info);
+        } else if (kind == places[item_heading].type) { // the heading and the description are of one kind
+            keep(found.open(item_heading) ? item_text : item_heading);
+        } else if (kind == button_line && r.u32(object + 0x7c) == info_line_text) {
+            // items() takes a moving line for one that goes. The game says earlier than in the menu that the item is
+            // the Item List's, so here the way in must be told from the way out.
+            const bool is_going = viewer_parts::part(r, object).leaving;
+            found.line[info_line] = info_line_text;
+            found.line_state[info_line] = is_going ? state : state & ~is_moving;
+        }
+    }
+    found.ok = found.open(item_list);
+    return found;
+}
+
+inline Parts read_item_list(const Ram& r) {
+    const Parts menu = read(r);
+    return menu.ok ? menu : read_item_list_in_battle(r);
+}
+
 // Whose is the list of items? The Item List and the inventory of Change Equipment are the same parts, and either can have
 // left them behind for the other. The game says for whom it opened the item: 2 for the Item List, 1 for everybody else.
 // It says so a few pictures after the list has begun to come in (4899-4912) and takes it back one picture before the list
@@ -91,5 +142,5 @@ inline ItemList items(const Ram& r,const Parts& parts){
     own.changing=own.open && !own.leaving && !parts.rests(item_list) && !parts.rests(item_info);
     return own;
 }
-inline ItemList items(const Ram& r){return items(r,read(r));}
+inline ItemList items(const Ram& r){return items(r,read_item_list(r));}
 } // namespace viewer_unit_pages

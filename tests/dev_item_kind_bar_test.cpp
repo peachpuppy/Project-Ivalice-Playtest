@@ -68,12 +68,12 @@ void test_change_equipment_header(const Bar& bar) {
             if (kind_bar_picture::is_background(pixel)) {
                 continue;
             }
-            const int card_x = x <= bar.last_name_column ? x + 5 : x - 10;
+            const int card_x = x <= bar.last_name_column ? x + 137 : x + 122;
             check(card_at(card, card_x, y + 2) == pixel, __LINE__, bar);
         }
     }
 
-    const auto touch = viewer_clan::touch(touch_places, viewer_clan::width, viewer_clan::height, bar.first_icon - 8, 12);
+    const auto touch = viewer_clan::touch(touch_places, viewer_clan::width, viewer_clan::height, bar.first_icon + 124, 12);
     check(touch.x == bar.first_icon + 2, __LINE__, bar);
 }
 

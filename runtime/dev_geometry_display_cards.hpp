@@ -76,10 +76,18 @@ inline uint32_t picture_of(const melonDS::Polygon& piece, int32_t depth) {
     return palette | format << 13 | (static_cast<uint32_t>(depth) >> 8) << 16 | 1u;
 }
 
+// The game draws a display flat: all its corners lie at the same depth. A piece whose corners lie at different depths
+// stands in the scene, like the glow of a spell. One half of a large glow can come nearer than the scene's other pieces
+// (ui_layer_depth) while the other half stays behind. Taken for a display, the near half would move to the edge alone.
+inline bool is_flat(const melonDS::Polygon& piece) {
+    const auto [nearest, farthest] = std::minmax_element(piece.FinalZ, piece.FinalZ + piece.NumVertices);
+    return *nearest == *farthest;
+}
+
 // False: the piece is no display.
 inline bool read_card(const melonDS::Polygon& piece, int extra, dev_ui::Card& card) {
     const int32_t depth = nearest_depth(piece);
-    if (depth >= ui_layer_depth || is_menu_backdrop(&piece)) {
+    if (depth >= ui_layer_depth || !is_flat(piece) || is_menu_backdrop(&piece)) {
         return false;
     }
     card = card_of(&piece, extra);

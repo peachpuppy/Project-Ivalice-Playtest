@@ -1,7 +1,9 @@
 #include "dev_video_resume.hpp"
 #include "dev_job_resume.hpp"
 #include "dev_sort_resume.hpp"
+#include "dev_battle_unit_resume.hpp"
 #include "dev_dispatch_resume.hpp"
+#include "dev_page_resume.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -41,7 +43,7 @@ static void check_picture(unsigned width) {
     check(sides.hud() == 7 && sides.has_settled_queue());
     sides.load(saved.data(), bytes, width);
     check(sides.hud() == 7 && !sides.has_settled_queue());
-    for (uint32_t strip : {area_strip, world_strip}) {
+    for (uint32_t strip : {area_strip, world_strip, menu_button, world_menu_button}) {
         const auto map = save(original, width, 7 | with_panel_row(strip, 137));
         sides.load(map.data(), bytes, width);
         check(sides.hud() == 7 && sides.settled_map() == strip && !sides.has_settled_queue());
@@ -50,7 +52,8 @@ static void check_picture(unsigned width) {
         check(picture == original);
     }
     check(!with_panel_row(area_strip, -1) && !with_panel_row(area_strip, rows));
-    for (uint32_t invalid : {7u | area_strip, 7u | map_strips, 7u | world_strip | settled_queue,
+    for (uint32_t invalid : {7u | area_strip, 7u | map_strips, 7u | menu_button | world_menu_button,
+                             7u | world_strip | settled_queue,
                              7u | area_strip | (193u << row_shift), 7u | (1u << row_shift)}) {
         const auto bad = save(original, width, invalid);
         sides.load(bad.data(), bytes, width);
@@ -130,12 +133,15 @@ static void check_tail(Hint& hint, uint32_t marker, const Words& expected) {
 }
 
 struct JobTracker {
+    bool active = true;
     unsigned leaves = 0;
     unsigned updates = 0;
     unsigned restores = 0;
     uint32_t menu_slot = 0;
     void restore_unit_menu(uint32_t slot, const uint32_t*, const uint8_t*) { menu_slot = slot; }
-    void restore_equipment_hint(uint32_t slot, const std::array<uint32_t, 4>&, viewer_shop::IconMemory*) { menu_slot = slot; }
+    void restore_equipment_hint(uint32_t slot, const std::array<uint32_t, 4>&, viewer_shop::IconMemory* = nullptr) { menu_slot = slot; }
+    std::array<uint32_t, 4> save_page_values() const { return {}; }
+    uint32_t stable_menu_slot(bool) const { return 0; }
     job_resume::Page page{};
 
     void leave() { ++leaves; }
@@ -197,6 +203,49 @@ static void check_menu_hints() {
             check(tracker.page == page && items.list == list);
         }
     }
+}
+
+// The first live crystal after an Equipment Help load must replace the saved pose, including its vacated pixels.
+static void check_help_crystal(job_resume::MenuBackground& background, const std::vector<uint32_t>& wide) {
+    constexpr unsigned crystal_x = 71, old_top = 88, new_top = 86, height = 23, columns = 12;
+    constexpr uint32_t gold = 0xffcc44, floor_colour = 0xbbaa77;
+    constexpr uint32_t texture = (1u << 20) | (2u << 23); // a 16 by 32 texture
+    const dev_ui::Card pointer{crystal_x, new_top, crystal_x + columns - 1, new_top + height - 1};
+    const unsigned width = background.width;
+    const unsigned margin = (width - video_resume::columns) / 2;
+    std::vector<uint32_t> lower(job_resume::center_pixels);
+    for (unsigned y = 0; y < video_resume::rows; ++y) {
+        std::copy_n(wide.data() + y * width + margin, video_resume::columns, lower.data() + y * video_resume::columns);
+    }
+    auto obscured = background;
+    auto outside = background;
+    outside.observe_pointer({-1, 80, 10, 102}, texture, lower.data());
+    check(!outside.crystal.is_open());
+    background.observe_pointer(pointer, 0, lower.data());
+    check(!background.crystal.is_open() && !background.found_pointer);
+    background.observe_pointer(pointer, texture, lower.data());
+    check(background.crystal.is_open() == !background.under_help.empty());
+    auto ambiguous = background;
+    ambiguous.observe_pointer(pointer, texture, lower.data());
+    check(!ambiguous.crystal.is_open());
+    auto expected = wide;
+    lower.front() = gold; // the rest of the original screen must stay hidden
+    for (unsigned y = new_top; y < old_top + height; ++y) {
+        for (unsigned x = crystal_x; x < crystal_x + columns; ++x) {
+            const uint32_t pixel = y < new_top + height ? gold : floor_colour;
+            lower[y * video_resume::columns + x] = pixel;
+            expected[y * width + margin + x] = pixel;
+        }
+    }
+    std::vector<uint32_t> picture(wide.size());
+    const auto saved = background.frame;
+    check(background.draw(saved, width, picture, lower.data()) && picture == wide);
+    check(background.draw(saved + 1, width, picture) && picture == wide);
+    check(background.draw(saved + 1, width, picture, lower.data()));
+    check(picture == (background.under_help.empty() ? wide : expected));
+    check(!background.draw(saved + 2, width, picture, lower.data()));
+    obscured.observe_pointer(pointer, texture, lower.data());
+    check(!obscured.crystal.is_open());
 }
 
 // A completed Jobs card can have a different center from the game's own lower screen.
@@ -281,6 +330,7 @@ static void check_job_picture(unsigned width) {
         check(loaded.menu_slot == 7 && loaded.take_request() && loaded.background.draw(saved_frame, width, picture));
         check(picture == wide);
         check(loaded.background.scene.front() == floor.front());
+        check_help_crystal(loaded.background, wide);
         job_resume::transition = loaded;
         JobTracker tracker;
         job_resume::update(tracker, nullptr, nullptr, nullptr, saved_frame);
@@ -305,11 +355,13 @@ static void check_job_picture(unsigned width) {
         check(loaded.read(help.data(), help_bytes, edge_bytes, saved_frame) == edge_bytes);
         check(loaded.help_hint == menu.help_hint);
         check(loaded.slot_help && loaded.background.under_help.size() == rows.size());
+        check_help_crystal(loaded.background, wide);
         const auto part = job_resume::covered;
         check(loaded.background.under_help[part.y * 256 + part.x] == rows.front());
         check(loaded.background.under_help[part.y * 256 + part.x - 1] == 0);
         check(loaded.read(help.data(), command_bytes, edge_bytes, saved_frame) == command_bytes);
         check(!loaded.loaded && loaded.background.under_help.empty());
+        check(!loaded.background.crystal.is_open() && !loaded.background.found_pointer);
     }
     picture = original;
 
@@ -384,6 +436,56 @@ static void check_dispatch_overview(bool with_edges) {
     check(hint.read(start, bytes, edge_bytes, saved_frame) == bytes && !hint.loaded);
 }
 
+// Unit Info in a battle: the field without the game's windows stands there for the first two pictures after a load.
+static void check_battle_field() {
+    constexpr unsigned width = 342;
+    const std::vector<uint32_t> field(width * video_resume::rows, 0x123456);
+    const std::vector<uint32_t> with_windows(field.size(), 0x7d3420);
+    const auto edges = video_resume::save(field, width, 7);
+    const size_t edge_bytes = edges.size() * sizeof(uint32_t);
+    auto section = edges;
+    battle_unit_resume::field.append(section, field, width);
+    const size_t bytes = section.size() * sizeof(uint32_t);
+    check(bytes > edge_bytes + field.size() * sizeof(uint32_t));
+
+    battle_unit_resume::Field loaded;
+    check(loaded.read(section.data(), bytes, edge_bytes, saved_frame) == edge_bytes);
+    for (uint64_t frame = saved_frame; frame < saved_frame + 4; ++frame) {
+        auto picture = with_windows;
+        const bool is_kept = frame < saved_frame + 2;
+        check(loaded.draw(frame, width, picture) == is_kept);
+        check(picture == (is_kept ? field : with_windows));
+    }
+    auto picture = with_windows;
+    check(loaded.read(section.data(), edge_bytes, edge_bytes, saved_frame) == edge_bytes);
+    check(!loaded.draw(saved_frame, width, picture)); // saved without Unit Info
+    // Cut short, anywhere: each copy ends where the state does, so a memory checker sees a step beyond it.
+    for (const size_t size : {edge_bytes - 1, edge_bytes + 1, edge_bytes + 3, edge_bytes + 4, bytes - 1}) {
+        const auto* start = reinterpret_cast<const unsigned char*>(section.data());
+        const std::vector<unsigned char> cut(start, start + size);
+        check(loaded.read(cut.data(), size, edge_bytes, saved_frame) == size);
+        check(!loaded.draw(saved_frame, width, picture));
+    }
+    // Two states in turn: each has its own field, and one without a page has none.
+    auto other = edges;
+    battle_unit_resume::field.append(other, with_windows, width);
+    for (const auto* state : {&section, &other, &section}) {
+        auto shown = std::vector<uint32_t>(field.size());
+        check(loaded.read(state->data(), bytes, edge_bytes, saved_frame) == edge_bytes);
+        check(loaded.draw(saved_frame, width, shown) && shown == (state == &section ? field : with_windows));
+        check(loaded.read(edges.data(), edge_bytes, edge_bytes, saved_frame) == edge_bytes);
+        check(!loaded.draw(saved_frame, width, shown));
+    }
+    // Damaged: another width, then another tag.
+    section[1] += 2;
+    check(loaded.read(section.data(), bytes, edge_bytes, saved_frame) == bytes);
+    check(!loaded.draw(saved_frame, width, picture));
+    section[1] -= 2;
+    section[edges.size()] ^= 1;
+    check(loaded.read(section.data(), bytes, edge_bytes, saved_frame) == bytes);
+    check(!loaded.draw(saved_frame, width, picture) && picture == with_windows);
+}
+
 // Loading must not extend the hold or leave it pending for a later visit.
 static void check_dispatch_expiry() {
     using namespace dispatch_resume;
@@ -413,14 +515,123 @@ static void check_dispatch_expiry() {
     }
 }
 
+// The middle is saved only where it is not the game's own, stands behind every other part, and is used for one picture.
+static void check_middle(unsigned width) {
+    using video_resume::Middle;
+    constexpr uint64_t frame = 700;
+    const unsigned margin = (width - video_resume::columns) / 2;
+    std::vector<uint32_t> native(Middle::pixels);
+    std::vector<uint32_t> wide(size_t(width) * video_resume::rows, 5u);
+    for (unsigned y = 0; y < video_resume::rows; ++y) {
+        for (unsigned x = 0; x < video_resume::columns; ++x) {
+            native[y * video_resume::columns + x] = wide[y * width + margin + x] = y * 1000 + x;
+        }
+    }
+    const auto edges = video_resume::save(wide, width, 0);
+    auto saved = edges;
+    Middle::append(saved, wide, width, native.data(), 5, 0);
+    check(saved == edges);
+    Middle::append(saved, wide, width, native.data(), 0, 5); // the page opens with the next picture
+    check(saved.size() * sizeof(uint32_t) == edges.size() * sizeof(uint32_t) + Middle::bytes);
+    saved = edges;
+    std::vector<uint32_t> none;
+
+    wide[wide.size() - margin - 1] ^= 1; // the last pixel of the middle
+    Middle::append(none, wide, width, native.data(), 5, 5);
+    check(none.empty());
+    saved.insert(saved.end(), {71u, 72u, 73u}); // the part of a page
+    const size_t before = saved.size() * sizeof(uint32_t);
+    Middle::append(saved, wide, width, native.data(), 5, 2);
+    const size_t size = saved.size() * sizeof(uint32_t);
+    const size_t edge_bytes = edges.size() * sizeof(uint32_t);
+    check(size == before + Middle::bytes);
+
+    Middle middle;
+    check(middle.read(saved.data(), size, edge_bytes, frame) == before);
+    check(middle.mode == 5 && middle.request == 2);
+    std::vector<uint32_t> shown(wide.size(), 5u);
+    check(!middle.draw(frame + 1, shown, width));
+    check(middle.draw(frame, shown, width));
+    check(shown == wide);
+    check(!middle.draw(frame, none, width));
+
+    check(middle.read(saved.data(), before, edge_bytes, frame) == before); // a state from before this part existed
+    check(!middle.draw(frame, shown, width));
+    saved[before / sizeof(uint32_t)] ^= 1;
+    check(middle.read(saved.data(), size, edge_bytes, frame) == size);
+    check(middle.read(nullptr, size, edge_bytes, frame) == size);
+}
+
+// Dispatch can have a clean board but no wide side strips. Loading it must not reuse the previous scene.
+static void check_loaded_board() {
+    using dispatch_resume::Board;
+    constexpr uint64_t frame = 600;
+    std::vector<uint32_t> scene;
+    Board::save(scene, [](uint32_t*) { return 0; });
+    check(scene.empty());
+    Board::save(scene, [](uint32_t* pixels) {
+        pixels[0] = 17;
+        pixels[Board::pixel_count - 1] = 31;
+        return 1;
+    });
+    Board::save(scene, [](uint32_t*) { return 0; });
+    check(scene.size() * sizeof(uint32_t) == Board::byte_count);
+    Board board;
+    std::vector<uint32_t> output(Board::pixel_count);
+    check(board.read(scene.data(), Board::byte_count, frame) == 0);
+    check(!board.draw(output.data(), frame - 1));
+    check(board.draw(output.data(), frame));
+    check(output.front() == 17 && output.back() == 31);
+    check(board.draw(output.data(), frame + 1));
+    check(!board.draw(output.data(), frame + 2));
+    check(board.read(scene.data(), Board::byte_count - 1, frame) == Board::byte_count - 1);
+    check(!board.ready(frame));
+    scene.front() ^= 1;
+    check(board.read(scene.data(), Board::byte_count, frame) == Board::byte_count);
+    check(!board.ready(frame));
+}
+
+// What the open page remembers is the last part, behind any other, and comes back once.
+static void check_page_record() {
+    using namespace page_resume;
+    constexpr uint64_t frame = 300;
+    for (const Words& before : {Words{}, Words{1, 2, 3}}) {
+        auto record = page_resume::record;
+        record.remember(Kind::clan_ledger, frame, {5});
+        Words scene = before;
+        record.append(scene, frame + 1);
+        check(scene == before);
+        record.append(scene, frame);
+        const size_t bytes = scene.size() * sizeof(uint32_t);
+        const size_t left = before.size() * sizeof(uint32_t);
+        for (uint64_t later : {0u, 1u, 2u}) {
+            auto loaded = page_resume::record;
+            check(page_resume::floor.read(scene.data(), bytes, frame) == bytes); // that has another tag
+            check(loaded.read(scene.data(), bytes, frame) == left);
+            check(loaded.take(Kind::fitting_room, frame + later).empty());
+            check(loaded.take(Kind::clan_ledger, frame + later) == (later < 2 ? Words{5} : Words{}));
+            check(loaded.take(Kind::clan_ledger, frame + later).empty());
+        }
+        auto rejected = page_resume::record;
+        check(rejected.read(scene.data(), bytes - 1, frame) == bytes - 1);
+        scene[scene.size() - 2] = 1000; // more words than there are
+        check(rejected.read(scene.data(), bytes, frame) == bytes);
+        check(rejected.take(Kind::clan_ledger, frame).empty());
+    }
+}
+
 int main() {
+    check_page_record();
+    check_loaded_board();
     check_dispatch_overview(false);
     check_dispatch_overview(true);
     check_dispatch_expiry();
+    check_battle_field();
     check_menu_hints();
     for (unsigned width : {258u, 342u, 448u}) {
         check_picture(width);
         check_job_picture(width);
+        check_middle(width);
     }
     check(video_resume::save({}, 256, 0).empty());
     check(video_resume::save({}, 342, 0).empty());

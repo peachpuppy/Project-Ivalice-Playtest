@@ -44,6 +44,16 @@ const uint32_t* dev_geometry_scene_line(int);
  * (width*scale) x (192*scale) pixels in the 3D colour format, or NULL when the frame is refused
  * (*refused says why). The guest never reads it. */
 const uint32_t* dev_geometry_scaled_frame(unsigned scale,unsigned* width,unsigned* height,unsigned* refused);
+/* The same for the live window, which asks after the VBlank swap: the sharper version of the picture that is complete,
+ * drawn beside the game (runtime/dev_fine_picture.hpp), dev_geometry_width()*scale columns wide. `rows` gets its DS-sized
+ * 3D rows, dev_geometry_width() columns each. Asking once has the next pictures prepared. NULL: this one was not,
+ * and the window shows it as the game drew it, because the engine could only redraw the next one. */
+const uint32_t* dev_geometry_finished_fine_picture(unsigned scale,const uint32_t** rows);
+/* The first rows of the 16:9 picture, as many as `rows` says, with the map pieces that cross the upper edge one row
+ * higher than the DS draws them (runtime/dev_top_edge.hpp). NULL when dev_geometry_wide_line() is right everywhere. A
+ * second thread draws them: ask late, with the last row of the picture, because this waits for it. `width` is the
+ * caller's: NULL too if the rows were drawn with another one. */
+const uint32_t* dev_geometry_top_rows_in_step(unsigned width, unsigned* rows);
 /* Self-test: draws the same frame through the tile path at scale 1 and counts the pixels that
  * differ from the game's own 3D picture (0 = the tile path is exact). */
 unsigned long long dev_geometry_scaled_check(void);
@@ -67,12 +77,6 @@ void dev_geometry_set_ui_shift(unsigned extra);
 /* Read-only main RAM (4 MiB at 0x02000000), or NULL: the window list tells which edge an opening
  * window belongs to before it reaches it (dev_ui_windows.hpp). */
 void dev_geometry_set_guest_ram(const uint8_t* main_ram);
-/* v0.4.3 (off by default, no caller yet): leave the game's UI pieces inside these rectangles (x0,y0,x1,y1 quads, DS
- * middle-256 coordinates, inclusive) out of the frame, except portrait art (dev_ui::is_hidden_piece). count 0 turns it off.
- * Note for a production caller: the cards also read the game's windows from the lower screen (JOBS list, dialog
- * text, descriptions), which this would remove too. QA: IVALICE_DEV_HIDE_UI=from-to[,from-to] hides every UI piece
- * but portrait art on those frames (roster-only captures). */
-void dev_geometry_set_hidden_ui(const int* rects,int count);
 /* v0.4.3 B + rework: 1 while a Unit Info card is up: the 16:9 picture (only) is rendered without the game's windows the
  * card replaces, and with the game's portrait and HP card at the 16:9 left edge; 2 for the plain Unit Info roster: only
  * that left-edge move. The guest's own render is unchanged. 0 off.
@@ -86,12 +90,25 @@ void dev_geometry_set_full_pictures(int on);
  * the DS's 256 pixels of a row in the 3D colour format, or NULL when this picture has none. */
 void dev_geometry_set_page_under_help(int x,int y,int columns,int rows);
 const uint32_t* dev_geometry_page_under_help_line(int y);
-enum { dev_full_picture_mode=4 };
-/* Presentation 5: the live scene with no window, word or card of the game's at all. A card of ours slides over it. */
-enum { dev_bare_scene_mode=5 };
+/* Every presentation has its number here and nowhere else; dev_geometry_roster_scenes.hpp does not compile when two
+ * are the same. */
+enum {
+    dev_unit_info_mode=1,
+    dev_plain_roster_mode=2,
+    dev_dispatch_mode=3,
+    dev_full_picture_mode=4,
+    /* The live scene with no window, word or card of the game's at all. A card of ours slides over it. */
+    dev_bare_scene_mode=5,
+    /* The live field of a battle and the unit's portrait card, without the game's windows. The pages of a battle's
+     * Unit Info lie over it. */
+    dev_battle_unit_mode=6
+};
 /* The presentation the current 16:9 rows were rendered for (0 none, 1 card, 2 plain roster, 3 Dispatch board,
- * dev_full_picture_mode, dev_bare_scene_mode), and the room it was drawn with (scene_room::pack). */
+ * dev_full_picture_mode, dev_bare_scene_mode, dev_battle_unit_mode), and the room it was drawn with
+ * (scene_room::pack). */
 int dev_geometry_presented_mode(void);
+/* 1: dev_geometry_wide_line() has the rows of this picture only when all of them are finished, so ask for them last. */
+int dev_geometry_wide_rows_come_last(void);
 /* Dial metadata for this picture: 0 absent, 1 shifted wide, 2 native map. */
 int dev_geometry_shifted_dial(void);
 /* The area map's location panel in this picture, as the 16:9 view lays it out: the DS row of its top edge, or -1
@@ -102,10 +119,12 @@ unsigned dev_geometry_ui_groups(const DevUiGroup** groups);
  * presentation only). Far screen-space background quads that end exactly at
  * the old DS edges are stretched to the widened edges before rasterising
  * (vertical-gradient bands keep their colours; tiled textures keep their
- * scale and repeat). dev_geometry_backdrop_ids() gives the opaque and
+ * scale and repeat). dev_geometry_backdrop_enabled() is 1 with these or with
+ * the widened effects. dev_geometry_backdrop_ids() gives the opaque and
  * translucent polygon IDs (bit masks) of the pieces stretched for the frame
- * about to be drawn, and the clear plane's ID, so the composition gate can
- * ignore them; dev_geometry_wide_attributes() is the whole attribute line. */
+ * about to be drawn, and the clear plane's ID; dev_geometry_wide_attributes()
+ * is a whole 16:9 row of attributes. Nothing in the program uses these three
+ * at present. */
 int dev_geometry_backdrop_enabled(void);
 /* ws6: nonzero when the list being drawn may be shown 16:9: it has battle/town
  * terrain (polygons at 13.7M .. backdrop depth) or the area map's frame

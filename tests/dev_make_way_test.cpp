@@ -122,6 +122,37 @@ void speech_at_the_left_sends_the_queue_away() {
     }
 }
 
+void help_can_hide_the_hint_without_hiding_the_button() {
+    const auto plan = battle();
+    const auto places = places_of_ours(plan);
+    const Rect label = places[judge_hint];
+    CHECK(label.w > 0 && label.h > 0);
+    MakeWay way;
+    for (int picture = 0; picture < fade_pictures; ++picture) {
+        way.step(places, {GameWindow{label}});
+        CHECK(way.is_covered(judge_hint));
+        CHECK(!way.is_covered(judge_button) && !way.is_covered(law_card));
+    }
+    auto visible = plan;
+    way.leave_out_what_is_gone(visible);
+    CHECK(visible.helm == plan.helm);
+    way.step(places, {});
+    CHECK(!way.is_covered(judge_hint));
+}
+
+// The hint's place is as wide as L3 and the longest word beside it, up to its first column.
+void a_message_at_the_hints_edge_hides_it() {
+    const auto plan = battle();
+    const Rect hint = viewer_card_hint::battle_box(plan);
+    CHECK(places_of_ours(plan)[judge_hint] == hint);
+    MakeWay way;
+    way.step(places_of_ours(plan), {GameWindow{{hint.x - 10, hint.y, 11, hint.h}}});
+    CHECK(way.is_covered(judge_hint));
+    CHECK(!way.is_covered(judge_button) && !way.is_covered(law_card));
+    way.step(places_of_ours(plan), {GameWindow{{hint.x - 10, hint.y, 10, hint.h}}});
+    CHECK(!way.is_covered(judge_hint));
+}
+
 // Only what is on its way gets the map laid over it.
 void only_what_is_on_its_way_is_faded() {
     MakeWay way;
@@ -139,7 +170,74 @@ void only_what_is_on_its_way_is_faded() {
 
 } // namespace
 
+// The settings of Config in a battle, a menu window with four rows. In Spanish the box begins on column 19 and reaches the
+// turn number at the label's end; in English it begins further right.
+void config_sends_the_label_away() {
+    const viewer_clan::Rect spanish{19, 24, 218, 81}, narrow{40, 24, 176, 81};
+    viewer_hud::Plan plan = battle();
+    const int number_end = 4 * (side_width + 24); // of the label with its number, on column 24 of the DS screen
+    plan.panels[0] = {0, 140, number_end, 60};
+    const auto see_config = [&](MakeWay& way, const viewer_clan::Rect& box, int size) {
+        GameMemory memory;
+        memory.open({game_window(box, size, windows::phase_opening)});
+        const uint32_t window = GameMemory::address(0);
+        memory.write(window + windows::self_offset, window + 0x960); // a menu does not point to itself
+        memory.write(window + viewer_config_opening::window_rows, 0x0404);
+        way.step(places_of_ours(plan), find_windows(memory.view(), {}, plan));
+    };
+    MakeWay way;
+    int last = 255;
+    for (const int size : {768, 1536, 2304, 3072}) {
+        see_config(way, spanish, size);
+        CHECK(way.opacity(unit_label) < last && way.opacity(turn_queue) == 255);
+        last = way.opacity(unit_label);
+    }
+    CHECK(way.is_gone(unit_label)); // two pictures before the box is whole
+    for (const int size : {viewer_prompt::full, 3328, 1792, 256}) { // on its way out nothing comes back over it
+        see_config(way, spanish, size);
+        CHECK(way.is_gone(unit_label));
+    }
+    for (int picture = 0; picture < fade_pictures; ++picture) {
+        CHECK(way.opacity(unit_label) < 255);
+        see_config(way, spanish, 0);
+        CHECK(way.opacity(unit_label) > last);
+        last = way.opacity(unit_label);
+    }
+    CHECK(way.opacity(unit_label) == 255);
+    for (int picture = 0; picture < fade_pictures; ++picture) {
+        see_config(way, narrow, viewer_prompt::full);
+        CHECK(way.opacity(unit_label) == 255);
+    }
+}
+
+// L3 opens the card and closes it again. The old words fade out while it begins to slide, and the new ones come when it
+// rests. They never change while they can be read.
+void the_hint_changes_its_words_unseen() {
+    using viewer_card_hint::Action;
+    HintFade hint;
+    CHECK(hint.opacity() == 255 && hint.action() == Action::judge);
+    for (const Action wanted : {Action::close, Action::judge}) {
+        const Action old = hint.action();
+        for (int picture = fade_pictures - 1; picture >= 0; --picture) { // the card slides
+            hint.step(false, wanted);
+            CHECK(hint.action() == old && hint.opacity() == 255 * picture / fade_pictures);
+        }
+        hint.step(false, wanted);
+        CHECK(hint.opacity() == 0);
+        for (int picture = 1; picture <= fade_pictures; ++picture) { // it rests
+            hint.step(true, wanted);
+            CHECK(hint.action() == wanted && hint.opacity() == 255 * picture / fade_pictures);
+        }
+    }
+    hint.step(true, Action::close); // without a slide between them the old words go first as well
+    CHECK(hint.action() == Action::judge && hint.opacity() < 255);
+}
+
 int main() {
+    the_hint_changes_its_words_unseen();
+    config_sends_the_label_away();
+    a_message_at_the_hints_edge_hides_it();
+    help_can_hide_the_hint_without_hiding_the_button();
     help_box_sends_away_what_it_touches();
     what_is_gone_takes_no_click();
     speech_at_the_left_sends_the_queue_away();

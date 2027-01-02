@@ -18,6 +18,68 @@ static void check_box(){
     // Never wider than the view.
     CHECK(box({0,0,320,180},14,900,19).w==312);
 }
+// The incoming layout ID alone must not move a notice over a different panel.
+static void check_live_slots() {
+    struct Equipment {
+        enum class Page { slots, inventory };
+        int hits = 0;
+        int slots_card = 1;
+        int drawn = slots_card;
+        int layout_id() const { return drawn; }
+        Page seen = Page::slots;
+        bool question_held = false;
+        bool leaving = false;
+    };
+    struct Window {
+        Equipment party_equipment;
+        bool clan_layer = false;
+    } window;
+    auto& equipment = window.party_equipment;
+    struct Card { const int* hits; } card{&equipment.hits};
+    CHECK(is_equipment_slots(window, card));
+    card.hits = nullptr;
+    CHECK(!is_equipment_slots(window, card));
+    card.hits = &equipment.hits;
+    equipment.drawn = 0;
+    CHECK(!is_equipment_slots(window, card));
+    equipment.drawn = equipment.slots_card;
+    equipment.seen = Equipment::Page::inventory;
+    CHECK(!is_equipment_slots(window, card));
+    equipment.seen = Equipment::Page::slots;
+    equipment.question_held = true;
+    CHECK(!is_equipment_slots(window, card));
+    equipment.question_held = false;
+    equipment.leaving = true;
+    CHECK(!is_equipment_slots(window, card));
+    equipment.leaving = false;
+    window.clan_layer = true;
+    CHECK(!is_equipment_slots(window, card));
+}
+
+// Only a complete, framed success notice can use the space beside Help and below Back.
+static void check_slot_notices() {
+    const Rect view{11, 23, 768, 432};
+    const int size = letter_size(view.h);
+    const Rect exact{view.x + 510, view.y + 388, 250, 42};
+    CHECK(notice_box(view, size, 214, 24, true, "State loaded") == exact);
+    CHECK(notice_box(view, size, 214, 24, true, L"State saved") == exact);
+    CHECK(notice_box(view, size, 215, 24, true, "State saved") == box(view, size, 215, 24));
+    CHECK(notice_box(view, size, 214, 25, true, L"State loaded") == box(view, size, 214, 25));
+    const Rect normal = box(view, size, 214, 24);
+    CHECK(notice_box(view, size, 214, 24, false, "State loaded") == normal);
+    CHECK(notice_box(view, size, 214, 24, true, L"Could not load") == normal);
+    CHECK(notice_box(view, size, 214, 24, true, "State saved elsewhere") == normal);
+
+    const Rect fractional{31, 19, 1366, 768};
+    const int letters = letter_size(fractional.h);
+    const auto words = text("State loaded", letters, text_room(fractional.w, letters));
+    const Rect at = notice_box(fractional, letters, words.w, words.h(), true, "State loaded");
+    CHECK((at.x - 2 - fractional.x) * 384 >= 254 * fractional.w);
+    CHECK((at.x + at.w + 2 - fractional.x) * 384 <= 381 * fractional.w);
+    CHECK((at.y - 2 - fractional.y) * 216 >= 193 * fractional.h);
+    CHECK(at.y + at.h + 2 <= fractional.y + fractional.h);
+}
+
 static void check_wrap(){
     CHECK(width("State saved",1)==width("State",1)+width("saved",1)+1+advance(' ',1));
     CHECK(width("",3)==0 && width("i",3)==3);
@@ -26,7 +88,7 @@ static void check_wrap(){
     lines=wrap("first\n\nthird",2,1000);
     CHECK(lines.size()==3 && lines[0]=="first" && lines[1].empty() && lines[2]=="third");
     // A folder name longer than the line is cut, and nothing of it is lost.
-    const std::string path="/home/player/.local/share/project-ivalice/saves/backups";
+    const std::string path="/demo/player/.local/share/project-ivalice/saves/backups";
     lines=wrap("In:\n"+path,2,120);std::string joined;
     for(size_t i=1;i<lines.size();++i){CHECK(width(lines[i],2)<=120);joined+=lines[i];}
     CHECK(lines[0]=="In:" && lines.size()>2 && joined==path);
@@ -99,6 +161,8 @@ static void check_about(){
     CHECK(about_text().starts_with("Project Ivalice "+version+" (playtest)\n"));
 }
 int main(){
+    check_live_slots();
+    check_slot_notices();
     check_about();check_box();check_wrap();check_letters();check_stacked();check_quit();check_one_line();
     std::puts("dev_window_notice: PASS");
 }

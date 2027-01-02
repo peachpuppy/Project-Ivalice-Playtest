@@ -1,7 +1,8 @@
 // v0.4.3: the Change Jobs accept card (runtime/dev_jobs_accept_card.hpp, via dev_jobs_cards.hpp).
 // Authored data only: a made-up RAM image, a made-up font and a made-up 16:9 frame; no game data.
-#include "dev_battle_unit_info.hpp"
+#include "dev_ability_pages.hpp"
 #include "open_parts_fixture.hpp"
+#include "outlined_letters_fixture.hpp"
 #include "dev_jobs_cards.hpp"
 #include "dev_selected_unit_view.hpp"
 #include <cstdio>
@@ -33,7 +34,6 @@ static void put_job_list(uint32_t state, uint16_t way) {
     w16(object + 0x60, way);
 }
 template<size_t N>static void copy(char (&out)[N],const char* s){std::snprintf(out,N,"%s",s);}
-static void copy(std::array<char,name_cap>& out,const char* s){std::snprintf(out.data(),out.size(),"%s",s);}
 static uint8_t code(char c){const char* p=std::strchr(charset_head,c);return p && c?static_cast<uint8_t>(p-charset_head+1):1;}
 static void group(uint32_t a,int count,const std::vector<std::pair<int,std::string>>& names){
     w16(a,static_cast<uint16_t>(count));
@@ -74,7 +74,7 @@ static void build_ram(){
     group(items_at,item_name_count,{{10,"Blade"},{11,"Buckler"},{12,"Cap"},{13,"Mail"},{14,"Ring"},{15,"Knife"},
                                     {16,"Extraordinarily Long Name"}});
     group(abilities_at,ability_name_count,{{830,"Riposte"},{831,"Shieldbearer"}});
-    group(sets_at,viewer_fitting_room::ability_set_name_count,{{5,"Swordplay"},{6,"Thievery"},{7,"Items"}});
+    group(sets_at,viewer_fitting_room::ability_set_name_count,{{5,"Swordplay"},{6,"Thievery"},{7,"Tricks"},{86,"Items"}});
     group(jobs_at,job_name_count,{{3,"Knight"},{4,"Thief"}});
     group(units_at,viewer_fitting_room::unit_name_count,{{12,"Pell"}});
     job_row(3,5,4,2);job_row(4,6,4,3);
@@ -97,9 +97,8 @@ static UnitTracker tracker(){
         t.equipment[static_cast<size_t>(g)]=read_item(r,t.unit.equipment[static_cast<size_t>(g)]);
         decode(r,charset_at,items_at,t.unit.equipment[static_cast<size_t>(g)],t.equipment[static_cast<size_t>(g)].name,name_cap);
     }
-    copy(t.name,"Pell");copy(t.job_name,"Knight");
-    copy(t.ability_line[0],"Swordplay");copy(t.ability_line[1],"Items");
-    copy(t.ability_line[2],"Riposte");copy(t.ability_line[3],"Shieldbearer");
+    t.read_texts(r,0);
+    CHECK(std::string(t.name)=="Pell" && std::string(t.job_name)=="Knight");
     t.evasion_known=true;t.unit.evasion_base=3; // the page's Evasion: 3 + the Buckler's 4 = 7
     return t;
 }
@@ -133,7 +132,7 @@ static bool inside(int x,int y,viewer_layout::Rect r){return x>=r.x && x<=r.x+r.
 // The rows of the five slots and of the four ability tags, as the page places them.
 static int slot_y(int i){return viewer_jobs_cards::unit_page::slot_at(accept::gear_box,i,5,1).y;}
 static int skill_y(int i){return viewer_jobs_cards::unit_page::slot_at(accept::skills_box,i,4,1).y;}
-constexpr int roster_right=235; // the first column beside the units, plinths and the beam: nothing is drawn before it
+constexpr int roster_right=235; // Clear to this point between the stats and the right column.
 
 static void test_scene(){
     const auto f=frame();
@@ -182,7 +181,7 @@ static void test_sheets(){
     build_ram();
     const Ram r{ram.data()};
     UnitTracker t=tracker();
-    t.job_change.ok=true;t.job_change.d={0,1,5,0}; // the page's change column for the highlighted Thief
+    t.job_change.ok=true;t.job_change.changes={0,1,5,0}; // the page's change column for the highlighted Thief
     // The unit as the game's page shows it: every value exact, the change column beside the upper row.
     auto before=accept::from_tracker(t,nullptr);
     CHECK(before.ok && before.job=="Knight" && before.name=="Pell" && before.race==t.unit.race);
@@ -202,8 +201,8 @@ static void test_sheets(){
         page[60]=0x0082a2;page[4*256+200]=0x00598a;page[20*256+128]=0x002830; // the Unit Info page
         page[(viewer_fitting_room::PageDigits::row_y[1]+3)*256+100]=0x28d3e3;        // Jump's "+1" still drawn
         const std::array<int,8> shown{0,1,5,0,0,0,0,0};
-        UnitTracker cleared=t;cleared.job_change.d={0,0,0,0};
-        CHECK(accept::page_change_ink(page.data(),1) && !accept::page_change_ink(page.data(),2));
+        UnitTracker cleared=t;cleared.job_change.changes={0,0,0,0};
+        CHECK(accept::has_change_on_page(page.data(),1) && !accept::has_change_on_page(page.data(),2));
         const auto lag=accept::from_tracker(cleared,page.data(),&shown);
         CHECK(lag.page && lag.change[1]==1 && lag.change[2]==0 && lag.change[0]==0);
         CHECK(accept::from_tracker(cleared,page.data(),nullptr).change[1]==0);
@@ -213,6 +212,196 @@ static void test_sheets(){
     t.step=viewer_fitting_room::Step::choose_unit;
     for(int v:accept::from_tracker(t,nullptr).change)CHECK(v==0);
     (void)r;
+}
+
+// The game's table of the unit's jobs. `flags` as the game writes them; the low byte is the mastered percentage.
+struct JobEntry {
+    const char* name;
+    uint32_t flags;
+};
+constexpr uint32_t is_usual = 0x3a00, is_own_job = 0x1c00, is_dimmed = 0x1800, is_unknown = 0x5800;
+
+static void put_jobs(const std::vector<JobEntry>& jobs) {
+    constexpr uint32_t list_object = 0x02038000, table = 0x02039000, names = 0x0203a000, bytes_per_name = 32;
+    w32(list_object + viewer_jobs_list::table_offset, table);
+    for (uint32_t i = 0; i < jobs.size(); ++i) {
+        const uint32_t entry = table + i * viewer_jobs_list::bytes_per_job, name = names + i * bytes_per_name;
+        const std::string letters = jobs[i].name;
+        for (uint32_t k = 0; k < letters.size(); ++k) {
+            w8(name + k, code(letters[k]));
+        }
+        w8(name + static_cast<uint32_t>(letters.size()), 0);
+        w32(entry, name);
+        w32(entry + viewer_jobs_list::about_offset, jobs[i].flags);
+    }
+}
+
+constexpr uint32_t is_without_meter = is_unknown | viewer_jobs_list::has_no_meter_bit;
+static const std::vector<JobEntry> jobs_of_pell{
+    {"Soldier", is_usual | 6}, {"Thief", is_usual | 15},       {"Knight", is_own_job | 41}, {"Archer", is_dimmed},
+    {"Monk", is_usual | 100},  {"Ninja", is_without_meter | 9}, {"Hunter", is_dimmed},       {"Seer", is_usual},
+};
+
+static void test_jobs_in_memory() {
+    build_ram();
+    put_job_list(list_stands, 3784);
+    put_jobs(jobs_of_pell);
+    const Ram memory{ram.data()};
+    const auto all = viewer_jobs_list::read_jobs(memory, charset_at, 0, 8);
+    CHECK(all.size() == 8);
+    CHECK(all[0].name == "Soldier" && all[0].can_be_chosen && !all[0].is_own && all[0].percent_mastered == 6);
+    CHECK(all[2].name == "Knight" && all[2].is_own && all[2].percent_mastered == 41);
+    CHECK(all[3].name == "Archer" && !all[3].can_be_chosen && !all[3].is_own);
+    CHECK(all[5].name == "Ninja" && !all[5].percent_mastered); // the game draws no meter there
+    const auto scrolled = viewer_jobs_list::read_jobs(memory, charset_at, 3, 5);
+    CHECK(scrolled.size() == 5 && scrolled[0].name == "Archer" && scrolled[4].name == "Seer");
+    CHECK(viewer_jobs_list::read_jobs({}, charset_at, 0, 5).empty());
+    w32(0x02038000 + viewer_jobs_list::table_offset, 0);
+    CHECK(viewer_jobs_list::read_jobs(memory, charset_at, 0, 5).empty());
+}
+
+// The meter is as long as the percentage says. The game's own has a colour that changes along the way.
+static void test_job_meters() {
+    namespace cards = viewer_jobs_cards;
+    build_ram();
+    put_job_list(list_stands, 3784);
+    put_jobs(jobs_of_pell);
+    viewer_law::Assets assets;
+    font(assets);
+    viewer_jobs::UnitMenuState page;
+    page.length = 8;
+    page.row = 1;
+    const auto jobs = viewer_jobs_list::read_jobs({ram.data()}, charset_at, 0, 5);
+    cards::Canvas canvas(384 * 216);
+    viewer_clan::Layout hits;
+    cards::draw_list(canvas, viewer_clan::DrawData{&assets}, hits, page, jobs, {}, false);
+    constexpr std::array<int, 5> lengths{3, 6, 15, 0, 36}; // of 36 columns: 6, 15, 41, 0 and 100 percent
+    for (int row = 0; row < 5; ++row) {
+        const auto line = canvas.begin() + (cards::first_job_row + row * cards::job_step + 7) * 384;
+        CHECK(std::count(line, line + 384, 0x2cb696u) == lengths[static_cast<size_t>(row)]);
+    }
+    CHECK(std::count(canvas.begin(), canvas.end(), 0xcfe700u) > 0); // the unit's own job is golden
+    CHECK(std::count(canvas.begin(), canvas.end(), 0x65716du) > 0); // and one that it cannot take is dimmed
+}
+
+// The round marks of the game's JOBS list on the lower screen.
+static std::vector<uint32_t> paint_job_list(const viewer_jobs::UnitMenuState& page) {
+    namespace cards = viewer_jobs_cards;
+    constexpr uint32_t ground = 0x2486a6, chosen = 0xff8600, not_chosen = 0x00345d;
+    std::vector<uint32_t> screen(256 * 192, ground);
+    for (int row = 0; row < cards::visible_jobs(page); ++row) {
+        const int first_y = cards::ds_first_job_row + cards::ds_job_step * row + 5;
+        const int x = cards::mark_column(dev_game_language::Language::english) + 2;
+        for (int y = first_y; y < first_y + 6; ++y) {
+            std::fill_n(screen.begin() + y * 256 + x, 6, page.first + row == page.row ? chosen : not_chosen);
+        }
+    }
+    return screen;
+}
+
+// The cursor moves on under Help, and the list scrolls. The page under Help must show what it shows without it. So it
+// does for the next unit, whose list the game has never shown without Help.
+static void test_job_list_follows_the_cursor_under_help() {
+    namespace cards = viewer_jobs_cards;
+    build_ram();
+    viewer_law::Assets assets;
+    font(assets);
+    const IconMemory icons;
+    const auto wide = frame();
+    const std::vector<uint32_t> upper(256 * 192, 0);
+    UnitTracker unit = tracker();
+    unit.menu_state.page = viewer_jobs::UnitMenuPage::jobs;
+    unit.menu_state.length = 8;
+    put_job_list(list_stands, 3784);
+    put_jobs(jobs_of_pell);
+
+    constexpr uint32_t manager = 0x02033000, window = 0x02034000;
+    const viewer_layout::Rect help{2, 4, 252, 58}; // over the first row
+    w32(manager, window);
+    w32(window, 0);
+    w32(window + 4, 0);
+    w32(window + 0x274, window);
+    w32(window + 0x270, 0x1066);
+    w32(window + 0x288, 2);
+    w16(window + 0x320, 0xffff);
+    w16(window + 0x322, 0xffff);
+    const int place[4] = {help.x, help.y, help.w, help.h};
+    for (uint32_t i = 0; i < 4; ++i) {
+        w16(window + 0x10 + 2 * i, static_cast<uint16_t>(place[i]));
+    }
+    w32(viewer_message_windows::window_manager_pointer + 4, 0); // no other window has the cursor
+    const auto set_help = [&](bool is_open) {
+        w32(viewer_message_windows::window_manager_pointer, is_open ? manager : 0);
+    };
+
+    const auto draw = [&](cards::State& state, bool is_help_open, int first, int row) {
+        set_help(is_help_open);
+        unit.menu_state.first = first;
+        unit.menu_state.row = row;
+        auto lower = paint_job_list(unit.menu_state);
+        for (int y = help.y; is_help_open && y < help.y + help.h; ++y) {
+            std::fill_n(lower.begin() + y * 256 + help.x, help.w, 0x247d86);
+        }
+        for (int picture = 0; picture < cards::State::fade_frames + 3; ++picture) {
+            state.update(upper.data(), lower.data(), wide.data(), frame_w, unit, assets, icons, ram.data());
+        }
+        CHECK(state.visible && state.shown_card == cards::State::Card::list);
+        return state.list_pixels;
+    };
+
+    const std::vector<uint32_t> empty_lower(256 * 192, 0);
+    struct Step { int first, row; };
+    const Step steps[] = {{0, 0}, {0, 1}, {0, 4}, {1, 5}, {2, 6}, {2, 2}, {1, 1}, {0, 0}};
+    cards::State with_help;
+    draw(with_help, false, 0, 0);
+    for (const Step& step : steps) {
+        cards::State without_help;
+        const auto wanted = draw(without_help, false, step.first, step.row);
+        CHECK(draw(with_help, true, step.first, step.row) == wanted);
+        for (int y = 0; y < cards::list_area.h; ++y) {
+            const auto on_page = with_help.canvas.begin() + (cards::list_area.y + y) * cards::width + cards::list_area.x;
+            CHECK(std::equal(on_page, on_page + cards::list_area.w, wanted.begin() + y * cards::list_area.w));
+        }
+    }
+    const std::vector<JobEntry> jobs_of_the_next{{"Fencer", is_usual | 15}, {"Red Mage", is_own_job | 13},
+                                                 {"Seer", is_dimmed},       {"Sniper", is_usual | 44},
+                                                 {"Spy", is_unknown},       {"Archer", is_usual},
+                                                 {"Hero", is_dimmed},       {"Assassin", is_dimmed}};
+    put_jobs(jobs_of_the_next);
+    unit.unit.job = 4;
+    for (const Step& step : steps) {
+        cards::State without_help;
+        const auto wanted = draw(without_help, false, step.first, step.row);
+        CHECK(draw(with_help, true, step.first, step.row) == wanted);
+    }
+    put_jobs(jobs_of_pell);
+    unit.unit.job = 3;
+    // B under Help: the Unit Menu is next, and the last picture stays while Help closes. Its words are on that picture, so
+    // the page goes on naming the window, or the layer of messages would draw the words a second time.
+    draw(with_help, true, 0, 0);
+    const auto last_picture = with_help.canvas;
+    unit.step = viewer_fitting_room::Step::choose_unit;
+    w32(window + 0x270, 0x1067);
+    for (int picture = 0; picture < 3; ++picture) {
+        with_help.update(upper.data(), empty_lower.data(), wide.data(), frame_w, unit, assets, icons, ram.data());
+        CHECK(with_help.visible && with_help.canvas == last_picture);
+        CHECK(with_help.messages.has(window) && !with_help.messages.has(window + 0x400));
+    }
+    unit.step = viewer_fitting_room::Step::change_job;
+    w32(window + 0x270, 0x1066);
+    // Another job has other names: nothing of the old list is left.
+    set_help(false);
+    put_job_list(list_is_away, 0);
+    const std::vector<uint32_t> empty_screen(256 * 192, 0);
+    const auto draw_without_list = [&] {
+        with_help.update(upper.data(), empty_screen.data(), wide.data(), frame_w, unit, assets, icons, ram.data());
+    };
+    draw_without_list();
+    draw_without_list();
+    CHECK(!with_help.list_pixels.empty());
+    unit.unit.job = 4;
+    draw_without_list();
+    CHECK(with_help.list_pixels.empty());
 }
 
 static void test_draw(){
@@ -228,19 +417,24 @@ static void test_draw(){
     // Every slot filled (five items, four abilities): it fits and is drawn.
     CHECK(accept::draw(c,d,sheet,nullptr,f.data(),frame_w,icons));
     auto changed=[&](int x,int y){return c[static_cast<size_t>(y)*384+x]!=scene[static_cast<size_t>(y)*384+x];};
-    int band=0,column=0;
+    namespace up = viewer_jobs_cards::unit_page;
+    const auto panel = accept::stats_panel(d);
+    CHECK(panel.x == 3 && panel.y == 25 && panel.w >= up::stats_w);
+    int band=0,column=0,stats=0;
     for(int y=0;y<216;++y)for(int x=0;x<384;++x){
         if(!changed(x,y))continue;
-        // Only the band and the column change the picture; the roster (x 0-265 below the band) and
-        // the beam are untouched, and a margin is kept at every edge.
-        const bool in_band=inside(x,y,accept::band_box),
-                   in_column=inside(x,y,accept::grown(accept::vitals_box)) || inside(x,y,accept::grown(accept::gear_box)) || inside(x,y,accept::grown(accept::skills_box));
-        CHECK(in_band || in_column);
-        CHECK(x>=3 && x<=383 && y>=3 && y<=214);
-        band+=in_band;column+=in_column;
-        CHECK(!(x<roster_right && y>=49));
+        const bool in_band=inside(x,y,accept::header_box);
+        const bool in_stats=inside(x,y,panel);
+        const bool in_column=inside(x,y,accept::grown(accept::vitals_box)) ||
+                             inside(x,y,accept::grown(accept::gear_box)) ||
+                             inside(x,y,accept::grown(accept::skills_box));
+        CHECK(in_band || in_column || in_stats);
+        CHECK(x>=3 && x<=383 && y>=2 && y<=214);
+        band+=in_band;column+=in_column;stats+=in_stats;
+        CHECK(!(x<roster_right && y>=25 && !in_stats));
+        CHECK(!(x<125 && y>=140)); // portrait and nameplate
     }
-    CHECK(band>2000 && column>2000);
+    CHECK(band>2000 && column>2000 && stats>2000);
     for(int y=27+24;y<130+24;++y)for(int x=152;x<186;++x)CHECK(!changed(x,y)); // the whole beam
     // Each filled slot and ability row carries its name (ink right of the icon / tag).
     auto ink_in=[&](int x0,int y0,int x1,int y1){
@@ -261,16 +455,17 @@ static void test_draw(){
         for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x)if(c[static_cast<size_t>(y)*384+x]==ink)return true;
         return false;
     };
-    t.job_change.ok=true;t.job_change.d={0,1,5,0};
+    t.job_change.ok=true;t.job_change.changes={0,1,5,0};
     sheet=accept::from_tracker(t,nullptr);
     CHECK(accept::draw(c,d,sheet,nullptr,f.data(),frame_w,icons));
-    const auto col=accept::columns(d,sheet);
-    CHECK(col.ok && col.x[0]==accept::band_left);
-    CHECK(!colour_in(0x28d3e3,col.value[0],19,col.x[1],31));                 // Move: no change drawn
-    CHECK(colour_in(0x28d3e3,col.value[1],19,col.x[2],31));                  // Jump +1
-    CHECK(colour_in(0x28d3e3,col.value[2],19,col.x[3],31));                  // Evasion +5
-    for(int k=0;k<4;++k)CHECK(colour_in(0x61fbfb,col.value[static_cast<size_t>(k)]-12,31,col.value[static_cast<size_t>(k)]+1,43)); // lower-row values
-    CHECK(col.x[3]+1<accept::band_right && col.value[3]<accept::band_right);
+    const int edge = up::stat_value_edge(panel);
+    for (int row = 0; row < 8; ++row) {
+        const int top = panel.y + 1 + up::stat_step * row;
+        const int bottom = top + up::stat_step;
+        CHECK(colour_in(0x61fbfb, edge - 18, top, edge + 1, bottom));
+        const bool increase = colour_in(0x28d3e3, edge + 2, top, panel.x + panel.w - 2, bottom);
+        CHECK(increase == (row == 1 || row == 2)); // Jump +1, Evasion +5
+    }
     // A removed item leaves the slot empty (no name).
     auto slot_ink=[&](int g){return ink_in(accept::name_x,slot_y(g),accept::name_end,slot_y(g)+14);};
     t.equipment[0]=Item{};t.equipment[3]=Item{};
@@ -287,11 +482,83 @@ static void test_draw(){
     CHECK(!accept::draw(c,d,sheet,nullptr,nullptr,0,icons) && !accept::draw(c,d,sheet,nullptr,f.data(),256,icons));
 }
 
+// One channel after the other, `weight` / 256 of the first colour.
+static uint32_t mixed(uint32_t first, uint32_t second, uint32_t weight) {
+    uint32_t result = 0;
+    for (int shift = 0; shift < 24; shift += 8) {
+        const uint32_t sum = ((first >> shift) & 255u) * weight + ((second >> shift) & 255u) * (256u - weight);
+        result |= (sum >> 8) << shift;
+    }
+    return result;
+}
+
+// The question opens over the list and is refused. The job names and the abilities are never seen together, and the old
+// list does not come back: its highlight would stand on the job that was refused.
+static void check_refused_question(const viewer_jobs_cards::State& question, const UnitTracker& unit,
+                                   const viewer_law::Assets& assets, const IconMemory& icons, const uint32_t* upper,
+                                   const uint32_t* lower, const uint32_t* wide) {
+    namespace cards = viewer_jobs_cards;
+    using Card = cards::State::Card;
+    constexpr int pictures = cards::State::fade_frames;
+    constexpr size_t panel = 50 * cards::width + 170;    // in the list and in Abilities
+    constexpr size_t list_only = 118 * cards::width + 170; // the list reaches further down
+    constexpr uint32_t list_colour = 0xff0000;
+    auto closed = ram;
+    std::fill_n(closed.data() + (viewer_message_windows::window_manager_pointer - ram_base), 2 * sizeof(uint32_t), 0);
+
+    cards::State state;
+    const auto draw = [&](const std::vector<uint8_t>& memory) {
+        state.update(upper, lower, wide, frame_w, unit, assets, icons, memory.data());
+        CHECK(state.visible && !state.is_changing_job);
+    };
+    draw(closed);
+    const auto page = state.canvas; // without the list
+    const uint32_t floor = page[list_only];
+    state.reset();
+    state.record = unit.unit.record;
+    state.update_list_job(unit.unit.job);
+    state.list_pixels.assign(cards::list_pixels_count, list_colour);
+    draw(closed);
+    CHECK(state.shown_card == Card::list && state.canvas[panel] == list_colour);
+
+    constexpr uint32_t between = cards::State::between_panels;
+    constexpr uint32_t names_left[] = {204, 153, 102, 51};
+    constexpr uint32_t abilities_missing[] = {204, 153, 102, 51};
+    for (const uint32_t weight : names_left) {
+        draw(ram);
+        CHECK(state.shown_card == Card::question && state.canvas[panel] == mixed(list_colour, between, weight));
+        CHECK(state.canvas[list_only] == mixed(list_colour, floor, weight));
+    }
+    for (const uint32_t weight : abilities_missing) {
+        draw(ram);
+        CHECK(state.canvas[panel] == mixed(between, question.canvas[panel], weight));
+        CHECK(state.canvas[list_only] == floor);
+    }
+    draw(ram);
+    CHECK(state.fade_pictures_left == 0 && state.canvas == question.canvas);
+
+    for (int left = pictures; left > 0; --left) {
+        draw(closed);
+        const auto weight = static_cast<uint32_t>(left * 256 / (pictures + 1));
+        CHECK(state.shown_card == Card::without_list && state.hits.pieces.empty());
+        CHECK(state.canvas[panel] == mixed(question.canvas[panel], page[panel], weight));
+        // Another unit in this moment: nothing of the question goes along.
+        auto other_unit = unit;
+        other_unit.unit.record += viewer_fitting_room::unit_record_size;
+        auto switched = state;
+        switched.update(upper, lower, wide, frame_w, other_unit, assets, icons, closed.data());
+        CHECK(switched.fade_pictures_left == 0 && switched.canvas == page);
+    }
+    draw(closed);
+    CHECK(state.fade_pictures_left == 0 && state.canvas == page);
+}
+
 // The Jobs card's state: after Yes the accept card owns the frame (no touch targets) until the JOBS
 // list slides back; it follows the record ahead of the game's page.
 // The Jobs card's state: after Yes the accept card owns the frame (no touch targets) until the JOBS
 // list slides back, and shows the unit as the game's page does even when the record is ahead of it.
 static void test_state(){
+    using Card=viewer_jobs_cards::State::Card;
     build_ram();
     viewer_law::Assets assets;font(assets);
     const IconMemory icons;
@@ -302,46 +569,46 @@ static void test_state(){
     auto tick=[&](){s.update(upper.data(),lower.data(),f.data(),frame_w,t,assets,icons,ram.data());};
     tick();
     // v0.4.3 B + rework: the Jobs card is the accept card's scene and panels (no portrait needed); the list is not up yet.
-    CHECK(s.visible && s.accept_phase==0 && s.shown==3 && s.hits.pieces.empty());
+    CHECK(s.visible && s.accept_phase==0 && s.shown_card==Card::without_list && s.hits.pieces.empty());
     {   // The JOBS list comes and goes over fade_frames pictures, never in one.
         const auto at=[&]{return s.canvas[static_cast<size_t>(viewer_jobs_cards::jobs_list.y+40)*384+static_cast<size_t>(viewer_jobs_cards::jobs_list.x+40)]&0xffffffu;};
         const auto bare=at();
-        s.list_pixels.assign(147*106,0x000000);
+        s.list_pixels.assign(viewer_jobs_cards::list_pixels_count,0x000000);
         uint32_t last=bare;
         for(int i=0;i<=viewer_jobs_cards::State::fade_frames;++i){
             tick();const uint32_t now=at();
             CHECK((now&255u)<(last&255u) && (now==0u)==(i==viewer_jobs_cards::State::fade_frames));last=now;
         }
-        CHECK(s.shown==1);
+        CHECK(s.shown_card==Card::list);
         {   // Another unit by L or R: the game takes the list away in one picture. Ours fades out, and what stands beside
             // it (here the frame's top left corner and the band) is the new unit's at once.
             const auto old=s.canvas;const auto size=viewer_fitting_room::unit_record_size;
             t.unit.record+=size;last=0;
             for(int i=0;i<=viewer_jobs_cards::State::fade_frames;++i){
                 tick();const uint32_t now=at();
-                CHECK(s.visible && s.shown==3 && (now&255u)>(last&255u) && (now==bare)==(i==viewer_jobs_cards::State::fade_frames));last=now;
+                CHECK(s.visible && s.shown_card==Card::without_list && (now&255u)>(last&255u) && (now==bare)==(i==viewer_jobs_cards::State::fade_frames));last=now;
             }
             const auto rest=s.canvas;
             t.unit.record-=size;s.reset();tick();                      // from nothing: no list to fade
-            CHECK(at()==bare && s.fade_left==0);
-            s.list_pixels.assign(147*106,0x000000);
+            CHECK(at()==bare && s.fade_pictures_left==0);
+            s.list_pixels.assign(viewer_jobs_cards::list_pixels_count,0x000000);
             for(int i=0;i<=viewer_jobs_cards::State::fade_frames;++i)tick();
             CHECK(s.canvas==old);t.unit.record+=size;tick();
             for(size_t k=0;k<rest.size();++k){
                 const int x=static_cast<int>(k%384),y=static_cast<int>(k/384);
-                const auto& l=viewer_jobs_cards::jobs_list;
-                if(x>=l.x-1 && x<l.x+146 && y>=l.y-1 && y<l.y+105)continue;
+                const auto& l=viewer_jobs_cards::list_area;
+                if(l.contains(x,y))continue;
                 if(viewer_jobs_cards::help_button.contains(x,y) || viewer_jobs_cards::back_button.contains(x,y))continue;
                 CHECK(s.canvas[k]==rest[k]);
             }
-            t.unit.record-=size;s.reset();tick();s.list_pixels.assign(147*106,0x000000);
+            t.unit.record-=size;s.reset();tick();s.list_pixels.assign(viewer_jobs_cards::list_pixels_count,0x000000);
             for(int i=0;i<=viewer_jobs_cards::State::fade_frames;++i)tick();
             {   // While the page is still the old unit's, its two buttons stay, without a touch place.
                 put_job_list(list_stands,3784);tick(); // its first picture on the screen is the next one
                 const auto spots=[&]{int n=0;for(const auto& b:{viewer_jobs_cards::help_button,viewer_jobs_cards::back_place(s.language)})
                     n+=s.canvas[static_cast<size_t>(b.y+2)*384+static_cast<size_t>(b.x+b.w-8)]!=old[static_cast<size_t>(b.y+2)*384+static_cast<size_t>(b.x+b.w-8)];return n;};
                 tick();CHECK(spots()==0);
-                t.unit_wait=1;tick();CHECK(spots()==2 && !s.can_help && !s.can_back && s.shown==1);
+                t.unit_wait=1;tick();CHECK(spots()==2 && !s.can_help && !s.can_back && s.shown_card==Card::list);
                 t.unit_wait=0;tick();CHECK(spots()==0);
                 put_job_list(list_is_away,0);tick();tick();
             }
@@ -352,9 +619,9 @@ static void test_state(){
             tick();const uint32_t now=at();
             CHECK((now&255u)>(last&255u) && (now==bare)==(i==viewer_jobs_cards::State::fade_frames));last=now;
         }
-        CHECK(s.shown==3);
+        CHECK(s.shown_card==Card::without_list);
     }
-    s.changing_job=true;
+    s.is_changing_job=true;
     tick();
     CHECK(s.visible && s.accept_phase==1 && s.hits.pieces.empty() && s.key_at(320,200)==0 && s.key_at(250,200)==0);
     const auto first=s.canvas;
@@ -370,10 +637,10 @@ static void test_state(){
     tick();CHECK(!s.visible && s.accept_phase==2);
     // The JOBS list slides back in: the change is over.
     put_job_list(list_moves,2896);
-    tick();CHECK(s.changing_job); // memory is one picture ahead of the screen
+    tick();CHECK(s.is_changing_job); // memory is one picture ahead of the screen
     tick();
-    CHECK(!s.changing_job && s.accept_phase==0);
-    s.reset();CHECK(!s.accept_declined && s.accept_phase==0 && !s.changing_job);
+    CHECK(!s.is_changing_job && s.accept_phase==0);
+    s.reset();CHECK(!s.is_accept_card_off && s.accept_phase==0 && !s.is_changing_job);
     // The change begins once the question is gone after Yes: not while it is still closing, not after Cancel.
     put_job_list(list_is_away,0);tick();
     constexpr uint32_t manager=0x02033000,node=0x02034000;
@@ -381,8 +648,8 @@ static void test_state(){
     w32(node+0x274,node);w32(node+0x270,0x76);w32(node+0x288,4);w8(node+0x318,2);w16(node+0x320,16);w16(node+0x322,17);
     auto closing=[&](int scale,int choice){
         w16(node+0x1a8,static_cast<uint16_t>(scale));
-        s.prior_choice=choice;tick();
-        return s.changing_job;
+        s.last_choice=choice;tick();
+        return s.is_changing_job;
     };
     tick();
     CHECK(viewer_jobs_cards::dialog(Ram{ram.data()}).kind==viewer_jobs_cards::Overlay::confirm);
@@ -399,23 +666,66 @@ static void test_state(){
     CHECK(!closing(1792,0) && !closing(256,0));  // Yes, but the box is still there
     CHECK(!closing(256,1));                      // Cancel
     w32(0x021299ec,0);w32(0x021299f0,0);tick();
-    CHECK(!s.changing_job);
+    CHECK(!s.is_changing_job);
     w32(0x021299ec,manager);w32(0x021299f0,node);
     // B (cancel) with the cursor on Yes (spare build 67 jobsnoyes): the box closes the same way, but nothing changes;
     // the game's held buttons show B while it closes. No accept card once the box is gone.
     w32(node+0x288,4);w16(0x02125fe4,2);
-    CHECK(!closing(1024,0) && !closing(256,0) && s.cancelled);
+    CHECK(!closing(1024,0) && !closing(256,0) && s.is_cancelled);
     w16(0x02125fe4,0);CHECK(!closing(256,0));                  // B released: still the cancelled question
     w32(0x021299ec,0);w32(0x021299f0,0);tick();
-    CHECK(!s.changing_job && s.accept_phase==0);
+    CHECK(!s.is_changing_job && s.accept_phase==0);
     // The next question (open, nothing held) clears it; A on Yes changes the job.
     w32(0x021299ec,manager);w32(0x021299f0,node);w32(node+0x288,7);w16(node+0x31c,0);
-    s.prior_choice=0;tick();CHECK(!s.cancelled);
+    s.last_choice=0;tick();CHECK(!s.is_cancelled);
+    {
+        // A full question takes the old Abilities corner, including the crest.
+        // The four names and icons replace the list with no change of width.
+        namespace cards = viewer_jobs_cards;
+        cards::Canvas background, reference;
+        accept::scene(background, f.data(), frame_w);
+        const auto sheet = accept::from_tracker(t, upper.data());
+        CHECK(accept::draw(reference, {&assets}, sheet, upper.data(), f.data(), frame_w, icons));
+        const auto original = accept::grown(accept::skills_box);
+        const auto moved = accept::grown(accept::question_skills);
+        CHECK(moved.w == original.w && moved.h == original.h);
+        for (const int lines : {2, 3, 4}) {
+            const int h = 36 + lines * 16;
+            auto screen = lower;
+            for (int y = 8; y < 8 + h; ++y) {
+                std::fill_n(screen.begin() + y * 256 + 12, cards::question_width, 0x247d86);
+            }
+            cards::State question;
+            question.update(upper.data(), screen.data(), f.data(), frame_w, t, assets, icons, ram.data());
+            CHECK(question.visible && question.hits.pieces.size() == 2);
+            if (lines == 2) {
+                check_refused_question(question, t, assets, icons, upper.data(), screen.data(), f.data());
+            }
+            for (int answer : {0, 1}) {
+                const auto point = viewer_clan::touch(question.hits, 384, 216, 165, 182 + 16 * answer);
+                CHECK(point.x == 21 && point.y == 192 + 8 + h - 34 + 7 + 16 * answer);
+            }
+            CHECK(viewer_clan::touch(question.hits, 384, 216, moved.x + 20, moved.y + 20).x < 0);
+            // The floor is different behind the transparent rounded corners.
+            for (int y = 2; y < moved.h - 2; ++y) {
+                for (int x = 2; x < moved.w - 2; ++x) {
+                    const auto dst = static_cast<size_t>((moved.y + y) * 384 + moved.x + x);
+                    const auto src = static_cast<size_t>((original.y + y) * 384 + original.x + x);
+                    if (lines < 4) {
+                        CHECK(question.canvas[dst] == reference[src]);
+                    } else if (y + moved.y < 107) {
+                        CHECK(question.canvas[dst] == background[dst]);
+                    }
+                }
+            }
+            CHECK(question.canvas[190 * 384 + 381] == background[190 * 384 + 381]);
+        }
+    }
     w32(node+0x288,4);w16(0x02125fe4,1);CHECK(!closing(1024,0));
     w16(0x02125fe4,0);
     w32(0x021299ec,0);w32(0x021299f0,0);tick();
-    CHECK(s.changing_job && s.accept_phase==1);
-    s.reset();CHECK(!s.changing_job);
+    CHECK(s.is_changing_job && s.accept_phase==1);
+    s.reset();CHECK(!s.is_changing_job);
 }
 
 // Hand-off dissolve (owner, Dec 12: no snapping): Jobs card -> accept card (and back) fades over fade_frames pictures,
@@ -423,29 +733,30 @@ static void test_state(){
 // none when the same card goes on.
 static void test_dissolve(){
     using viewer_jobs_cards::State;
+    using Card=State::Card;
     constexpr size_t n=static_cast<size_t>(viewer_jobs_cards::width)*viewer_jobs_cards::height;
     State s;
-    auto draw=[&](int card,uint32_t colour){s.begin(card);s.canvas.assign(n,colour);s.dissolve();return s.canvas[n/2];};
-    CHECK(draw(1,0x000000)==0x000000);           // first card: no fade from nothing
-    CHECK(draw(1,0x000000)==0x000000 && s.fade_left==0);
+    auto draw=[&](Card card,uint32_t colour){s.begin(card);s.canvas.assign(n,colour);s.dissolve();return s.canvas[n/2];};
+    CHECK(draw(Card::list,0x000000)==0x000000);           // first card: no fade from nothing
+    CHECK(draw(Card::list,0x000000)==0x000000 && s.fade_pictures_left==0);
     std::vector<uint32_t> seen;
-    for(int i=0;i<State::fade_frames+1;++i)seen.push_back(draw(2,0xffffff));
+    for(int i=0;i<State::fade_frames+1;++i)seen.push_back(draw(Card::accept,0xffffff));
     CHECK(seen[0]==0x1c1c1c);                    // 8/9 old (black), 1/9 new (white)
     for(int i=1;i<State::fade_frames;++i)CHECK((seen[static_cast<size_t>(i)]&255u)>(seen[static_cast<size_t>(i-1)]&255u));
     CHECK(seen[State::fade_frames-1]!=0xffffff && seen[State::fade_frames]==0xffffff);
     // And back: from the accept card's last picture (white) to the Jobs card (black).
-    CHECK(draw(1,0x000000)==0xe2e2e2 && s.fade_left==State::fade_frames-1);
-    s.reset();CHECK(s.shown==0 && s.fade_left==0);
-    CHECK(draw(2,0x123456)==0x123456);           // after a reset: no fade
+    CHECK(draw(Card::list,0x000000)==0xe2e2e2 && s.fade_pictures_left==State::fade_frames-1);
+    s.reset();CHECK(s.shown_card==Card::none && s.fade_pictures_left==0);
+    CHECK(draw(Card::accept,0x123456)==0x123456);           // after a reset: no fade
     // The game's own picture (units, portrait) where both pictures show it is the live one, never a fading copy: the
     // game may be sliding it. A pixel that is the game's in only one of the two pictures fades like a panel.
     s.reset();
-    s.begin(1);s.canvas.assign(n,0x000000);s.mark[0]=0xff000000u;s.dissolve();
-    s.begin(2);s.canvas.assign(n,0xffffff);s.mark[0]=0xffffffffu;s.mark[1]=0xffffffffu;s.dissolve();
+    s.begin(Card::list);s.canvas.assign(n,0x000000);s.roster_marks[0]=0xff000000u;s.dissolve();
+    s.begin(Card::accept);s.canvas.assign(n,0xffffff);s.roster_marks[0]=0xffffffffu;s.roster_marks[1]=0xffffffffu;s.dissolve();
     CHECK(s.canvas[0]==0xffffff && s.canvas[1]==0x1c1c1c && s.canvas[2]==0x1c1c1c);
     // A mark that something was drawn over afterwards is dropped.
-    s.begin(2);s.canvas.assign(n,0x123456);s.mark[5]=0xff654321u;s.mark[6]=0xff123456u;s.dissolve();
-    CHECK(s.mark[5]==0 && s.mark[6]==0xff123456u);
+    s.begin(Card::accept);s.canvas.assign(n,0x123456);s.roster_marks[5]=0xff654321u;s.roster_marks[6]=0xff123456u;s.dissolve();
+    CHECK(s.roster_marks[5]==0 && s.roster_marks[6]==0xff123456u);
 }
 
 // One roster placement (owner, Dec 12: "Yes, B + rework"): the plain roster screen (no card) shows the frame where every
@@ -473,8 +784,7 @@ static void test_plain_roster(){
     plain.update(true,false,g.data(),frame_w);CHECK(!plain.visible);
 }
 
-// The strip in every language: three digits everywhere and a change beside each stat that can have one. No word, number or
-// change may touch the next one, and all of it stays inside the band.
+// The Jobs preview and the compact Sort summary fit all three languages.
 static void test_strip_languages(){
     using dev_game_language::Language;
     build_ram();
@@ -486,35 +796,49 @@ static void test_strip_languages(){
         assets.words.language=l;
         auto s=accept::from_tracker(t,nullptr);
         const auto words=viewer_jobs_cards::stat_words(d);
-        CHECK(accept::stat_rows(d,true)==(l==Language::spanish?3:2) && accept::stat_rows(d,false)==2);
-        for(const bool changes:{false,true}){
-            s.stat={9,9,88,188,888,888,888,888};
-            s.change=changes?std::array<int,8>{1,-1,10,2}:std::array<int,8>{};
-            const int rows=accept::stat_rows(d,changes);
-            const auto at=accept::stat_places(d,s,accept::band_left,accept::band_right,rows);
-            CHECK(at.ok && accept::fits_all(d,s,nullptr,rows));
-            for(size_t i=0;i<8;++i){
-                const int end=at.value[i]+(s.change[i]?2+adv(accept::signed_change(s.change[i])):0);
-                CHECK(at.x[i]>=accept::band_left && end<=accept::band_right && at.row[i]>=0 && at.row[i]<rows);
-                CHECK(at.x[i]+adv(words[i])+3+adv(std::to_string(s.stat[i]))<=at.value[i]);
-                for(size_t k=0;k<8;++k)CHECK(k==i || at.row[k]!=at.row[i] || at.x[k]<at.x[i] || at.x[k]>=end+2);
+        namespace up = viewer_jobs_cards::unit_page;
+        const auto panel = accept::stats_panel(d);
+        const auto roster = up::stats_box(d, words, up::stats_x, up::stats_y);
+        CHECK(panel.x == roster.x && panel.y == roster.y && panel.w == roster.w && panel.h == roster.h);
+        CHECK(panel.x + panel.w + 2 <= viewer_jobs_cards::jobs_list.x);
+        const int value = up::stat_value_edge(panel);
+        for (const bool changes : {false, true}) {
+            s.stat = {9, 9, 88, 188, 888, 888, 888, 888};
+            s.change = changes ? std::array<int,8>{1, -1, 10, 2} : std::array<int,8>{};
+            CHECK(accept::fits_all(d, s, nullptr));
+            for (size_t i = 0; i < 8; ++i) {
+                CHECK(panel.x + up::stat_inset + adv(words[i]) + 3 + adv(std::to_string(s.stat[i])) <= value);
+                if (s.change[i]) {
+                    CHECK(value + 2 + adv(accept::signed_change(s.change[i])) <= panel.x + panel.w - 3);
+                }
+            }
+        }
+        s.change = {};
+        const auto at = accept::stat_places(d, s);
+        CHECK(at.ok);
+        for (size_t i = 0; i < 8; ++i) {
+            CHECK(at.x[i] >= accept::band_left && at.value[i] <= accept::band_right);
+            CHECK(at.row[i] >= 0 && at.row[i] < 2);
+            CHECK(at.x[i] + adv(words[i]) + 3 + adv(std::to_string(s.stat[i])) <= at.value[i]);
+            for (size_t k = 0; k < 8; ++k) {
+                CHECK(k == i || at.row[k] != at.row[i] || at.x[k] < at.x[i] || at.x[k] >= at.value[i] + 2);
             }
         }
         // A level that leaves the meter no room: the words move together, down to a meter of 8 columns, at the very
         // last (nine wide letters of the hero) to one of 4.
         std::string number,level,exp;
         s.name="Pell";s.job="Knight";
-        const auto wide=accept::row1(d,s,number,level,exp);
+        const auto wide=accept::header_places(d,s,number,level,exp);
         CHECK(wide.ok && wide.job_x==66 && accept::meter_end-wide.meter_x>=16);
         bool closer=false,closest=false;
         for(int n=1;n<40;++n){
             s.job=std::string(static_cast<size_t>(n),'J');
-            const auto r=accept::row1(d,s,number,level,exp);
+            const auto r=accept::header_places(d,s,number,level,exp);
             const int room=accept::meter_end-r.meter_x,gap=r.job_x-10-adv(number);
             if(!r.ok)break; // a job no game has
             const int least=r.name_room<adv(number) || gap==3?3:4;
             CHECK(room>=(least==3?4:gap==4?8:16) && r.job_x>=10+r.name_room+least);
-            CHECK(r.lv_x>=r.job_x+adv(s.job)+least && r.exp_x>=r.lv_x+adv(level)+least && r.meter_x>=r.exp_x+adv(exp)+(least==3?1:3));
+            CHECK(r.level_x>=r.job_x+adv(s.job)+least && r.exp_x>=r.level_x+adv(level)+least && r.meter_x>=r.exp_x+adv(exp)+(least==3?1:3));
             closer|=gap==4;closest|=gap==3;
         }
         CHECK(closer && closest);
@@ -603,18 +927,20 @@ static void test_decorations(){
     CHECK(accept::draw(a,{&plain},sheet,nullptr,f.data(),frame_w,icons));
     CHECK(accept::draw(b,{&decorated},sheet,nullptr,f.data(),frame_w,icons));
     const uint32_t figure=decorated.page_bg.rgb[12*16+10],disc=decorated.page_bg.rgb[10*16+7];
+    const auto stats = accept::stats_panel({&decorated});
+    const int edge = viewer_jobs_cards::unit_page::stat_value_edge(stats);
     int figure_px=0,disc_px=0,ornament_px=0;
     for(int y=0;y<216;++y)for(int x=0;x<384;++x){
         const uint32_t p=b[static_cast<size_t>(y)*384+x];
         if(p==a[static_cast<size_t>(y)*384+x])continue;
-        if(p==figure){++figure_px;CHECK(x>=accept::figure_x && x<=accept::band_right && y>=20 && y<=44);}
+        if(p==figure){++figure_px;CHECK(x > edge && inside(x, y, stats));}
         else if(p==disc){++disc_px;CHECK(x>=accept::medallion_x && x<accept::medallion_x+27 && y>=accept::vitals_box.y+2 && y<accept::vitals_box.y+2+32);}
         else if(p==0x123456 || p==0x654321){++ornament_px;CHECK(x>=accept::gear_box.x+viewer_jobs_cards::decor::diamond_dx && x<accept::gear_box.x+viewer_jobs_cards::decor::dot_dx+16);}
-        CHECK(!(x<roster_right && y>=49));             // never over the roster or the beam
+        CHECK(!(x < roster_right && y >= 25 && !inside(x, y, stats)));
     }
     CHECK(figure_px>100 && disc_px>100 && ornament_px>100);
     // Every stat label and digit is drawn over the figure, never under it.
-    for(int y=20;y<=44;++y)for(int x=accept::figure_x;x<=accept::band_right;++x){
+    for(int y=stats.y;y<stats.y+stats.h;++y)for(int x=stats.x;x<stats.x+stats.w;++x){
         const uint32_t p=a[static_cast<size_t>(y)*384+x];
         if(p==0xcfe7df || p==0x61fbfb)CHECK(b[static_cast<size_t>(y)*384+x]==p);
     }
@@ -671,6 +997,18 @@ static void test_roster_wrap(){
     s.item_name.fill("Arbitrary Clothing"); // 71 pixels in the synthetic font
     auto wrap=up::wrap_names(d,s,gear);
     CHECK(wrap.extra==30 && wrap.split[0]==9 && wrap.split[4]==9);
+    // Only the left edge slides. The original breaks and the right edge stay fixed.
+    const auto moved = [&](int side) {
+        return viewer_selected_unit::roster_gear_box(d, s, wrap, side, 28, frame_w);
+    };
+    CHECK(moved(0) == gear);
+    for (int side = 1; side <= 28; ++side) {
+        const auto box = moved(side);
+        CHECK(box.x >= moved(side - 1).x && box.x <= moved(side - 1).x + 1);
+        CHECK(box.x + box.w == gear.x + gear.w && box.y == gear.y && box.h == gear.h);
+        CHECK(up::wrap_names(d, s, box).split == wrap.split);
+    }
+    CHECK(moved(14).x == 300 && moved(28).x == 308);
     viewer_shop_cards::Canvas c(384*216,0);
     up::gear(c,d,s,nullptr,IconMemory{},gear,1,true,&wrap);
     CHECK(c[19*384+312]==0xcfe7df && c[118*384+312]==0xcfe7df);
@@ -693,6 +1031,153 @@ static void test_roster_wrap(){
 
 // The right-hand column of the Unit Menu and Change Jobs: names of every length stand whole on one line and nothing else of
 // the picture depends on them. 94 columns is the game's longest item, 97 its longest ability (French).
+// A name that needs more room than there is gets closer letters. Every stroke of every letter stays: the outline of a
+// letter does not cover the last column of the letter before it.
+static void test_close_letters_stay_whole() {
+    constexpr uint32_t letter = 0xcfe7df;
+    constexpr int x = 20, y = 40;
+    viewer_law::Assets assets;
+    assets.font = outlined_letters();
+    const viewer_clan::DrawData data{&assets};
+    // The longest words for each place that uses whole_name(), in a little less room than they need.
+    const char* words[] = {"Poder m\xE1gico",            // a stat on Change Equipment
+                           "88 S\xE9leb la Noctambule",  // number and name in the page's first row
+                           "Espada inmovilizadora",      // an item
+                           "Hyakushiki-masamune",
+                           "Intensification magique",    // an ability
+                           ("T\xE9" "cnicas de batalla"),
+                           "Ordenar unidades"};          // a command of the Unit Menu
+    for (const std::string word : words) {
+        const int width = viewer_shop_cards::advance(data, word);
+        for (int missing = 0; missing <= 9; ++missing) {
+            const int room = width - missing;
+            const auto steps = accept::name_steps(data, word, room);
+            viewer_shop_cards::Canvas canvas(384 * 216, 0);
+            accept::whole_name(canvas, data, x, y, room, word);
+            check_whole_letters(canvas, assets.font, word, x, y, letter, &steps);
+        }
+    }
+}
+
+// How far down the letters of a box with ABILITIES reach, and what a line of it looks like.
+struct DrawnSkills {
+    viewer_shop_cards::Canvas canvas = viewer_shop_cards::Canvas(384 * 216, 0);
+    int last_letter_row = -1;
+};
+static DrawnSkills draw_skills(const viewer_clan::DrawData& data, const accept::Sheet& sheet, viewer_layout::Rect box,
+                               int pitch) {
+    constexpr uint32_t letter = 0xcfe7df;
+    DrawnSkills drawn;
+    viewer_jobs_cards::unit_page::skills(drawn.canvas, data, sheet, box, 1, true, pitch);
+    for (size_t i = 0; i < drawn.canvas.size(); ++i) {
+        if (drawn.canvas[i] == letter) {
+            drawn.last_letter_row = static_cast<int>(i / 384);
+        }
+    }
+    return drawn;
+}
+// The page of the made-up unit, with four abilities or, as an Alchemist, with five.
+static accept::Sheet sheet_with(int abilities) {
+    const uint32_t extras = viewer_fitting_room::job_table_addr + 3 * viewer_fitting_room::job_row_size +
+                            viewer_fitting_room::job_extras;
+    w8(extras, abilities == 5 ? viewer_fitting_room::job_brings_items : 0);
+    const auto sheet = accept::from_tracker(tracker(), nullptr);
+    w8(extras, 0);
+    return sheet;
+}
+static bool is_same(const viewer_layout::Rect& a, const viewer_layout::Rect& b) {
+    return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+}
+// An Alchemist has the set "Items" as a fifth line. It stands where the box has room for it, and a lower box shows the
+// four lines of every other unit in their usual places.
+static void test_fifth_ability() {
+    namespace up = viewer_jobs_cards::unit_page;
+    viewer_law::Assets assets;
+    font(assets);
+    const viewer_clan::DrawData data{&assets};
+    const auto four = sheet_with(4), five = sheet_with(5);
+    CHECK(four.abilities.count == 4 && five.abilities.count == 5);
+    CHECK(five.ability[0] == "Swordplay" && five.ability[1] == "Tricks" && five.ability[2] == "Items");
+    CHECK(five.ability[3] == "Riposte" && five.ability[4] == "Shieldbearer");
+
+    // Set Abilities and Change Equipment: one line more, and nothing under the box's edge.
+    constexpr int low_pitch = viewer_ability_cards::pages::pitch;
+    constexpr viewer_layout::Rect high_box{270, 100, 113, viewer_ability_cards::pages::panels_h};
+    const auto usual = draw_skills(data, four, high_box, low_pitch), longer = draw_skills(data, five, high_box, low_pitch);
+    CHECK(longer.last_letter_row == usual.last_letter_row + low_pitch);
+    CHECK(longer.last_letter_row < high_box.y + high_box.h - 1);
+    // A box that is too low for five lines shows the usual four, in their usual places.
+    CHECK(draw_skills(data, five, accept::skills_box, up::row_h).canvas ==
+          draw_skills(data, four, accept::skills_box, up::row_h).canvas);
+}
+
+// The Unit Menu: the box grows up over free ground. EQUIPMENT with names of two rows can reach so far down that the
+// lines must stand closer, and with five such names there is no room at all.
+static void test_fifth_ability_on_the_unit_menu() {
+    namespace up = viewer_jobs_cards::unit_page;
+    namespace menu = viewer_selected_unit;
+    viewer_law::Assets assets;
+    font(assets);
+    const viewer_clan::DrawData data{&assets};
+    const auto four = sheet_with(4), five = sheet_with(5);
+    const auto usual_lines = draw_skills(data, four, menu::roster_skills, up::row_h);
+    const int usual_end = menu::roster_skills.y + menu::roster_skills.h;
+    for (int long_names = 0; long_names <= viewer_fitting_room::equipment_slots; ++long_names) {
+        auto gear = menu::roster_gear;
+        gear.h += long_names * up::GearWrap::step;
+        const auto usual = menu::roster_skills_place(four, gear);
+        CHECK(is_same(usual.box, menu::roster_skills) && usual.pitch == up::row_h);
+
+        const auto place = menu::roster_skills_place(five, gear);
+        const auto drawn = draw_skills(data, five, place.box, place.pitch);
+        CHECK(place.box.y >= gear.y + gear.h + 2 && place.box.y + place.box.h == usual_end);
+        CHECK(place.pitch == (long_names == 3 || long_names == 4 ? up::close_row_h : up::row_h));
+        CHECK(up::shown_abilities(five, place.box.h, place.pitch).count == (long_names == 5 ? 4u : 5u));
+        CHECK(drawn.last_letter_row < usual_end - 2);
+        if (long_names <= 2) {
+            CHECK(place.box.y == menu::roster_skills.y - up::row_h);
+            CHECK(drawn.last_letter_row == usual_lines.last_letter_row);
+        }
+    }
+    // The formation takes taps beside the box, not under it.
+    viewer_clan::Layout beside_usual, beside_higher;
+    const int new_top = menu::roster_skills.y - up::row_h, x = menu::roster_skills.x + 10;
+    menu::map_roster(beside_usual, frame_w, menu::roster_stats);
+    menu::map_roster(beside_higher, frame_w, menu::roster_stats, 0, true, menu::roster_gear, true, new_top);
+    for (int y = new_top; y < menu::roster_skills.y; ++y) {
+        CHECK(viewer_clan::touch(beside_usual, 384, 216, x, y).x >= 0);
+        CHECK(viewer_clan::touch(beside_higher, 384, 216, x, y).x < 0);
+    }
+}
+
+// Change Jobs has no free ground: EQUIPMENT and ABILITIES both stand closer for an Alchemist, and only then.
+static void test_fifth_ability_on_change_jobs() {
+    namespace up = viewer_jobs_cards::unit_page;
+    viewer_law::Assets assets;
+    font(assets);
+    const viewer_clan::DrawData data{&assets};
+    const auto four = sheet_with(4), five = sheet_with(5);
+    const auto usual = accept::list_places(four), close = accept::list_places(five);
+    CHECK(is_same(usual.gear, accept::gear_box) && is_same(usual.skills, accept::skills_box));
+    CHECK(is_same(usual.question_skills, accept::question_skills) && usual.pitch == up::row_h);
+
+    CHECK(close.pitch == up::close_row_h && close.gear.y == usual.gear.y);
+    CHECK(close.gear.y + close.gear.h + 2 == close.skills.y);
+    CHECK(close.skills.y + close.skills.h == usual.skills.y + usual.skills.h);
+    for (const auto& box : {close.skills, close.question_skills}) {
+        CHECK(up::shown_abilities(five, box.h, close.pitch).count == 5);
+        CHECK(draw_skills(data, five, box, close.pitch).last_letter_row < box.y + box.h - 2);
+    }
+    // A long question covers a slot of EQUIPMENT completely or not at all, at both distances.
+    for (const auto& places : {usual, close}) {
+        for (int rows = 2; rows <= 5; ++rows) {
+            const int top = viewer_jobs_cards::question_box_top(rows, places.pitch);
+            const int last_slot_end = viewer_jobs_cards::first_slot_top + 5 * places.pitch;
+            CHECK(top >= last_slot_end || (top - viewer_jobs_cards::first_slot_top) % places.pitch == 0);
+        }
+    }
+}
+
 static void test_long_names(){
     namespace up=viewer_jobs_cards::unit_page;
     viewer_law::Assets assets;font(assets);
@@ -746,9 +1231,9 @@ static void test_long_names(){
     bool squeezed=false;
     for(int w=40;w<=120;w+=4){
         s.name=name(w);
-        const auto r=accept::row1(d,s,numbered,level,exp);
-        CHECK(r.ok && accept::meter_end-r.meter_x>=4 && r.job_x>=10+r.name_room+3 && r.lv_x>=r.job_x+adv(s.job)+3 &&
-              r.exp_x>=r.lv_x+adv(level)+3 && r.meter_x>=r.exp_x+adv(exp)+1);
+        const auto r=accept::header_places(d,s,numbered,level,exp);
+        CHECK(r.ok && accept::meter_end-r.meter_x>=4 && r.job_x>=10+r.name_room+3 && r.level_x>=r.job_x+adv(s.job)+3 &&
+              r.exp_x>=r.level_x+adv(level)+3 && r.meter_x>=r.exp_x+adv(exp)+1);
         squeezed|=r.name_room<adv(numbered);
         if(w<=72)CHECK(r.name_room==adv(numbered));
     }
@@ -857,6 +1342,118 @@ static void test_monument(){
     w8(rec+0x14,0);
 }
 
+// The crystal follows the selected record's place, even after sorting has changed the order of the benches.
+static void set_browsing_places(uint32_t party) {
+    constexpr uint32_t benches = 0x0203f200;
+    w32(party + 0x7c, benches);
+    constexpr int places[] = {12, 19, 18, 13, 20};
+    uint32_t index = 0;
+    for (int place : places) {
+        const uint32_t entry = 0x0203f300 + index * 0x100;
+        w32(benches + 4 * (index + 1), entry);
+        w32(entry, rec + index * viewer_fitting_room::unit_record_size);
+        const int bench = place / 6;
+        const int slot = place % 6;
+        w8(entry + 0x6e, static_cast<uint8_t>(slot));
+        w8(entry + 0x6f, static_cast<uint8_t>(2 * bench + 2));
+        w16(entry + 0x24, static_cast<uint16_t>(480 - 32 * bench + 16 * slot));
+        w16(entry + 0x26, static_cast<uint16_t>(272 + 16 * bench + 8 * slot));
+        ++index;
+    }
+    w32(benches + 4 * (index + 1), 0);
+}
+
+// Browsing exposes the selected unit. Taps follow the picture on screen, two frames behind the request.
+static void test_roster_browsing(const viewer_law::Assets& assets, const std::vector<uint32_t>& upper,
+                                 std::vector<uint32_t> lower, uint32_t party, uint32_t manager, uint32_t menu) {
+    namespace room = viewer_fitting_room;
+    const auto saved = ram;
+    w32(manager, 0);
+    w32(viewer_unit_pages::input_window, 0);
+    set_browsing_places(party);
+    auto character = tracker();
+    character.step = room::Step::choose_unit;
+    character.fade = 256;
+    for (int x : {236, 246, 254}) {
+        lower[177 * 256 + x] = room::c_tab_edge;
+        lower[178 * 256 + x] = room::c_tab_light;
+        lower[189 * 256 + x] = room::c_tab_shade;
+        lower[190 * 256 + x] = room::c_tab_black;
+    }
+    lower[182 * 256 + 254] = room::c_tab_body;
+    viewer_selected_unit::View view;
+    const IconMemory icons;
+    const auto wide = frame();
+    scene_room::Room pending{};
+    const auto tick = [&](uint32_t index) {
+        character.unit.record = rec + index * room::unit_record_size;
+        view.room_drawn = pending;
+        pending = view.room();
+        view.update(upper.data(), lower.data(), wide.data(), frame_w, character, assets, icons, ram.data());
+        const int side = view.room_drawn.side;
+        if (view.why == 5) {
+            const auto point = viewer_clan::touch(view.hits, 384, 216, 131 + side, 96);
+            CHECK(point.x == 131 - 43 && point.y == 192 + 96 - 24);
+            CHECK(viewer_clan::touch(view.hits, 384, 216, 99, 112).x < 0);
+            CHECK(view.button_at(230, 205) == DEV_BUTTON_B);
+        }
+        return view.room().side;
+    };
+    CHECK(tick(0) == 0 && tick(3) == 0 && tick(4) == 0 && view.why == 5);
+    for (int i = 0; i < 8; ++i) {
+        CHECK(tick(2) > 0 && view.why == 5);
+    }
+    CHECK(tick(1) == 28 && tick(2) == 28 && view.room_drawn.side == 28);
+    CHECK(viewer_clan::touch(view.hits, 384, 216, 99 + 28, 112).x == 99 - 43);
+    // The sixth unit's center at (274, 104) moved right by 28 columns.
+    const auto tap = [&](int x, int y) { return viewer_clan::touch(view.hits, 384, 216, x, y); };
+    CHECK(tap(302, 104).x == 231 && tap(302, 104).y == 192 + 80);
+    CHECK(tap(302, 114).x == 231 && tap(302, 114).y == 192 + 90);
+    CHECK(tap(302, 100).x < 0 && tap(302, 102).x < 0 && tap(302, 103).x == 231);
+    CHECK(tap(326, 133).x == 255 && tap(327, 133).x < 0 && tap(302, 134).x < 0);
+    const auto equipment = character.equipment;
+    copy(character.equipment[0].name, "Arbitrary Clothing");
+    CHECK(tick(2) == 28 && tap(302, 104).x < 0 && tap(302, 108).x < 0 && tap(302, 109).x == 231);
+    // The game selects the sixth unit at its feet, below the sprite center.
+    CHECK(tap(302, 114).x == 231 && tap(302, 114).y == 192 + 90);
+    CHECK(tap(291, 100).x == 220 && tap(292, 100).x < 0);
+    // Two through five wraps would cover the feet. The tab moves with Equipment.
+    for (size_t i = 1; i < character.equipment.size(); ++i) {
+        copy(character.equipment[i].name, "Arbitrary Clothing");
+        CHECK(tick(2) == 28 && tap(302, 114).x == 231 && tap(302, 114).y == 192 + 90);
+        CHECK(tap(307, 114).x == 236 && tap(308, 114).x < 0);
+        CHECK(tap(275, 60).x == 204 && tap(276, 60).x < 0);
+        CHECK(tap(302, 134).x < 0);
+    }
+    CHECK(view.canvas[19 * 384 + 328] == 0xcfe7df && view.canvas[118 * 384 + 328] == 0xcfe7df);
+    CHECK(tap(308, 132).x < 0 && tap(308, 133).x == 237);
+    CHECK(tap(326, 133).x == 255 && tap(327, 133).x < 0);
+    // Do not squeeze either half of a long name. The full-width panel wins.
+    copy(character.equipment[4].name, "ABCDEFGHIJKLMNOP Q");
+    CHECK(tick(2) == 28 && tap(302, 132).x < 0 && tap(302, 133).x == 231 && tap(302, 134).x < 0);
+    CHECK(view.canvas[19 * 384 + 312] == 0xcfe7df);
+    copy(character.equipment[4].name, "Q ABCDEFGHIJKLMNOP");
+    CHECK(tick(2) == 28 && tap(302, 114).x < 0);
+    copy(character.equipment[4].name, "ABCDEFGHIJKLMNOP");
+    CHECK(tick(2) == 28 && tap(302, 114).x < 0);
+    character.equipment = equipment;
+    const int returning = tick(4);
+    CHECK(returning < 28 && returning >= 22 && tick(1) == 28);
+    w32(manager, menu);
+    w32(viewer_unit_pages::input_window, menu);
+    for (int i = 0; i < 10; ++i) {
+        tick(1);
+        CHECK(view.why == 11 && view.interactive);
+    }
+    CHECK(view.room_drawn.side == 0 && view.room().side == 0);
+    w32(manager, 0);
+    w32(viewer_unit_pages::input_window, 0);
+    CHECK(tick(2) > 0 && view.why == 5);
+    character.active = false;
+    CHECK(tick(2) == 0 && view.hits.pieces.empty());
+    ram = saved;
+}
+
 // Sort Units and Dismiss Unit: the page stays up, the game's window is a layer on it (it used to drop the page for the
 // bare lower screen). Window places and steps as on a dual-screen run (private-test 102); the words are made up.
 static void test_unit_menu_layers(){
@@ -904,30 +1501,148 @@ static void test_unit_menu_layers(){
         v.update(upper.data(),low.data(),f.data(),frame_w,t,assets,icons,ram.data());
         request[1]=v.room();
     };
+    test_roster_browsing(assets, upper, lower, party, manager, menu);
     w32(0x021299f0,menu);tick(lower);
     CHECK(v.visible && v.why==11 && v.interactive);
     const auto page=v.canvas;
     struct Box {int x0=384,y0=216,x1=-1,y1=-1;};
-    // The heading's buttons: Item List, which does nothing under a window, goes and A Select takes its place.
-    const auto heading=[](int x,int y){return x>=viewer_selected_unit::menu_pills.select.x && x<viewer_selected_unit::menu_pills.back.x && y>=51 && y<69;};
+    namespace unit=viewer_selected_unit;
+    const auto footer=[](int x,int y){return x>=132 && x<263 && y>=180 && y<216;};
     const auto changed=[&]{Box b;
-        for(int y=0;y<216;++y)for(int x=0;x<384;++x)if(!heading(x,y) && v.canvas[static_cast<size_t>(y*384+x)]!=page[static_cast<size_t>(y*384+x)])
+        for(int y=0;y<216;++y)for(int x=0;x<384;++x)if(!footer(x,y) && v.canvas[static_cast<size_t>(y*384+x)]!=page[static_cast<size_t>(y*384+x)])
             b={std::min(b.x0,x),std::min(b.y0,y),std::max(b.x1,x),std::max(b.y1,y)};
         return b;};
     const auto touch=[&](int x,int y){return viewer_clan::touch(v.hits,384,216,x,y);};
-    // The panel at the menu's place: how many rows it has (its rim runs down the left side), and its ink.
+    // The wider Sort Units panel, including its heading.
     constexpr int px0=3,py0=49,pw=262,ph=48;
     const auto ink_in=[&](int x0,int y0,int w,int h,uint32_t ink){int n=0;
         for(int y=y0;y<y0+h;++y)for(int x=x0;x<x0+w;++x)n+=v.canvas[static_cast<size_t>(y*384+x)]==ink;return n;};
     // A on Sort Units: the description closes, the command list slides away and rests beyond the edge. Its words leave the
     // panel to the right in the same pictures, cut at the rim; nothing outside the page's left part changes.
-    const auto quiet=[&](int bottom){const auto b=changed();return b.x1<0 || (b.x0>=px0 && b.x1<=266 && b.y0>=py0 && b.y1<=bottom);};
+    const auto quiet=[&]{
+        const auto b=changed();
+        return b.x1<0 || (b.x0>=px0 && b.x1<=266 && b.y0>=unit::roster_header.y && b.y1<180);
+    };
+    // Selecting a unit adds only the commands and description, including their shadows.
+    viewer_clan::Layout roster_hits;
+    unit::Canvas before_select;
+    CHECK(unit::draw_roster(before_select,roster_hits,t,assets,icons,upper.data(),lower.data(),f.data(),
+                            frame_w,v.monument,dev_game_language::Language::english,unit::Roster::fading));
+    for(int y=0;y<216;++y)for(int x=0;x<384;++x){
+        const auto i=static_cast<size_t>(y*384+x);
+        if(x<148 || x>=263 || y<24 || y>=180)CHECK(page[i]==before_select[i]);
+    }
+    // The cards are the same over anything else: in a battle they lie over the field, and what is free of them shows it.
+    {
+        constexpr uint32_t free_place = 0xff00ff;
+        unit::Canvas scene, cards(page.size(), free_place);
+        viewer_clan::Layout taps;
+        unit::Panel panel;
+        unit::KeyPicture x_key;
+        viewer_jobs::roster_scene(scene, f.data(), frame_w);
+        CHECK(unit::draw_menu(cards, taps, t, assets, icons, upper.data(), lower.data(), unit::read({ram.data()}),
+                              ram.data(), v.monument, true, &x_key, nullptr, viewer_prompt::full, panel));
+        size_t card_pixels = 0;
+        for (size_t i = 0; i < page.size(); ++i) {
+            card_pixels += cards[i] != free_place;
+            CHECK(page[i] == (cards[i] == free_place ? scene[i] : cards[i]));
+        }
+        CHECK(card_pixels > page.size() / 4 && card_pixels < page.size());
+    }
+    CHECK(v.button_at(146,188)==DEV_BUTTON_A && v.button_at(210,188)==DEV_BUTTON_X);
+    CHECK(v.button_at(230,205)==DEV_BUTTON_B && !v.button_at(100,60));
+    for(int i=0;i<5;++i){
+        for(const int x:{unit::command_left,unit::command_left+unit::command_width-1}){
+            const auto p=touch(x,unit::command_top+i*unit::command_h+5);
+            CHECK(p.x>=163 && p.x<249 && p.y==192+72+16+16*i+5);
+        }
+    }
+    w32(lines+0x124,0x4210);tick(lower);
+    CHECK(v.interactive && touch(unit::command_left,unit::command_top+1).x<0);
+    w32(lines+0x124,0x7fff);tick(lower);CHECK(v.canvas==page);
+    // Four options sit 16 pixels lower. Recruits use their own four and no footer buttons.
+    for(bool hire:{false,true}){
+        auto short_list=v;
+        auto character=t;
+        character.unit.is_recruit=hire;
+        w16(menu+0x12,hire?104:88);w16(menu+0x16,84);
+        w32(menu+0x68c,0x03030404);w16(menu+0x6a4,0);
+        if(hire){w32(menu+0x69c,0x0002000a);w32(menu+0x6a0,0x000b0004);}
+        short_list.update(upper.data(),lower.data(),f.data(),frame_w,character,assets,icons,ram.data());
+        CHECK(short_list.visible && short_list.interactive && short_list.why==11);
+        CHECK(short_list.button_at(230,205)==(hire?0:DEV_BUTTON_B));
+        for(int row=0;row<5;++row){
+            const auto tap=viewer_clan::touch(short_list.hits,384,216,unit::command_left,unit::command_top+row*12+5);
+            if(row<4)CHECK(tap.y==192+(hire?104:88)+16+16*row+5);
+            else CHECK(tap.x<0);
+        }
+    }
+    w16(menu+0x12,72);w16(menu+0x16,100);
+    w32(menu+0x68c,0x03030505);w16(menu+0x6a4,8);
+    w32(menu+0x69c,0x00050003);w32(menu+0x6a0,0x00070006);
+
+    // Keep a long translated command between the stats and emblem, with full text.
+    for(auto lang:{dev_game_language::Language::french,dev_game_language::Language::spanish}){
+        assets.words.language=lang;
+        std::array<std::string,5> names{"One","Two","Three","Four",std::string(30,'W')};
+        const viewer_clan::DrawData data{&assets};
+        const auto stats=unit::stats_panel(data);
+        const auto widened=unit::command_panel(data,names,5,stats);
+        CHECK(widened.w>unit::command_box.w && widened.x+widened.w+1<=unit::race_mark.x);
+        CHECK(widened.x>=stats.x+stats.w+2);
+        names[4].append(20,'W');
+        CHECK(!unit::command_panel(data,names,5,stats).w);
+        CHECK(unit::command_panel(data,names,4,stats).w==unit::command_box.w);
+    }
+    assets.words.language=dev_game_language::Language::english;
+    // A synthetic race head stays in place on both pages, including its extreme left and right pixels.
+    {
+        auto marked=assets;
+        const auto head=viewer_shop::race_silhouette(t.unit.race);
+        constexpr uint32_t ink=0x12ab34;
+        marked.page_art.rgb[head.pal*16+1]=ink;
+        std::fill_n(marked.page_art.tiles.begin()+head.tile*32,16*32,0x11);
+        auto selected=v;
+        selected.update(upper.data(),lower.data(),f.data(),frame_w,t,marked,icons,ram.data());
+        CHECK(selected.visible && selected.interactive);
+        unit::Canvas browse;
+        CHECK(unit::draw_roster(browse,roster_hits,t,marked,icons,upper.data(),lower.data(),f.data(),
+                                frame_w,v.monument,dev_game_language::Language::english,unit::Roster::fading));
+        const int top = unit::race_mark.y + (unit::race_mark.h - head.h) / 2;
+        for (int y = top; y < top + head.h; ++y) {
+            for (int x = unit::race_mark.x; x < unit::race_mark.x + head.w; ++x) {
+                const auto index = static_cast<size_t>(y * 384 + x);
+                CHECK(selected.canvas[index] == ink && browse[index] == ink);
+            }
+        }
+        // A smaller head with uneven transparent margins is centered. Its tab runs
+        // to the equipment border without any of the original sliced disc behind it.
+        std::fill_n(marked.page_art.tiles.begin() + head.tile * 32, 16 * 32, 0);
+        marked.page_art.tiles[static_cast<size_t>(head.tile * 32)] = 0x11;
+        auto tab = before_select;
+        unit::draw_race_tab(tab, marked.page_art, t.unit.race);
+        const int middle = unit::race_mark.y + unit::race_mark.h / 2;
+        const auto row = static_cast<size_t>(middle * 384);
+        CHECK(tab[row + 276] == ink && tab[row + 277] == ink);
+        CHECK(tab[row + 262] == viewer_jobs_cards::decor::border_dark);
+        CHECK(tab[row + 263] == viewer_jobs_cards::decor::equipment_light);
+        CHECK(tab[row + 291] == 0x3071db && tab[row + 292] == before_select[row + 292]);
+        CHECK(tab[row + 261] == before_select[row + 261]);
+        auto inset = unit::roster_gear;
+        inset.x += 16;
+        inset.w -= 16;
+        tab = before_select;
+        unit::draw_race_tab(tab, marked.page_art, t.unit.race, inset);
+        CHECK(tab[row + 292] == ink && tab[row + 293] == ink);
+        CHECK(tab[row + 307] == 0x3071db && tab[row + 308] == before_select[row + 308]);
+        CHECK(tab[row + 275] == before_select[row + 275]);
+    }
     const auto menu_away=[&](int row){
         w32(targets,0);w32(0x021299f0,0);w32(menu+0x68c,0x00000505u|static_cast<uint32_t>(row)<<16|static_cast<uint32_t>(row)<<24);w32(menu+0x270,0x606);w32(desc+0x270,0x1067);
         for(int x=156;x<256;x+=16){
             w16(menu+0x10,static_cast<uint16_t>(x));tick(bare);
-            CHECK(v.visible && !v.interactive && v.hits.pieces.empty() && quiet(163));
-            if(x>156)CHECK(ink_in(px0+3,py0+18,std::max(0,(x-156)*pw/100-2),28,0xf2e8d7)==0);   // gone from the left
+            CHECK(v.visible && !v.interactive && v.hits.pieces.empty() && quiet());
+            if(x>156)CHECK(ink_in(unit::command_box.x+3,unit::command_top,(x-156)*unit::command_box.w/100-2,60,0xf2e8d7)==0);   // gone from the left
         }
         w16(menu+0x10,256);w32(menu+0x270,0x600);w32(menu+4,0);
     };
@@ -937,7 +1652,7 @@ static void test_unit_menu_layers(){
      CHECK(back.why!=15 && !back.interactive);w32(targets,0);}
     int room_now=v.panel_grown();
     for(int i=0;i<9;++i){
-        tick(bare);CHECK(v.visible && !v.interactive && quiet(163) && v.button_at(100,60)==0);
+        tick(bare);CHECK(v.visible && !v.interactive && quiet() && v.button_at(146,188)==0);
         CHECK(v.panel_grown()>=room_now && v.panel_grown()-room_now<=4);room_now=v.panel_grown();   // no jump
         CHECK(ink_in(px0+3,py0+18,pw-6,26,0xf2e8d7)==0);
     }
@@ -947,14 +1662,20 @@ static void test_unit_menu_layers(){
     int seen=0;
     for(const int x:{256,240,224,208,192,176}){
         w16(list+0x10,static_cast<uint16_t>(x));tick(bare);
-        CHECK(v.visible && !v.interactive && v.hits.pieces.empty() && quiet(163));
+        CHECK(v.visible && !v.interactive && v.hits.pieces.empty() && quiet());
         const int now=ink_in(px0+3,py0+18,pw-6,48,0xf2e8d7);CHECK(now>=seen);seen=now;
         if(x>200)CHECK(ink_in(px0+3,py0+18,80,48,0xf2e8d7)==0);
     }
     w16(list+0x10,170);tick(bare);
-    CHECK(v.visible && v.interactive && quiet(163) && seen>0);
+    CHECK(v.visible && v.interactive && quiet() && seen>0);
     {std::vector<uint32_t> scene;viewer_jobs::roster_scene(scene,f.data(),frame_w);
-    for(int y=119;y<216;++y)for(int x=0;x<267;++x)CHECK(v.canvas[static_cast<size_t>(y*384+x)]==scene[static_cast<size_t>(y*384+x)]);} // units in sight
+    // The popup's wider list must still leave all eight numbers and the MVP region above it.
+    viewer_jobs_cards::unit_page::band(scene,{&assets},accept::from_tracker(t,upper.data()),upper.data(),accept::band_box,true);
+    for(int y=3;y<49;++y)for(int x=3;x<265;++x){
+        const auto index=static_cast<size_t>(y*384+x);
+        CHECK(v.canvas[index]==scene[index]);
+    }
+    for(int y=119;y<180;++y)for(int x=0;x<267;++x)CHECK(v.canvas[static_cast<size_t>(y*384+x)]==scene[static_cast<size_t>(y*384+x)]);} // units in sight
     // All fourteen names, in columns of four: ink in each place, the chosen one lit. A tap reaches the game's own row for
     // the eight names its window shows, and nothing for the others.
     std::array<std::string,viewer_selected_unit::Layer::rows> all;
@@ -973,9 +1694,17 @@ static void test_unit_menu_layers(){
         else CHECK(p.x<0 && q.x<0);
     }
     CHECK(touch(60,55).x<0 && touch(150,130).x<0 && touch(320,100).x<0);                    // nothing of the page below
-    CHECK(v.button_at(180,60)==DEV_BUTTON_A && v.button_at(230,60)==DEV_BUTTON_B && v.button_at(100,60)==0 && v.button_at(145,60)==0); // no Item List here
-    const auto gold=[&](int x0,int x1){int n=0;for(int y=51;y<67;++y)for(int x=x0;x<x1;++x){const uint32_t p=v.canvas[static_cast<size_t>(y*384+x)];n+=(p>>16)>0xc0 && ((p>>8)&255u)<0xc0 && (p&255u)<0x60;}return n;};
-    CHECK(gold(85,159)==0 && gold(159,210)>150 && gold(213,262)>150);
+    CHECK(v.button_at(180,205)==DEV_BUTTON_A && v.button_at(230,205)==DEV_BUTTON_B);
+    CHECK(!v.button_at(180,60) && !v.button_at(210,188));
+    const auto gold=[&](int x0,int x1,int y0){
+        int n=0;
+        for(int y=y0;y<y0+16;++y)for(int x=x0;x<x1;++x){
+            const uint32_t p=v.canvas[static_cast<size_t>(y*384+x)];
+            n+=(p>>16)>0xc0 && ((p>>8)&255u)<0xc0 && (p&255u)<0x60;
+        }
+        return n;
+    };
+    CHECK(gold(186,260,180)==0 && gold(156,207,198)>150 && gold(210,259,198)>150);
     const auto first=v.canvas;
     w32(list+0x68c,0x0101080e);tick(bare);CHECK(v.canvas!=first && name_ink(1,0xffe882u)>8 && name_ink(0,0xffe882u)==0);
     // The game scrolls its eight names; here nothing moves but the light, and taps follow the game's window.
@@ -986,8 +1715,8 @@ static void test_unit_menu_layers(){
     place(6,0);tick(bare);CHECK(v.canvas==rest && !v.hits.pieces.empty());
     // B: the names leave the panel, which keeps its height and stays until the game's command list and words are back.
     w32(0x021299f0,0);w32(list+0x270,0x206);
-    for(const int x:{170,186,202,218,234,250}){w16(list+0x10,static_cast<uint16_t>(x));tick(bare);CHECK(v.visible && !v.interactive && v.hits.pieces.empty() && quiet(163));}
-    w16(list+0x10,256);w32(list+0x270,0x200);tick(bare);CHECK(v.visible && quiet(163) && v.panel_grown()==20);
+    for(const int x:{170,186,202,218,234,250}){w16(list+0x10,static_cast<uint16_t>(x));tick(bare);CHECK(v.visible && !v.interactive && v.hits.pieces.empty() && quiet());}
+    w16(list+0x10,256);w32(list+0x270,0x200);tick(bare);CHECK(v.visible && quiet() && v.panel_grown()==20);
     const auto closed=v.canvas;
     CHECK(ink_in(px0+3,py0+18,pw-6,48,0xf2e8d7)==0);
     w32(menu+4,0);
@@ -1013,7 +1742,7 @@ static void test_unit_menu_layers(){
      CHECK(v.visible && !v.interactive && ink_in(px0+4,py0+18,74,24,0xffe882)==0 && ink_in(px0+4,py0+18,74,12,0xf2e8d7)>8 && ink_in(px0+4,py0+30,74,12,0xf2e8d7)>8);
      w32(ask+0x270,0x76);w32(ask+0x288,7);
      tick(low);
-     CHECK(v.visible && v.interactive && quiet(163));
+     CHECK(v.visible && v.interactive && quiet());
      const auto asked_now=v.canvas;
      CHECK(ink_in(px0+8,py0+4,80,13,0x92f1dd)>8 && ink_in(px0+4,py0+18,74,12,0xf2e8d7)>8 && ink_in(px0+4,py0+30,74,12,0xffe882)>8);
      w32(ask+0x320,0x00190018);tick(low);CHECK(v.visible && v.interactive && v.canvas==asked_now);   // other text numbers, same question
@@ -1037,9 +1766,16 @@ static void test_unit_menu_layers(){
         int g=v.panel_grown();
         const auto shrinks=[&]{const bool ok=v.panel_grown()<=g && g-v.panel_grown()<=4;g=v.panel_grown();return ok;};
         for(int x=256;x>=156;x-=20){w16(menu+0x10,static_cast<uint16_t>(x));tick(bare);CHECK(v.visible && shrinks());}
+        // The game already accepts input, but Select is still below its normal row.
+        // Item List has not appeared. A touch must reach only the buttons in view.
+        CHECK(v.interactive && gold(160, 180, 198) > 0 && gold(210, 260, 180) == 0);
+        CHECK(v.button_at(170, 202) == DEV_BUTTON_A);
+        CHECK(!v.button_at(146, 183) && !v.button_at(210, 188));
+        CHECK(v.button_at(230, 205) == DEV_BUTTON_B);
         w16(menu+0x10,156);w32(desc+0x288,2);
         for(int i=0;i<12;++i){tick(lower);CHECK(v.visible && v.why==11 && shrinks());}
         CHECK(v.interactive && v.panel_grown()==0 && !v.sorting);
+        CHECK(v.button_at(146, 188) == DEV_BUTTON_A && v.button_at(210, 188) == DEV_BUTTON_X);
         w32(targets,some_widget);
     };
     menu_back();CHECK(v.canvas==page);
@@ -1113,10 +1849,23 @@ static void test_unit_menu_layers(){
         for(int i=0;i<8;++i){tick(low);const int now=v.room().side;CHECK(now>=was && now-was<=6 && v.canvas==hand && v.why==16);was=now;most=std::max(most,now);}
         CHECK(was==full && !v.room().grown);
         put_unit_at(3,1);for(int i=0;i<3;++i){tick(low);CHECK(v.room().side==full && v.canvas==hand);}   // from one to the other: no step
+        {
+            auto manual = v;
+            auto wrapped = t;
+            for (auto& item : wrapped.equipment) {
+                copy(item.name, "Arbitrary Clothing");
+            }
+            manual.update(upper.data(), low.data(), f.data(), frame_w, wrapped, assets, icons, ram.data());
+            CHECK(manual.why == 16 && manual.interactive);
+            const auto feet = viewer_clan::touch(manual.hits, 384, 216, 302, 114);
+            CHECK(feet.x == 231 && feet.y == 192 + 90);
+            CHECK(viewer_clan::touch(manual.hits, 384, 216, 308, 114).x < 0);
+            CHECK(viewer_clan::touch(manual.hits, 384, 216, 300, 60).x == 229);
+        }
         // Clicks reach the same point of every unit, where it stands now; the hidden places too.
         for(int b=0;b<4;++b)for(int s=0;s<6;++s){
             const int x=194+(b?1:0)-32*b+16*s+full,y=64+16*b+8*s;const auto hit=touch(x,y);
-            if((x<292 || y>=110) && (x<268 || y<134))CHECK(hit.x==x-full-43 && hit.y==192+y-24);
+            if((x<292 || y>=103) && (x<268 || y<134))CHECK(hit.x==x-full-43 && hit.y==192+y-24);
         }
         // Back, and half way there again: from where it stands, never a jump.
         put_unit_at(2,1);
@@ -1158,7 +1907,7 @@ static void test_unit_menu_layers(){
     left=0;
     for(const int x:{256,240,224,208,192,176,170,170,170,170,170,170,170,170}){
         w16(list+0x10,static_cast<uint16_t>(x));tick(bare);CHECK(v.visible && v.why==15 && v.panel_grown()>=left && v.panel_grown()-left<=4);left=v.panel_grown();
-        CHECK(ink_in(78,130,188,34,0x124d61)==0 && v.button_at(145,60)==0 && gold(85,150)==0);
+        CHECK(ink_in(78,130,188,34,0x124d61)==0 && v.button_at(206,186)==0 && gold(186,260,180)==0);
     }
     CHECK(left==20 && v.interactive);
     w32(0x021299f0,0);w32(list+0x270,0x206);
@@ -1180,7 +1929,15 @@ static void test_unit_menu_layers(){
     const auto leave=v.canvas;
     // That page with the words closed and without Item List, as the first question leaves it.
     std::vector<uint32_t> shut;
-    const auto closed_leave=[&]{auto c=leave;if(shut.empty())shut=v.canvas;for(int y=0;y<216;++y)for(int x=0;x<384;++x)if(heading(x,y) || (y>=99 && y<164 && x>=78 && x<268))c[static_cast<size_t>(y*384+x)]=shut[static_cast<size_t>(y*384+x)];return c;};
+    const auto closed_leave=[&]{
+        auto c=leave;
+        if(shut.empty())shut=v.canvas;
+        for(int y=0;y<216;++y)for(int x=0;x<384;++x){
+            const auto i=static_cast<size_t>(y*384+x);
+            if(footer(x,y) || (y>=102 && y<180 && x>=132 && x<263))c[i]=shut[i];
+        }
+        return c;
+    };
     const auto grown=[&]{return std::count(v.canvas.begin(),v.canvas.end(),0x247d86u);};
     w32(targets,0);w32(0x021299f0,0);w16(menu+0x10,256);w32(menu+0x270,0x600);w32(menu+4,0);tick(bare);CHECK(v.canvas==leave);
     w32(menu+4,ask);w32(ask,menu);w32(ask+0x270,0x66);w32(ask+0x288,0);
@@ -1194,7 +1951,7 @@ static void test_unit_menu_layers(){
     CHECK(v.visible && v.interactive);
     for(int k=0;k<4;++k)CHECK(v.canvas[static_cast<size_t>((100+24-18+16*k)*384+51+45-21)]==0xcfe7df);
     CHECK(v.canvas[static_cast<size_t>((100+57-18)*384+51+30-21)]==0xffcf55);
-    for(int y=0;y<98;++y)for(int x=0;x<384;++x)CHECK(heading(x,y) || v.canvas[static_cast<size_t>(y*384+x)]==leave[static_cast<size_t>(y*384+x)]); // whose page it is
+    for(int y=0;y<98;++y)for(int x=0;x<384;++x)CHECK(v.canvas[static_cast<size_t>(y*384+x)]==leave[static_cast<size_t>(y*384+x)]); // whose page it is
     CHECK(touch(80,140).y>=192+52 && touch(80,140).y<192+68 && touch(80,156).y>=192+68 && touch(80,110).x<0);
     w32(ask+0x288,4);
     for(const int size:{3328,1792,256}){w16(ask+0x1a8,static_cast<uint16_t>(size));tick(bare);CHECK(v.visible && !v.interactive);}
@@ -1208,12 +1965,17 @@ static void test_unit_menu_layers(){
         w32(ask+0x10,0x00800000u|(static_cast<uint32_t>(x)&0xffffu));tick(low);
         CHECK(v.visible && v.interactive==(x==0));
         CHECK(v.messages.has(ask)); // it waits for a button: unnamed, both DS screens would come up over this page
-        const auto none=closed_leave();
+        auto none=closed_leave();
+        for(int y=180;y<216;++y)for(int x=132;x<263;++x){
+            const auto i=static_cast<size_t>(y*384+x);
+            none[i]=alone[i];
+        }
         for(int y=0;y<216;++y)for(int k=0;k<384;++k){
             const bool in=y>=155 && y<212 && k<200+x;
             CHECK(v.canvas[static_cast<size_t>(y*384+k)]==(in?low[static_cast<size_t>((y-24)*256+k)]:none[static_cast<size_t>(y*384+k)]));
         }
     }
+    CHECK(!v.button_at(180,205) && !v.button_at(230,205));
     CHECK(touch(80,180).x==80 && touch(80,180).y==192+156 && touch(80,60).x<0);
     {   // As wide as its words: 236 in Spanish. Whole, and nothing right of it.
         auto other=v;auto low=bare;
@@ -1221,7 +1983,11 @@ static void test_unit_menu_layers(){
         w32(ask+0x14,0x004000ec);
         other.update(upper.data(),low.data(),f.data(),frame_w,t,assets,icons,ram.data());
         CHECK(other.visible && other.interactive && other.why==15);
-        const auto none=closed_leave();
+        auto none=closed_leave();
+        for(int y=180;y<216;++y)for(int x=132;x<263;++x){
+            const auto i=static_cast<size_t>(y*384+x);
+            none[i]=alone[i];
+        }
         for(int y=0;y<216;++y)for(int k=0;k<384;++k){
             const bool in=y>=155 && y<212 && k<236;
             CHECK(other.canvas[static_cast<size_t>(y*384+k)]==(in?low[static_cast<size_t>((y-24)*256+k)]:none[static_cast<size_t>(y*384+k)]));
@@ -1235,11 +2001,17 @@ static void test_unit_menu_layers(){
     // The bubble is gone and the game shows the next unit, 14 pictures before the command list: the page is the next
     // unit's at once, without the words of the one that left.
     {
-        auto gone=v;auto next=t;next.unit.record+=viewer_fitting_room::unit_record_size;next.unit.hp=next.unit.hp>1?next.unit.hp/2:next.unit.max_hp;
+        auto gone=v;
+        auto next=t;
+        next.unit.record+=viewer_fitting_room::unit_record_size;
+        // HP is in the supplied scene, which this fixture keeps fixed. Change a value the header draws.
+        copy(next.name,"Jillie");
+        const auto dismissed=closed_leave();
         w32(menu+4,0);
         for(int i=0;i<14;++i){
             gone.update(upper.data(),bare.data(),f.data(),frame_w,next,assets,icons,ram.data());
-            CHECK(gone.visible && !gone.interactive && gone.why==15 && gone.canvas!=closed_leave() && !gone.description.ok());
+            CHECK(gone.visible && !gone.interactive && gone.why==15 && !gone.description.ok());
+            CHECK(!std::equal(gone.canvas.begin()+2*384,gone.canvas.begin()+22*384,dismissed.begin()+2*384));
         }
         w32(menu+4,ask);
     }
@@ -1274,7 +2046,7 @@ static void test_unit_menu_layers(){
         for(const auto& m:{std::array<int,2>{2560,188},{1792,204},{1024,220},{256,236}}){
             w16(desc+0x1a8,static_cast<uint16_t>(m[0]));w16(menu+0x10,static_cast<uint16_t>(m[1]));go(bare);
             CHECK(flip.visible && !flip.interactive && flip.why==11);
-            const int now=wide_box();CHECK(now<size);CHECK(now<=188*m[0]/4096);size=now;
+            const int now=wide_box();CHECK(now<size);CHECK(now<=unit::words_box.w*m[0]/4096);size=now;
         }
         CHECK(size==0);
         w32(menu+4,0);w16(menu+0x10,252);go(bare);CHECK(flip.visible && flip.why==11 && wide_box()==0);
@@ -1409,60 +2181,17 @@ static void test_both_screens_show_the_equipment_of_a_recruit() {
     w32(buttons + 0x78, is_left_behind);
     CHECK(!is_inside()); // back in the Unit Menu
 }
-static void test_battle_panel(){
-    using dev_game_language::Language;
-    namespace room=viewer_fitting_room;
-    build_ram();
-    viewer_law::Assets assets;font(assets);
-    auto t=tracker();t.step=room::Step::choose_unit;
-    const int pw=192,w=room::wide_page_w(pw),h=room::wide_page_h;
-    const auto draw=[&](const viewer_law::Assets* a){
-        std::vector<uint32_t> c(static_cast<size_t>(w)*h,0);room::render_wide(t,c.data(),pw,nullptr,nullptr,nullptr,a);return c;
-    };
-    std::vector<uint32_t> plain(static_cast<size_t>(w)*h,0);room::render_wide(t,plain.data(),pw);
-    CHECK(draw(nullptr)==plain);
-    assets.words.language=Language::english;CHECK(draw(&assets)==plain);
-    const auto adv=[&](const char* s){return room::wide_words::Pen{nullptr,0,0,assets}.width(s);};
-    // The last column in `ink` within a block.
-    const auto last=[&](const std::vector<uint32_t>& c,int x0,int x1,int y0,int y1,uint32_t ink){
-        int e=-1;for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x)if(c[static_cast<size_t>(y)*w+x]==ink)e=std::max(e,x);return e;
-    };
-    for(const auto l:{Language::french,Language::spanish}){
-        assets.words.language=l;
-        int longest=0;
-        for(const auto word:{viewer_words::attack,viewer_words::magick,viewer_words::resistance})longest=std::max(longest,adv(assets.words[word]));
-        int column=-1;
-        for(const int value:{8,88,888}){
-            for(int& v:t.unit.internal)v=value*4;
-            for(auto& e:t.equipment)e.stat={};
-            const auto c=draw(&assets);
-            for(int row=5;row<8;++row){ // defense, magick, resistance
-                const int y=room::page_columns_y+row*room::page_row,e=last(c,0,pw,y,y+9,room::c_page_value);
-                if(column<0)column=e;
-                CHECK(e==column && e-adv("888")>7+longest && e<pw-4);
-            }
-            // The portrait, the bars and the right column's lines are the English panel's.
-            for(int y=0;y<h;++y)for(int x=0;x<w;++x){
-                const uint32_t p=plain[static_cast<size_t>(y)*w+x],q=c[static_cast<size_t>(y)*w+x];
-                if(p==room::c_portrait_ring || p==room::c_hp_fill || p==room::wide_outline || p==room::wide_clear)CHECK(p==q);
-            }
-        }
-        // A name of 31 letters ends whole inside the panel.
-        std::snprintf(t.equipment[0].name,sizeof t.equipment[0].name,"%s","An Authored Long Shield Of Test");
-        const int y=room::wide_equipment_y+room::page_header_h+5,x=pw+room::wide_gap+20;
-        const auto c=draw(&assets);
-        CHECK(last(c,x,w,y,y+9,c_text)==x+adv(t.equipment[0].name)-2 && x+adv(t.equipment[0].name)<w-6);
-        t=tracker();t.step=room::Step::choose_unit;
-    }
-}
 
 int main(){
-    test_battle_panel();
     test_unit_menu_layers();
     test_a_recruit_has_its_page();
     test_both_screens_show_the_equipment_of_a_recruit();
     test_roster_wrap();
+    test_fifth_ability();
+    test_fifth_ability_on_the_unit_menu();
+    test_fifth_ability_on_change_jobs();
     test_long_names();
+    test_close_letters_stay_whole();
     test_monument();
     test_strip_languages();
     test_background_assets();
@@ -1470,6 +2199,9 @@ int main(){
     test_ornament_stem();
     test_scene();
     test_sheets();
+    test_jobs_in_memory();
+    test_job_meters();
+    test_job_list_follows_the_cursor_under_help();
     test_draw();
     test_state();
     test_dissolve();

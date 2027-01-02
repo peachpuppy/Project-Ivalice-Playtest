@@ -55,6 +55,42 @@ static int tally(const Screen& s,int x0,int y0,int w,int h,uint32_t colour){
     return n;
 }
 
+static Screen faded(const Screen& page, int level) {
+    Screen result(page.size());
+    for (size_t i = 0; i < page.size(); ++i) {
+        result[i] = house::fade(page[i], level);
+    }
+    return result;
+}
+
+// One page of the house fades out and another one with more or fewer rows fades in: it has its own rows at once.
+static void check_rows_after_black(const Screen& lower) {
+    const Screen black(256u * 192u, 0);
+    for (int before = 1; before <= 4; ++before) {
+        for (int after = 1; after <= 4; ++after) {
+            Page first, second;
+            first.rows = before;
+            second.rows = after;
+            const Screen old_page = page(first), new_page = page(second);
+            house::Card card;
+            for (int level = 16; level >= 1; --level) {
+                card.update(faded(old_page, level).data(), lower.data());
+                CHECK(card.rows == before && card.level == level);
+            }
+            card.update(black.data(), black.data());
+            CHECK(card.level == 0);
+            card.update(faded(new_page, 1).data(), black.data());
+            for (int level = 2; level <= 16; ++level) {
+                const Screen upper = faded(new_page, level);
+                card.update(upper.data(), lower.data());
+                house::Card only_this;
+                only_this.update(upper.data(), lower.data());
+                CHECK(card.rows == after && card.level == level && card.canvas == only_this.canvas);
+            }
+        }
+    }
+}
+
 int main(){
     // ---- page readers ----
     for(int n=1;n<=4;++n){Page o;o.rows=n;auto s=page(o);CHECK(rows(s.data())==n);}
@@ -258,6 +294,7 @@ int main(){
                 c.update(f.data(),lower.data());CHECK(c.rows==n && c.level==k);}
         }
     }
+    check_rows_after_black(lower);
     std::puts("dev_window_auction: fades PASS");
     return 0;
 }

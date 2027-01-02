@@ -53,14 +53,14 @@ bool hud_mode(const Window* window) {
 // Our pages can be up: widescreen, and the player has not switched to the two DS screens (R3 / I).
 template <class Window>
 bool shows_widescreen(const Window* window) {
-    return window->wide_mode && hud_mode(window) && !window->layout.info;
+    return hud_mode(window) && !window->layout.info;
 }
 
 // A soft reset has begun and the game has not drawn a picture since (viewer_hud::Restart): no page of ours, no held
 // picture.
 template <class Window>
 bool screens_white(const Window* window) {
-    return window->wide_mode && hud_mode(window) && window->restart.on;
+    return hud_mode(window) && window->restart.on;
 }
 
 // ---- one question for each kind of page ----
@@ -68,12 +68,12 @@ bool screens_white(const Window* window) {
 template <class Window>
 bool bidding_view(const Window* window) {
     const bool has_card = window->bidding_page != BiddingPage::native && window->bidding_page != BiddingPage::both;
-    return has_card && window->wide_mode && hud_mode(window);
+    return has_card && hud_mode(window);
 }
 
 template <class Window>
 bool clan_prototype(const Window* window) {
-    return window->clan_menu_prototype && hud_mode(window) && window->clan_transition.visible && !window->layout.info;
+    return hud_mode(window) && window->clan_transition.visible && !window->layout.info;
 }
 
 template <class Window>
@@ -128,6 +128,26 @@ bool new_item_page(const Window* window) {
     return window->new_item.page && shows_widescreen(window);
 }
 
+// The Item List of a battle lies over the live field, and slides over it. In the Unit Menu it lies over the roster.
+template <class Window>
+bool is_item_list_over_field(const Window* window) {
+    const viewer_shop::Ram memory{window->guest_ram};
+    return window->item_cards.visible && viewer_unit_pages::is_in_battle(memory) &&
+           !viewer_selected_unit::is_roster_behind(memory);
+}
+
+// It is on its way in this picture: its page is a layer over the field (viewer_unit_info::Presenter::layer).
+template <class Window>
+bool item_list_sliding(const Window* window) {
+    return window->unit_view.is_over_field && shows_widescreen(window);
+}
+
+// Unit Info in a battle: its pages lie over the live field (dev_battle_unit_view.hpp).
+template <class Window>
+bool battle_unit_view(const Window* window) {
+    return window->battle_unit.is_visible() && shows_widescreen(window);
+}
+
 // This 16:9 picture was drawn without the game's own windows.
 template <class Window>
 bool shows_bare_scene(const Window* window) {
@@ -140,11 +160,12 @@ bool new_item_view(const Window* window) {
     return new_item_page(window) && window->new_item.visible && shows_bare_scene(window);
 }
 
-// Whether a page of the shop wants the next pictures drawn so.
+// Whether a page of the shop, or the Item List of a battle, wants the next pictures drawn so.
 template <class Window>
 bool wants_bare_scene(const Window* window) {
+    const bool is_list_moving = window->item_cards.list_moving && is_item_list_over_field(window);
     return bazaar_sliding(window) || new_item_page(window) ||
-           (shows_widescreen(window) && window->shop_cards.needs_bare_scene());
+           (shows_widescreen(window) && (window->shop_cards.needs_bare_scene() || is_list_moving));
 }
 
 // ---- the last finished picture stays for a moment ----
@@ -234,7 +255,7 @@ MenuView open_menu_view(const Window* window) {
         return view_of(window->shop_cards);
     }
     if (window->item_cards.visible && is_wide) {
-        return view_of(window->item_cards);
+        return window->unit_view.is_over_field ? MenuView{} : view_of(window->item_cards);
     }
     if (window->selected_unit.visible && is_wide) {
         return view_of(window->selected_unit);
@@ -269,7 +290,7 @@ MenuView live_menu_view(const Window* window) {
 
 template <class Window>
 bool merchant_layout(const Window* window) {
-    return window->shop_panel && (window->shop.reserve_layout() || window->fitting.active);
+    return hud_mode(window) && (window->shop.reserve_layout() || window->fitting.active);
 }
 
 // What the rule for the Shop and the Fitting Room wants to know (dev_window_card_owner.hpp). Whether the player is at a
@@ -279,7 +300,7 @@ viewer_card_owner::Frame merchant_frame(const Window* window, const MenuView& li
     using viewer_card_owner::Family;
     viewer_card_owner::Frame frame;
     frame.hud = hud_mode(window);
-    frame.classic = window->wide_mode && frame.hud && window->layout.info;
+    frame.classic = frame.hud && window->layout.info;
     frame.card = live.canvas != nullptr;
     frame.card_family = live.canvas == &window->shop_cards.canvas      ? Family::shop
                         : live.canvas == &window->fitting_cards.canvas ? Family::fitting
@@ -345,6 +366,16 @@ bool page_needs_ds_places(const Window* window) {
     return viewer_hud::page_needs_ds_places(page);
 }
 
+// The Item List with its Item Info is the one page of ours that covers all of a battle. There it counts from the picture
+// in which the game opens it, before our page is up: the page comes in where the game's list does, and in Spanish and
+// French the line "L R Item Info" is so long that it touched the list and took it along to the left edge.
+template <class Window>
+bool is_item_list_up(const Window* window) {
+    const viewer_shop::Ram memory{window->guest_ram};
+    const bool is_expected = window->item_cards.visible || viewer_unit_pages::is_in_battle(memory);
+    return is_expected && viewer_unit_pages::items(memory).open;
+}
+
 // ---- the two DS screens beside each other ----
 
 // The player has asked for them (R3 / I), or a page cannot show what the game has open.
@@ -355,8 +386,9 @@ bool classic_view(const Window* window) {
                                window->new_item.native_pair || window->item_cards.native_pair ||
                                viewer_selected_unit::is_inside_recruit({window->guest_ram}) ||
                                window->clan_transition.native_pair || window->messages.has_unreadable_message() ||
+                               window->battle_unit.native_pair ||
                                window->bidding_page == BiddingPage::both || window->has_doubt;
-    return window->wide_mode && hud_mode(window) && (window->layout.info || does_page_ask);
+    return hud_mode(window) && (window->layout.info || does_page_ask);
 }
 
 // They are really on the window, not only wanted by a page that is unsure for a moment. The runtime asks this one:
@@ -364,6 +396,21 @@ bool classic_view(const Window* window) {
 template <class Window>
 bool shows_both_screens(const Window* window) {
     return classic_view(window) && !is_page_held(window);
+}
+
+// The runtime moves the game's pieces from the edges of the DS screen to the edges of the 16:9 picture. They stay at
+// their DS places while a page of ours reads them there. That is so in a battle too: the Item List had no "Item Info"
+// and no "Back" there, and its Item Info, a panel at the right edge, was not found at all. The game closes the list
+// about 30 pictures before our page goes, so the battle's own pieces are back at the edges when they are seen again.
+// Behind Unit Info the runtime moves the portrait card by itself (viewer_battle_unit::presented_mode).
+template <class Window>
+bool moves_edge_pieces(const Window* window) {
+    const bool is_drawn_in_wide = hud_mode(window) && !shows_both_screens(window) && !trials_view(window) &&
+                                  !house_view(window) && !window->pub_cards.bare;
+    const bool reads_ds_places = page_needs_ds_places(window) || new_item_page(window);
+    return is_drawn_in_wide && !is_item_list_up(window) && !window->battle_unit.is_open &&
+           viewer_hud::moves_edge_cards(window->hud, window->layout.info, static_cast<int>(window->wide_w),
+                                        reads_ds_places);
 }
 
 template <class Window>
@@ -411,6 +458,9 @@ viewer_last_step::View shown_view(const Window* window) {
     if (const MenuView card = page_view(window); card.canvas) {
         return {Kind::card, viewer_last_step::page_of(*window, card.canvas), false};
     }
+    if (is_trials_page_moving(window)) {
+        return {Kind::card, Page::trials, false};
+    }
     // Cards laid over the live scene.
     if (pub_view(window)) {
         return {Kind::card, Page::pub, false};
@@ -421,10 +471,16 @@ viewer_last_step::View shown_view(const Window* window) {
     if (bazaar_sliding(window)) {
         return {Kind::card, Page::bazaar, false};
     }
+    if (item_list_sliding(window)) {
+        return {Kind::card, Page::items, false};
+    }
+    if (battle_unit_view(window)) {
+        return {Kind::card, Page::unit, false};
+    }
     if (new_item_view(window)) {
         return {Kind::card, Page::new_item, false};
     }
-    if (window->wide_mode && window->title_crest.shown) {
+    if (hud_mode(window) && window->title_crest.shown) {
         return {Kind::title, Page::none, false};
     }
     return {Kind::scene, Page::none, false};

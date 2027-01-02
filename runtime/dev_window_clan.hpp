@@ -41,11 +41,10 @@ struct DrawData {
     const char* word(viewer_words::Word w,const char* english)const{return assets?assets->words.say(w,english):english;}
     dev_game_language::Language language()const{return assets?assets->words.language:dev_game_language::Language::english;}
 };
-struct Piece {Rect source;int x,y;bool paint=true;int touch_zoom=1;};
+struct Piece {Rect source;int x,y;int touch_zoom=1;};
 struct Layout {
     std::vector<Piece> pieces;
-    void add(Rect src,int x,int y){pieces.push_back({src,x,y,true});}
-    void map(Rect src,int x,int y,int zoom=1){pieces.push_back({src,x,y,false,zoom});}
+    void map(Rect src,int x,int y,int zoom=1){pieces.push_back({src,x,y,zoom});}
 };
 inline viewer_layout::Point touch(const Layout& layout,int w,int h,int x,int y){
     if(x<0 || y<0 || x>=w || y>=h)return {};
@@ -75,31 +74,32 @@ inline int home_edge(dev_game_language::Language language){
     return language==dev_game_language::Language::spanish?107:language==dev_game_language::Language::french?109:83;
 }
 constexpr int narrow_list_edge = 83; // English
-// edge: the list's rim, where the sheet does not show it yet.
-inline void paper(const uint32_t* parchment,const uint32_t* upper,std::vector<uint32_t>& canvas,int edge=83){
-    if(const int found=parchment?home_edge(parchment):-1;found>=0)edge=found;
-    // French and Spanish lists grow with the commands the player has reached. All of them leave the same strip of the
-    // sheet free, so the wood around the card is the same before and after the list is there.
-    constexpr int widest_known_edge=110;
-    if(edge>narrow_list_edge)edge=std::max(edge,widest_known_edge);
-    const int from=edge+5; // the first column clear of the list
-    canvas.resize(width*height);
-    for(int y=0;y<height;++y){
-        const int sy=y*191/(height-1);
-        for(int x=0;x<width;++x){
-            if(!parchment){
-                canvas[y*width+x]=upper[39*256+108];
-                continue;
+// Keep the same crop as the old view after the list had come to rest. The wider lists in French and
+// Spanish shared a crop, even when an early save had fewer commands. Setup supplies the sheet without the list.
+inline void paper(const uint32_t* wood, std::vector<uint32_t>& canvas, int edge) {
+    constexpr int widest_list_edge = 110;
+    constexpr int list_margin = 5;
+    constexpr int header_rows = 28;
+    constexpr int rim = 12;
+    constexpr int source_width = 256;
+    constexpr int source_height = 192;
+    const int first = (edge > narrow_list_edge ? widest_list_edge : narrow_list_edge) + list_margin;
+    const int last = source_width - rim;
+    canvas.resize(width * height);
+    for (int y = 0; y < height; ++y) {
+        const int source_y = y * (source_height - 1) / (height - 1);
+        for (int x = 0; x < width; ++x) {
+            int source_x;
+            if (y < header_rows) {
+                source_x = x * (source_width - 1) / (width - 1);
+            } else if (x < rim) {
+                source_x = source_width - 1 - x;
+            } else if (x >= width - rim) {
+                source_x = source_width - (width - x);
+            } else {
+                source_x = first + (x - rim) * (last - first) / (width - 2 * rim - 1);
             }
-            // The quiet strip to the right of the native command panel contains
-            // a single continuous painted sheet, including its watermark. Use
-            // each part once; keep the native edge and the full header weave.
-            int sx=0;
-            if(y<28)sx=x*255/(width-1);
-            else if(x<12)sx=255-x;
-            else if(x>=width-12)sx=256-(width-x);
-            else sx=from+(x-12)*(244-from)/(width-25);
-            canvas[y*width+x]=parchment[sy*256+sx];
+            canvas[y * width + x] = wood[source_y * source_width + source_x];
         }
     }
 }
@@ -125,31 +125,46 @@ inline void card(std::vector<uint32_t>& c,int x,int y,int w,int h){
     rounded(c,x+1,y+1,w-2,h-2,5,0xf2d394);
     rounded(c,x+2,y+2,w-4,h-4,card_inner_radius,0xe8cc90);
 }
-// System pages may be visited before the player has ever opened Clan Home.
-// The live Save/Load framebuffer already contains a header and is not blank paper.
-inline void system_paper(const uint32_t* home,std::vector<uint32_t>& canvas){
-    if(home){paper(home,home,canvas);return;}
-    canvas.assign(width*height,0x6d3c14);
-    rounded(canvas,4,0,width-8,height,4,0x965d2c);
-    rounded(canvas,8,2,width-16,height-4,4,0xae7d3c);
+// A missing or older asset file keeps the plain backing for the entire visit, including fades.
+inline void system_paper(const uint32_t* wood, std::vector<uint32_t>& canvas,
+                         dev_game_language::Language language = dev_game_language::Language::english) {
+    if (wood) {
+        paper(wood, canvas, home_edge(language));
+        return;
+    }
+    canvas.assign(width * height, 0x6d3c14);
+    rounded(canvas, 4, 0, width - 8, height, 4, 0x965d2c);
+    rounded(canvas, 8, 2, width - 16, height - 4, 4, 0xae7d3c);
+}
+// The layers of the font's letters, in the order they are drawn. Texts that stand close together are drawn layer by layer:
+// first all their outlines, last all their strokes. Then no outline covers a stroke of a neighbour.
+enum LetterLayer { outline_layer = 1, shadow_layer, ink_layer };
+// One layer of a text. `steps`: the columns from each letter to the next one, where they are not the font's own.
+inline int letters(std::vector<uint32_t>& canvas, const DrawData& data, int x, int y, const std::string& text, int layer,
+                   uint32_t colour, const std::vector<int>* steps = nullptr) {
+    if (!data.assets || !data.assets->font.ok()) {
+        return x;
+    }
+    constexpr int cell = 16;
+    const auto& font = data.assets->font;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const int glyph = font.index(viewer_law::codepoint(static_cast<unsigned char>(text[i])));
+        for (int dy = 0; dy < cell && y + dy < height; ++dy) {
+            for (int dx = 0; dx < cell && x + dx < width; ++dx) {
+                if (y + dy >= 0 && x + dx >= 0 && font.level(glyph, dx, dy) == layer) {
+                    paint(canvas, x + dx, y + dy, colour);
+                }
+            }
+        }
+        x += steps ? (*steps)[i] : font.advance(glyph);
+    }
+    return x;
 }
 inline int label(std::vector<uint32_t>& c,const DrawData& data,int x,int y,const std::string& text,
                  uint32_t outline,uint32_t shadow,uint32_t ink){
-    if(!data.assets || !data.assets->font.ok())return x;
-    const auto& f=data.assets->font;
-    // Draw outlines first so overlapping bearings never erase a previous letter's ink.
-    const uint32_t colors[]={0,outline,shadow,ink};
-    int end=x;
-    for(int level=1;level<=3;++level){
-        end=x;
-        for(unsigned char ch:text){
-            const int idx=f.index(viewer_law::codepoint(ch));
-            for(int dy=0;dy<16 && y+dy<height;++dy)for(int dx=0;dx<16 && end+dx<width;++dx)
-                if(y+dy>=0 && end+dx>=0 && f.level(idx,dx,dy)==level)paint(c,end+dx,y+dy,colors[level]);
-            end+=f.advance(idx);
-        }
-    }
-    return end;
+    letters(c, data, x, y, text, outline_layer, outline);
+    letters(c, data, x, y, text, shadow_layer, shadow);
+    return letters(c, data, x, y, text, ink_layer, ink);
 }
 // The dark strokes of a text in its cells, without the outline and shadow the font also has.
 inline viewer_layout::Rect text_ink(const DrawData& data,const char* text){
@@ -194,6 +209,10 @@ inline void shell(std::vector<uint32_t>& c,int top=17,int bottom=202){
     band(c,17,bottom-21,350,1,0xc39f66);
     band(c,17,bottom-20,350,1,0xf2dca1);
 }
+// Where the DS top screen writes the date and the auction countdown. The last row of each holds the outline under
+// tails and brackets, as in "rojibril", "pourpraire" and "jour(s)".
+constexpr Rect calendar_date_area{36, 163, 114, 13};
+constexpr Rect calendar_countdown_area{36, 177, 204, 11};
 inline bool calendar_outline(uint32_t rgb,bool countdown){
     return rgb==0x381818 || (countdown && rgb==0x106141);
 }
@@ -300,8 +319,8 @@ inline void clan_block(const uint32_t* upper,std::vector<uint32_t>& canvas,int o
 // The date and the auction countdown on a card's bottom line (`bottom`: the card's lower edge). When both do not
 // fit between `left` and `right`, the date moves to its own line above the footer rule (true).
 inline bool clan_dates(const uint32_t* upper,std::vector<uint32_t>& canvas,const DrawData& data,int left,int right,int bottom){
-    const Rect date=calendar_ink(upper,{36,163,114,12},false);
-    const Rect countdown=calendar_ink(upper,{36,177,204,10},true);
+    const Rect date=calendar_ink(upper,calendar_date_area,false);
+    const Rect countdown=calendar_ink(upper,calendar_countdown_area,true);
     const std::string notice=auction_text(upper,data,countdown);
     int pixels=0;
     for(unsigned char ch:notice)pixels+=data.assets->font.advance(data.assets->font.index(viewer_law::codepoint(static_cast<char>(ch))));
@@ -315,6 +334,10 @@ inline bool clan_dates(const uint32_t* upper,std::vector<uint32_t>& canvas,const
 }
 // The panel the commands stand on. Longer words need a wider one.
 constexpr uint32_t home_list_ground = 0xa85b3d;
+// The first row of the list's heading. Only the outline of an accent reaches it (the U of the Spanish heading);
+// the rest is the DS frame.
+constexpr int home_heading_top = 42;
+constexpr uint32_t home_heading_outline = 0x551c1c;
 constexpr Rect home_list_panel(int edge) {
     return edge > narrow_list_edge ? Rect{8, 47, 103, 134} : Rect{12, 47, 89, 134};
 }
@@ -335,9 +358,10 @@ inline void home_ledger(const uint32_t* upper,const uint32_t* lower,std::vector<
         if(!lower)break; // cold Clan entry: stats are ready; the command list is still sliding
         for(int row=0;row<group.source.h;++row){
             const int y=group.source.y+row;
-            if(y<43 || y>180)continue;
+            if(y<home_heading_top || y>180)continue;
             for(int x=4;x<edge-(wide?3:0);++x){
                 const uint32_t pix=lower[y*256+x],r=(pix>>16)&255,g=(pix>>8)&255;
+                if(y==home_heading_top && (pix&0xffffffu)!=home_heading_outline)continue;
                 if(r<120 || r>222 || g>r)paint(canvas,group.x+x,group.y+row,pix);
             }
         }
@@ -366,18 +390,13 @@ inline Page page(const uint32_t* upper,const uint32_t* lower,const DrawData& dat
     return Page::other;
 }
 inline void compose(const uint32_t* upper,const uint32_t* lower,std::vector<uint32_t>& canvas,
-                    const uint32_t* home_lower=nullptr,const DrawData& data={},Layout* mapped=nullptr){
+                    const uint32_t* wood=nullptr,const DrawData& data={},Layout* mapped=nullptr){
     Layout local;
     Layout& hits=mapped?*mapped:local;
     hits.pieces.clear();
     const Page p=page(upper,lower,data);
     const bool is_territory = p == Page::other && territory_page(lower);
-    if (is_territory && !home_lower) {
-        // A state loaded directly into Territory has no Clan Home sheet to draw behind the map.
-        system_paper(nullptr, canvas);
-    } else {
-        paper(p == Page::home ? lower : home_lower, upper, canvas);
-    }
+    system_paper(wood, canvas, data.language());
     if(p!=Page::other)shell(canvas);
     switch(p){
         case Page::home:home_ledger(upper,lower,canvas,data,hits);break;
@@ -390,6 +409,5 @@ inline void compose(const uint32_t* upper,const uint32_t* lower,std::vector<uint
             }
             break;
     }
-    for(const Piece& q:hits.pieces)if(q.paint)copy(lower,q,canvas);
 }
 } // namespace viewer_clan

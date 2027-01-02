@@ -46,6 +46,7 @@ static inline void dev_snap_fail(DevSnap* s, const char* why) { s->fail(why); }
 void dev_video_snapshot(DevSnap*);    /* dev_video.cpp: video clock and adapter registers */
 uint32_t dev_video_snapshot_display(void);
 void dev_video_snapshot_loaded(uint32_t display); /* dev_video.cpp: frame samples after a load */
+int dev_video_restored_request(void); /* the page the next picture was asked for when the state was saved, or 0 */
 void dev_video_backend_snapshot(DevSnap*); /* dev_snapshot_video.cpp: VRAM/palette/OAM, both 2D engines */
 void dev_geometry_snapshot(DevSnap*); /* dev_geometry.cpp: 3D engine and its finished frame (stub: nothing) */
 void dev_audio_snapshot(DevSnap*);    /* dev_audio.cpp: sound registers, mixer channels */

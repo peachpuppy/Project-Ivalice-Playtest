@@ -58,7 +58,7 @@ inline int help_top_over_list(int lowest_top) {
 
 // Returns where the native box's top-left lettering pixel lands on the card.
 inline viewer_layout::Point draw_help(Canvas& c,const uint32_t* lower,Rect area,bool chooser,const Buttons& b={},
-                                      const ListColumns& at=english_list){
+                                      const ListColumns& at=english_list,int columns_left=0){
     constexpr int bottom = 185;
     const int x=375-words_w;
     const int lowest_top = bottom - (area.h + 4);
@@ -66,7 +66,7 @@ inline viewer_layout::Point draw_help(Canvas& c,const uint32_t* lower,Rect area,
     const int text_y = (y + lowest_top) / 2 + 2; // what the box is higher than its words goes above and below them
     box(c,x,y,words_w,bottom-y,0x123449,0x75dfd7,0x247d86);
     draw_box_content(c, lower, area, x + 3, text_y);
-    if(landed(lower,chooser,at)){
+    if(landed(lower,chooser,at,columns_left)){
         if(chooser)pill(c,lower,b.info,b.info_from,84,177);
         else pill(c,lower,b.clear,b.clear_from,251,161);
     }
@@ -74,11 +74,10 @@ inline viewer_layout::Point draw_help(Canvas& c,const uint32_t* lower,Rect area,
 }
 
 struct State {
-    viewer_shop_cards::Canvas canvas,base,next,floor;
+    viewer_shop_cards::Canvas canvas,base,next;
     viewer_clan::Layout hits;
     viewer_message_layer::ShownByPage messages; // the help and the lesson this page draws itself
     std::vector<uint32_t> scratch;
-    viewer_jobs_portrait::Portrait face{};
     uint32_t record=0,lesson_node=0;
     Buttons places,next_places;
     bool visible=false,holding_parent=false,chooser=false,interactive=false,help_open=false,tutorial_open=false;
@@ -108,8 +107,8 @@ struct State {
     const viewer_shop_cards::Canvas& picture() const{return help_open?canvas:base;}
 
     void reset(){
-        visible=holding_parent=interactive=help_open=tutorial_open=native_page=false;record=lesson_node=0;unread=blind=0;kind=Kind::sets;after_hint=hint_width=hint_gap=0;kept.name.clear();shown_row=shown_first=-1;face={};
-        base.clear();floor.clear();hits.pieces.clear();
+        visible=holding_parent=interactive=help_open=tutorial_open=native_page=false;record=lesson_node=0;unread=blind=0;kind=Kind::sets;after_hint=hint_width=hint_gap=0;kept.name.clear();shown_row=shown_first=-1;
+        base.clear();hits.pieces.clear();
     }
     uint32_t key_at(int x,int y) const{
         if(!interactive || tutorial_open)return 0; // Only a tap on the tutorial box reaches the game.
@@ -133,18 +132,18 @@ struct State {
         if(!page.shows_abilities()){
             if(t.step==viewer_fitting_room::Step::choose_unit)
                 page=viewer_jobs::read_unit_menu({ram},0,true);
-            if(!page.shows_abilities()){base.clear();floor.clear();native_page=false;unread=blind=0;return;}
+            if(!page.shows_abilities()){base.clear();native_page=false;unread=blind=0;return;}
         }
         const auto detail=viewer_ability_info::read({ram});
         const auto where=pages::info_places(ram);
         if(!where){base.clear();native_page=true;return;} // A language whose pages were never measured: both DS screens.
         // The slots stand and are marked, only their buttons wait for the camera: drawn now, touched later.
         const bool waiting=page.page==Page::ability_transition && page.waiting_slot>=0;
-        if(waiting)page={Page::ability_slots,page.waiting_slot,-1,0,4};
+        if(waiting)page={Page::ability_slots,page.waiting_slot,-1,0,page.length,-1,page.panel_columns_left};
         const bool slots=page.page==Page::ability_slots;
         const bool choices=page.page==Page::ability_choices;
         const auto columns=list_columns(dev_game_language::read(ram));
-        const bool ready=(slots || choices) && landed(lower,choices,columns) &&
+        const bool ready=(slots || choices) && landed(lower,choices,columns,page.panel_columns_left) &&
                          !sliding(lower,help_word) && !(slots && sliding(lower,clear_word)) && !(choices && info_sliding(lower)) &&
                          px(upper,13,96)==0x08b2b2 && px(upper,15,96)==0x1882cb;
         // The marked set stands at the right of the first card; a reaction or passive ability has none, the DS shows the
@@ -157,7 +156,7 @@ struct State {
         const bool is_covered=msg.kind==viewer_jobs_cards::Overlay::confirm ||
                               (msg.kind==viewer_jobs_cards::Overlay::other && !lesson.open);
         if(is_covered && !base.empty()){visible=true;return;}
-        if(is_covered){floor.clear();native_page=true;return;}
+        if(is_covered){native_page=true;return;}
         after_hint=lesson.open?hint_pictures:std::max(0,after_hint-1);
         const auto area=msg.kind==viewer_jobs_cards::Overlay::help || lesson.open?
                         viewer_item_cards::message_box(lower):viewer_layout::Rect{};
@@ -223,7 +222,8 @@ struct State {
             const auto unit = viewer_jobs_cards::accept::from_tracker(t, upper);
             const pages::UnitLists lists{data, unit, upper, icons, at_places.gear, at_places.skills};
             const auto at = kind == Kind::sets
-                                ? draw_help(canvas, lower, area, chooser, places, columns)
+                                ? draw_help(canvas, lower, area, chooser, places, columns,
+                                            page.panel_columns_left)
                                 : pages::help(canvas, lower, area, at_places, pages::list_y, true, &lists);
             help_open=true;
             if(lesson.open && msg.kind!=viewer_jobs_cards::Overlay::help){

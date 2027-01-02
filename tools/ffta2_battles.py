@@ -2,27 +2,23 @@
 
 Plain-language summary
 ----------------------
-For each of the 400 battles this prints the header (map index, number of
-units, deploy slots) and every placed unit: job (with its name), level
+For each of the 400 battles this prints the header (law, number of units,
+deploy slots), the quest that uses it, the quest's map number and every placed unit: job (with its name), level
 range, name, three abilities, position, and the raw bytes whose meaning is
 not known yet but that look like per-unit flags (0x3A) or percentages
 (0x32, 0x33). It is meant to help the campaign check a battle before using
 an HP test aid.
 
-Battle k belongs to quest k (checked on story quests 1-11: each battle's
-units match its quest, e.g. 1 "Stranger in the Woods" = Klesta and two
-Cockatrices, 8 "Pearls in the Deep" = the Flowsand Lord). Unit byte 0x3A
-looks like flags (medium): 1 = the quest's named target (a "defeat X"
-objective), 2 = an ally/guest slot (no job), 4 = a reinforcement that is
-not on the field at the start (battle 8's run-111 formation dump holds 3 of
-its 5 units: exactly those without flag 4).
+Which quest uses which battle is stored in sysdata member 10. Battle k is NOT
+quest k in general (that is only true for 22 early quests; corrected
+2026-12-21). Unit byte 0x3A holds flags (read from code): 1 = the named
+target, 2 = an ally/guest slot, 4 = not on the field at the start, 8 = belongs
+to a later wave.
 
-What it does NOT know yet (see docs/MODDING_DATA_TABLES_01.md): which bytes,
-if any, hold a battle's victory condition or scripted HP-threshold, turn or
-flee triggers. Those are not in the per-unit or header fields named so far,
-nor in event/rom/btscr_all.pak (its 22 scripts are developer debug
-printouts). They are most likely in the event scripts (event/rom/ev_all.pak,
-not decoded) or behind the battle scripts' native command IDs (not mapped).
+The normal victory rule comes from the quest's type heading (see
+docs/MODDING_DATA_TABLES_01.md 6f). Scripted HP-threshold, turn or flee
+triggers are in the event scripts (event/rom/ev_all.pak), partly decoded by
+ffta2_events.py.
 
 usage: python -B tools/ffta2_battles.py ROM.nds --json OUT.json [--battle N ...] [--job-name NAME ...]
 Output is game data: write it to the private folder only.
@@ -39,6 +35,17 @@ import ffta2_tables as ft  # noqa: E402
 import ffta2_text  # noqa: E402
 
 
+def quest_of_battle(quest_events: list) -> dict:
+    """Battle number -> (quest number, battle event member), from the quest_events rows."""
+    out = {}
+    for quest, row in enumerate(quest_events):
+        if row["battle"]:
+            if row["battle"] in out:
+                raise ValueError("battle %d is used by two quests" % row["battle"])
+            out[row["battle"]] = (quest, row["battle_event"])
+    return out
+
+
 def battles(get) -> list:
     charset = ffta2_text.Charset(get("menu/font/UseMoji_table.bin"))
     jd = ft.load_pak(get, ft.JD_MESSAGE)
@@ -47,6 +54,10 @@ def battles(get) -> list:
         return [m["text"] or "" for m in ffta2_text.dump_group(jd.members[group].data, charset)["messages"]]
     unit_names, job_names, ability_names = names(0), names(1), names(3)
     entry = ft.load_pak(get, ft.ENTRYDATA)
+    sysdata = ft.load_pak(get, ft.SYSDATA)
+    links = quest_of_battle(ft.decode_records(sysdata.members[10].data, ft.SCHEMAS["quest_events"]))
+    quests = ft.decode_records(sysdata.members[11].data, ft.SCHEMAS["quests"])
+    characters = ft.decode_records(sysdata.members[0].data, ft.SCHEMAS["named_characters"])
     out = []
     for k in range(len(entry.members) // 2):
         h = ft.decode_records(entry.members[2 * k].data, ft.SCHEMAS["battle_headers"])[0]
@@ -56,18 +67,23 @@ def battles(get) -> list:
         for i, u in enumerate(units):
             rec = raw[60 * i:60 * i + 60]
             pick = lambda table, n: table[n] if 0 <= n < len(table) else "?"  # noqa: E731
+            who = u["named_character"]
+            name = u["name_id"] or (characters[who]["name_id"] if who < len(characters) else 0)
             rows.append({
                 "job": u["job"], "job_name": pick(job_names, u["job"]),
                 "level": [u["level_min"], u["level_max"]],
-                "name_id": u["name_id"], "name": pick(unit_names, u["name_id"]) if u["name_id"] else "",
+                "name_id": u["name_id"], "named_character": who,
+                "name": pick(unit_names, name) if name else "",
                 "abilities": [[a, pick(ability_names, a)] for a in (u["ability_1"], u["ability_2"], u["ability_3"]) if a],
                 "x": u["x"], "y": u["y"],
                 "flags_3a": rec[0x3A], "b32": rec[0x32], "b33": rec[0x33],
                 "roles": [r for bit, r in ((1, "target"), (2, "ally/guest"), (4, "reinforcement"))
                           if rec[0x3A] & bit],
             })
-        deploy = [[h["deploy%d_x" % i], h["deploy%d_y" % i]] for i in range(16) if h["deploy%d_x" % i] != 0xFF]
-        out.append({"battle": k, "map_index": h["map_index"], "unit_count": h["unit_count"],
+        deploy = [[h["deploy%d_x" % i], h["deploy%d_y" % i]] for i in range(12) if h["deploy%d_x" % i] != 0xFF]
+        quest, event = links.get(k, (None, None))
+        out.append({"battle": k, "quest": quest, "event_member": event, "law": h["law"],
+                    "battle_map": quests[quest]["battle_map"] if quest else None, "unit_count": h["unit_count"],
                     "deploy_slots": h["deploy_slots"], "deploy_tiles": deploy, "units": rows})
     return out
 
@@ -90,8 +106,8 @@ def main(argv=None) -> int:
     for b in rows:
         jobs = {u["job_name"] for u in b["units"]}
         if b["battle"] in wanted or any(j in jobs for j in args.job_name):
-            print("battle %d: map %d, %d units, %d deploy slots" % (b["battle"], b["map_index"], b["unit_count"],
-                                                                     b["deploy_slots"]))
+            print("battle %d: quest %s, map %s, law %d, %d units, %d deploy slots" % (
+                b["battle"], b["quest"], b["battle_map"], b["law"], b["unit_count"], b["deploy_slots"]))
             for u in b["units"]:
                 print("   %-16s lv %d-%d %-16s %-22s abilities=%s" % (
                     u["job_name"], u["level"][0], u["level"][1], u["name"], ",".join(u["roles"]) or "-",

@@ -30,25 +30,41 @@ namespace viewer_layout {
 
 constexpr int screen_w=256,screen_h=192;
 
-// Request the new geometry immediately. Keep drawing and pointer mapping on
-// the old layout until the incoming world-map picture matches the request.
+// The switch between the widescreen and the standard view (I / R3). The renderer works ahead: when the player presses,
+// the next pictures are already drawn for the old view, with the game's cards at the edges of the wide one or without the
+// windows that our cards replace. So the new view is asked for at once (dev_view_switch.hpp), but the window goes on
+// drawing, and mapping the pointer, in the old one until its first own picture arrives. The world map's picture says for
+// which view it was drawn, by the place of its dial. On all other pages the pictures are counted.
 struct MapDialSwitch {
     enum Position { absent=0, shifted=1, native=2 };
+    // The picture that arrives next and the one after it.
+    static constexpr int drawn_ahead = 2;
+    // The picture now arriving and up to two already in the renderer.
+    static constexpr int queued_pictures = 3;
     int position=absent;
     bool pending=false,returning=false;
     int draining=0;
+    int waiting=0;         // pictures drawn for the old view that are still to come
+    bool turns_back=false; // pressed again meanwhile: once the new view stands, it goes back
+    // The view that stands when the picture arrives that the renderer begins now.
+    bool asked(bool info) const { return pending || (info && !returning); }
     void toggle(bool& info){
-        if(pending || returning){
-            pending=returning=false;
-            // The current presentation and up to two pictures in the
-            // renderer may still carry the cancelled geometry.
-            draining=3;
+        if (waiting) {
+            turns_back = !turns_back;
             return;
         }
-        draining=0;
+        if(pending || returning){
+            pending=returning=false;
+            draining = queued_pictures;
+            return;
+        }
+        // A third press can accept the first request's picture. The cancellation's
+        // opposite placement may still arrive after it.
+        if (draining) draining = queued_pictures;
         if(!info && position==shifted){pending=true;return;}
         if(info && position==native){returning=true;return;}
-        info=!info;
+        (info ? returning : pending) = true;
+        waiting = drawn_ahead;
     }
     // False keeps the last complete picture and its input mapping. Frame
     // accounting, audio, event polling and pacing still advance normally.
@@ -56,11 +72,20 @@ struct MapDialSwitch {
         if(incoming==absent)draining=0;
         if(draining){
             --draining;
-            if(incoming!=position)return false;
+            if (!pending && !returning && incoming != position) return false;
         }
         position=incoming;
+        if (waiting) {
+            --waiting;
+            return waiting > 0; // the last of them can be a mixture of both views (dev_view_switch.hpp)
+        }
         if(pending && position!=shifted){info=true;pending=false;}
         if(returning && position!=native){info=false;returning=false;}
+        if (turns_back && !pending && !returning) {
+            turns_back = false;
+            toggle(info);
+            waiting = std::max(0, waiting - 1); // the picture that arrives now is the first of them
+        }
         return true;
     }
 };

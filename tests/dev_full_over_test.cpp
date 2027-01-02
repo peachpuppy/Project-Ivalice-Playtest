@@ -61,6 +61,16 @@ void fades(){   // numbers worked out by hand from the DS formulas
     CHECK(fade(rgb(63,1,0),false,16,7)==0 && fade(rgb(63,1,0),true,16,8)==rgb(63,63,63));
     CHECK(plain_rgb(rgb(63,32,1),0)==0xff8204u);
     CHECK(plain_rgb(rgb(40,40,40),0x8005u)==0x6d6d6du && plain_rgb(rgb(40,40,40),0x4005u)==0xbebebeu);   // 40-13, 40+7
+    // The table for a whole picture gives the same colours: every level, without and with both kinds of fade.
+    for (const uint32_t blend : {0u, 0x3fu, 0x81u, 0xbfu, 0xc1u, 0xffu}) {
+        for (const uint32_t master : {0u, 0x4007u, 0x8009u, 0x4010u, 0x8010u}) {
+            const ShownColours colours(blend, 5, master);
+            for (uint32_t i = 0; i < 64u; ++i) {
+                const uint32_t colour = 0x1f000000u | i | ((i * 7u) & 63u) << 8 | (63u - i) << 16;
+                CHECK(colours(colour) == shown_rgb(colour, blend, 5, master));
+            }
+        }
+    }
     CHECK(shown_rgb(rgb(40,40,40),0xffu,5,0)==0x717171u && shown_rgb(rgb(40,40,40),0xbfu,5,0)==0xbebebeu);
     CHECK(shown_rgb(rgb(40,40,40),0xfeu,5,0)==shown_rgb(rgb(40,40,40),0x7fu,5,0) && shown_rgb(rgb(40,40,40),0xfeu,5,0)==0xa2a2a2u);
 }

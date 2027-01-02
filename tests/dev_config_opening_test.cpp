@@ -160,8 +160,8 @@ struct Viewer {
     Canvas canvas;
     viewer_clan::Layout hits;
 
-    Page show(const GameMemory& memory, Page settled = Page::none) {
-        state.config_motion.read(memory.ram());
+    Page show(const GameMemory& memory, Page settled = Page::none, bool first_picture = false) {
+        state.config_motion.read(memory.ram(), first_picture);
         const viewer_clan::DrawData data{&assets};
         return transition::step(state, settled, lower.data(), lower.data(), wide.data(), wide_width, canvas,
                                 hits, data, nullptr, {}, {}, memory.ram());
@@ -308,6 +308,26 @@ static void check_same_as_finished_page(const Rect& settings_box, const HelpBar&
                                      finished, hits));
     CHECK(finished == from_memory);
     CHECK(!hits.pieces.empty());
+
+    Viewer restored;
+    restored.put_back_button();
+    CHECK(restored.show(memory, Page::none, true) == Page::cover);
+    CHECK(restored.canvas == finished);
+    CHECK(restored.show(memory) == Page::cover);
+    CHECK(restored.canvas == finished);
+    CHECK(!restored.state.config_motion.is_settled());
+    restored.show(memory);
+    CHECK(restored.state.config_motion.is_settled());
+
+    opening::Motion first;
+    memory.put8(viewer_slot_pages::screen_brightness, 0xff);
+    first.read(memory.ram(), true);
+    CHECK(!first.boxes_to_draw().is_open());
+    memory.put8(viewer_slot_pages::screen_brightness, 0);
+    memory.set_scale({2048, 2048});
+    first = {};
+    first.read(memory.ram(), true);
+    CHECK(!first.boxes_to_draw().is_open());
 }
 
 static void check_closing(const Rect& settings_box) {
@@ -440,6 +460,52 @@ static void check_settled_from_memory() {
     CHECK(!is_settled_after({2560, 2560}));
 }
 
+// How many pictures show our page while the menu opens, stands and closes.
+struct ShownPictures {
+    int moving = 0;
+    int standing = 0;
+};
+
+static ShownPictures count_pictures_with_page(uint32_t battle_word) {
+    constexpr uint32_t battle_word_address = 0x0212ee24;
+    GameMemory memory;
+    Viewer viewer;
+    viewer.put_back_button();
+    memory.put32(battle_word_address, battle_word);
+    memory.open_menu({31, 24, 193, 81}, 0);
+
+    ShownPictures shown;
+    const auto show = [&](const Step& step) {
+        memory.set_scale(step);
+        shown.moving += viewer.show(memory) != Page::none;
+        Canvas canvas;
+        viewer_clan::Layout hits;
+        shown.standing += opening::draw_settled_page(viewer.state.config_motion, viewer.lower.data(),
+                                                     {viewer.wide.data(), wide_width}, nullptr, {&viewer.assets},
+                                                     canvas, hits);
+    };
+    for (const Step& step : opening_steps) {
+        show(step);
+    }
+    for (int picture = 0; picture < 5; ++picture) {
+        show({4096, 4096});
+    }
+    for (const Step& step : closing_steps) {
+        show(step);
+    }
+    return shown;
+}
+
+// In a battle the game's own two boxes stay, from the first picture to the last. Memory has the same two windows there.
+static void check_battle_keeps_its_own_boxes() {
+    constexpr uint32_t no_battle = 0;
+    constexpr uint32_t turn_in_battle = 0x01000002; // as recorded with the menu open
+    const ShownPictures on_map = count_pictures_with_page(no_battle);
+    CHECK(on_map.moving > 0 && on_map.standing > 0);
+    const ShownPictures in_battle = count_pictures_with_page(turn_in_battle);
+    CHECK(in_battle.moving == 0 && in_battle.standing == 0);
+}
+
 int main() {
     const Rect english_box{31, 24, 193, 81}; // French as well
     const Rect spanish_box{19, 24, 218, 81};
@@ -455,6 +521,7 @@ int main() {
     check_notes_not_found();
     check_fade();
     check_settled_from_memory();
+    check_battle_keeps_its_own_boxes();
     std::puts("config opening: ok");
     return 0;
 }

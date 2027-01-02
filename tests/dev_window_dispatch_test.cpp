@@ -12,7 +12,7 @@ static bool test_owner(){
         const auto off=address-0x02000000u;
         for(unsigned i=0;i<4;++i)ram[off+i]=static_cast<uint8_t>(value>>(8*i));
     };
-    const auto page=[&]{return read({ram.data()});};
+    const auto page=[&]{return read_state({ram.data()}).page;};
     const auto node=[&](unsigned i,uint32_t type,uint32_t command){
         const uint32_t address=0x02290000u+0x100*i;
         word(0x02130fc8u+4*i,address);word(address,type);word(address+0x7c,command);word(address+0x78,7);
@@ -1514,6 +1514,38 @@ static bool check_held_overview(const uint8_t* ram) {
     return true;
 }
 
+// The party page under a question comes back with a saved state.
+static bool test_covered_page_of_a_saved_state() {
+    constexpr uint64_t frame = 120;
+    const Canvas page(Uncovered::screen, 0x413c53), field(Uncovered::screen, 0x69a671);
+    for (const bool assembled : {true, false}) {
+        View saved;
+        Uncovered& covered = assembled ? saved.party : saved.bare;
+        covered.remember_page(page.data(), field.data());
+        covered.strip = StripPlace::bottom_row;
+        covered.strip_is_decided = assembled;
+        saved.visible = true;
+        saved.cards = Cards::overview;
+        saved.remember_covered_page(frame); // no party yet, so no question or message
+        Canvas data;
+        page_resume::record.append(data, frame);
+        if (!data.empty()) return false;
+        saved.cards = assembled ? Cards::party : Cards::party_question; // the message can open right after the load
+        saved.remember_covered_page(frame);
+        page_resume::record.append(data, frame);
+        if (page_resume::record.read(data.data(), data.size() * sizeof(uint32_t), frame) != 0) return false;
+        View loaded;
+        loaded.restore_covered_page(frame + 1);
+        const Uncovered& result = assembled ? loaded.party : loaded.bare;
+        const Uncovered& other = assembled ? loaded.bare : loaded.party;
+        if (result.lower != page || result.field != field || result.strip != StripPlace::bottom_row ||
+            result.strip_is_decided != assembled || result.back.is_known() || other.ready()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Dispatch opened a second time. The buttons of the first visit are still in the game's list, in places far behind:
 // the leader's Back (0x63) hidden, the party page's Back (0x61) shown in its stead.
 static bool test_later_visit() {
@@ -1546,7 +1578,7 @@ static bool test_later_visit() {
     word(party_back + 0x78, shown);
     for (uint32_t step : {0x0800010cu, 0x08000105u}) {
         put_part(3, formation, 0x02135158, shown, step);
-        if (read({ram.data()}) != Page::leader) return false;
+        if (read_state({ram.data()}).page != Page::leader) return false;
     }
 
     // Its instructions, step 0x10d: a notice with a text box of 240 x 40.
@@ -1644,7 +1676,8 @@ int main(){
         {"quick changes",test_quick_changes},{"back button",test_back_button},{"crystal",test_crystal},{"sliding roster",test_sliding_roster},{"sizes",test_sizes},
         {"destinations",test_destinations},{"fade in",test_fade_in},{"hold",test_hold},
         {"board",test_board},{"refused",test_refused},{"boundary",test_boundary},
-        {"later visit",test_later_visit}};
+        {"later visit",test_later_visit},
+        {"covered page of a saved state",test_covered_page_of_a_saved_state}};
     for(const auto& t:tests)if(!t.run()){std::printf("dev_window_dispatch: %s FAIL\n",t.name);return 1;}
     std::puts("dev_window_dispatch: PASS");
     return 0;

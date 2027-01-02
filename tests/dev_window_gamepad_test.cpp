@@ -1,5 +1,6 @@
 // Authored synthetic controller reports only; no device, driver or capture.
 #include "dev_window_gamepad.hpp"
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -176,6 +177,25 @@ static void check_stick(){
     f.lx=128-50;CHECK(map(usb(f),stick)==0);
 }
 
+// Once round with a hand that is not quite steady: eight directions, each one once, none of them flickers.
+static void check_stick_all_round() {
+    constexpr int degrees_in_a_circle = 360;
+    constexpr double pi = 3.14159265358979323846;
+    uint32_t directions = stick_dpad(127, 0, 0);
+    unsigned changes = 0;
+    for (int degrees = 0; degrees <= degrees_in_a_circle; ++degrees) {
+        const int shake = degrees % 3 * 5 - 5;
+        const double angle = degrees * pi / 180;
+        const int x = static_cast<int>(120 * std::cos(angle)) + shake;
+        const int y = static_cast<int>(120 * std::sin(angle)) - shake;
+        const uint32_t next = stick_dpad(x, y, directions);
+        changes += next != directions ? 1 : 0;
+        CHECK(next != 0);
+        directions = next;
+    }
+    CHECK(changes == 8 && directions == DEV_BUTTON_RIGHT);
+}
+
 static void check_xinput(){
     uint32_t stick=0;
     CHECK(xinput_to_ds(0,0,0,stick)==0);
@@ -198,7 +218,35 @@ static void check_xinput(){
     CHECK(xinput_to_ds(0,7000,-7000,stick)==0);              // resting/worn stick
 }
 
+// Fast-forward turns the sound off, so R2 must not switch on and off by itself.
+static void check_trigger_at_rest() {
+    unsigned presses = 0;
+    bool was_held = false;
+    Trigger finger;
+    for (const int value : {0, 12, 25, 31, 29, 32, 28, 31, 30, 33, 27, 31}) { // a finger that rests on it
+        const bool is_held = finger.update(value);
+        presses += is_held && !was_held ? 1 : 0;
+        was_held = is_held;
+    }
+    CHECK(presses == 1 && was_held);
+    CHECK(!finger.update(20) && !finger.update(30) && finger.update(31));
+
+    // Worn: it rests at 45 of 255. Alone it does nothing, and it still works.
+    constexpr int worn_rest = 45;
+    Trigger worn;
+    worn.connect(worn_rest);
+    CHECK(!worn.update(worn_rest) && !worn.update(worn_rest + 5));
+    CHECK(worn.update(200) && !worn.update(worn_rest));
+
+    // Plugged in with R2 down: that is no press. The next one is.
+    Trigger held;
+    held.connect(255);
+    CHECK(!held.update(255) && !held.update(0));
+    CHECK(held.update(31) && !held.update(0));
+}
+
 int main(){
+    check_trigger_at_rest();
     check_fast_forward();
     check_overlapping_trigger_bindings();
     check_disconnected_controller();
@@ -206,6 +254,7 @@ int main(){
     check_layouts();
     check_buttons();
     check_stick();
+    check_stick_all_round();
     check_xinput();
     std::puts("gamepad USB/Bluetooth DualSense layouts, checksum, mapping, stick hysteresis and XInput PASS");
     return 0;

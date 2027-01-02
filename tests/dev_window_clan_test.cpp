@@ -1,5 +1,6 @@
 #include "dev_window_clan.hpp"
 #include "dev_clan_transition.hpp"
+#include "dev_territory_resume.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -104,9 +105,9 @@ static void check_ds_columns(){
     put(200,145,0xc78665);put(201,145,0xffffe7);put(130,160,0x223344);put(134,160,0x445566);put(146,160,ink);
     CHECK(report_page(lower.data()));
     draw_report(nullptr,lower.data(),canvas,hits,{});
-    int rank=0,wrong=0;
-    for(const uint32_t c:canvas){rank+=c==0xffffe7;wrong+=c==0xc78665;}
-    CHECK(rank==1 && wrong==0 && at(276,51+12+145-139)==0xffffe7);
+    int white=0,wrong=0;
+    for(const uint32_t c:canvas){white+=c==0xffffe7;wrong+=c==0xc78665;}
+    CHECK(white==0 && wrong==0 && at(276,51+12+145-139)==0x3c1c1c); // white is for the DS bar: dark on our paper
 }
 
 // Words of two DS lines that share a line of the card stand on one height, though only one of the DS lines has an accent.
@@ -531,44 +532,57 @@ static void test_clan_symbol_is_whole_in_every_colour() {
     }
 }
 
-// A window opened on a Territory state has never seen the Clan Home background.
-static void check_territory_load(const std::vector<uint32_t>& upper, const std::vector<uint32_t>& map,
-                                 const std::vector<uint32_t>& original, const std::vector<uint32_t>& expected) {
-    auto& paper = territory_resume::paper;
-    constexpr uint64_t frame = 101;
-    viewer_clan_transition::State source;
-    source.update(upper.data(), map.data(), nullptr, 256, false, original.data(), {}, {}, frame);
-    CHECK(source.canvas == expected);
-    std::vector<uint32_t> scene;
-    paper.append(scene, frame + 1);
-    CHECK(scene.empty());
-    paper.append(scene, frame);
-    CHECK(scene.size() == original.size() + 1);
+// French and Spanish use rows of the clan sheet that English leaves empty: the outline under a tail or a bracket, and
+// the outline over an accent. The rows are measured on the DS.
+static void test_tails_and_accents_of_the_clan_sheet_are_whole() {
+    constexpr uint32_t outline = 0x381818, heading_outline = 0x551c1c, list_paper = 0xbb7755, ds_frame = 0xf0d0a0;
+    constexpr int left = 17, right = 367, bottom = 202, width_of_ink = 10;
+    std::vector<uint32_t> upper(256 * 192, 0x71ba82), canvas(static_cast<size_t>(width) * height, 0x654321);
+    for (int x = 0; x < width_of_ink; ++x) {
+        for (int y = 164; y <= 175; ++y) {
+            upper[y * 256 + 40 + x] = outline; // the date
+        }
+        for (int y = 177; y <= 187; ++y) {
+            upper[y * 256 + 100 + x] = outline; // the auction countdown
+        }
+    }
+    CHECK(!clan_dates(upper.data(), canvas, {}, left, right, bottom));
+    CHECK(canvas[(bottom - 16 + 175 - 163) * width + left] == outline);
+    CHECK(canvas[(bottom - 15 + 187 - 177) * width + right - 1] == outline);
 
+    std::vector<uint32_t> lower(256 * 192, list_paper);
+    lower[42 * 256 + 23] = heading_outline;
+    lower[42 * 256 + 60] = ds_frame;
+    Layout hits;
+    home_ledger(upper.data(), lower.data(), canvas, {}, hits);
+    CHECK(canvas[46 * width + 12 + 23] == heading_outline);
+    CHECK(canvas[46 * width + 12 + 60] != ds_frame);
+}
+
+// A window opened on a Territory state has never seen the Clan Home background.
+static void check_legacy_territory_sheet() {
+    using territory_resume::skip_old_sheet;
+    constexpr uint32_t old_tag = 0x31505254;
+    std::vector<uint32_t> scene(1 + 256 * 192, 0x123456);
+    scene.front() = old_tag;
     const auto size = scene.size() * sizeof(uint32_t);
     std::vector<unsigned char> storage(size + 2);
-    auto* start = storage.data() + 1;
+    auto* start = storage.data() + 1; // old records need not be aligned
     std::memcpy(start, scene.data(), size);
-    for (uint64_t first : {frame, frame + 1, frame + 2}) {
-        CHECK(paper.read(start, size, 0, frame) == 0);
-        viewer_clan_transition::State fresh;
-        fresh.update(upper.data(), map.data(), nullptr, 256, false, nullptr, {}, {}, first);
-        CHECK(fresh.visible && (fresh.canvas == expected) == (first <= frame + 1));
-        CHECK(!paper.loaded);
-        fresh.update(upper.data(), map.data(), nullptr, 256, false, nullptr, {}, {}, first + 1);
-        CHECK((fresh.canvas == expected) == (first <= frame + 1));
-    }
-    CHECK(paper.read(start, size - 1, 0, frame) == size - 1 && !paper.loaded);
-    CHECK(paper.read(start, size + 1, 0, frame) == size + 1 && !paper.loaded);
-    CHECK(paper.read(storage.data(), size + 1, 1, frame) == 1 && paper.loaded == frame);
+    CHECK(skip_old_sheet(start, size, 0) == 0);
+    CHECK(skip_old_sheet(start, size - 1, 0) == size - 1);
+    CHECK(skip_old_sheet(start, size + 1, 0) == size + 1);
+    CHECK(skip_old_sheet(storage.data(), size + 1, 1) == 1);
     start[0] ^= 1;
-    CHECK(paper.read(start, size, 0, frame) == size && !paper.loaded);
+    CHECK(skip_old_sheet(start, size, 0) == size);
 }
 
 int main(){
+    check_legacy_territory_sheet();
     check_drawing_stays_inside();
     check_loot_scroll_bar_is_whole();
     test_clan_symbol_is_whole_in_every_colour();
+    test_tails_and_accents_of_the_clan_sheet_are_whole();
     check_ds_columns();
     check_article_wraps_and_ends();
     check_article_by_number();
@@ -754,7 +768,8 @@ int main(){
         CHECK(list[124*width+208]==0x3c1c1c);
         CHECK(touch(h,width,height,108,74).x==103);
         // The wood around the page never shows the list.
-        std::vector<uint32_t> wood;paper(lower.data(),upper.data(),wood);
+        std::vector<uint32_t> wood;
+        system_paper(lower.data(), wood, dev_game_language::Language::french);
         CHECK(std::count(wood.begin()+28*width,wood.end(),0xd38e45u)==0);
         for(int y=44;y<180;++y){pixel(109,y,0xbb7755);pixel(110,y,0xbb7755);pixel(83,y,0xd38e45);pixel(84,y,0x382814);}
         CHECK(home_edge(lower.data())==83);
@@ -856,10 +871,10 @@ int main(){
               std::abs(territory_light(dim(bright,144).data())-144)<=1);
         std::vector<uint32_t> full;Layout full_hits;
         compose(upper.data(),bright.data(),full,nullptr,{},&full_hits);
-        // Loaded directly into Territory, the page uses the System menu's plain paper until Home has been seen.
+        // Loaded directly into Territory, the page uses the System menu's plain paper without the new section.
         {
             auto stats = upper;
-            stats[39 * 256 + 108] = 0x315a50; // the green pixel used by paper() when no sheet is available
+            stats[39 * 256 + 108] = 0x315a50; // green must never leak through from the upper screen
             viewer_clan_transition::State loaded;
             loaded.update(stats.data(), bright.data(), nullptr, 256, false, nullptr, {});
             CHECK(loaded.visible && is_drawn(loaded.canvas));
@@ -887,9 +902,9 @@ int main(){
                 wood[y*256+x]=c;
             viewer_clan_transition::State first;std::vector<uint32_t> none(256*192,0),ref;
             first.update(upper.data(),none.data(),nullptr,256,false,nullptr,{});
-            paper(wood.data(),upper.data(),ref);
+            system_paper(wood.data(), ref);
             for(int light:{48,96,144,192,240,256}){
-                first.update(upper.data(),dim(wood,light).data(),nullptr,256,false,nullptr,{});
+                first.update(upper.data(), dim(wood, light).data(), nullptr, 256, false, wood.data(), {});
                 CHECK(first.visible);
                 int worst=0;const auto want=dim(ref,light);
                 for(int y=3;y<14;++y)for(int x=20;x<width-20;++x)for(int shift=0;shift<=16;shift+=8) // above the page
@@ -911,6 +926,27 @@ int main(){
         };
         // A fresh state has no Clan page to leave: a faded Territory alone is not taken.
         show(dim(bright,64),false);CHECK(!fade.visible);
+        // Loading during the fade has no preceding Clan visit. The map scene and the Clan upper screen agree.
+        {
+            using namespace viewer_page_memory;
+            std::vector<uint8_t> memory(ram_size);
+            std::memcpy(memory.data() + scene_addr - ram_base, &map_scene, sizeof(map_scene));
+            viewer_clan_transition::State loaded;
+            std::vector<uint32_t> backing;
+            system_paper(sheet.data(), backing);
+            for (int level : {16, 64, 144, 240}) {
+                const auto current = dim(bright, level);
+                loaded.update(upper.data(), current.data(), nullptr, 256, false, sheet.data(), {}, {memory.data()});
+                CHECK(loaded.visible && loaded.hits.pieces.empty());
+                const int light = territory_light(current.data());
+                CHECK(light > 0 && (loaded.canvas[0] & 255) == ((backing[0] & 255) * unsigned(light) >> 8));
+            }
+            loaded.reset();
+            const std::vector<uint32_t> other_upper(256 * 192, 0x102030);
+            loaded.update(other_upper.data(), dim(bright, 64).data(), nullptr, 256, false, sheet.data(), {},
+                          {memory.data()});
+            CHECK(!loaded.visible);
+        }
         // Live order: a Clan sheet is up; a Territory-like frame before the blackout is not taken
         // (the dim parchment once fitted the page browns); then black, then Territory fades in.
         show(black,false);show(dim(sheet,200),false);CHECK(fade.visible);
@@ -938,22 +974,47 @@ int main(){
         show(dim(sheet,96),false);                                         // the Clan Menu's parchment returns
         CHECK(fade.visible && fade.canvas[30*width+360]!=0);
         CHECK(fade.canvas[(my+4+40)*width+mx+98]!=dim(full,96)[(my+4+40)*width+mx+98]); // no Territory left
-        // The Clan Menu's parchment, seen once, stays behind Territory after the window let go of it.
+        // Fresh start, after a fade, and after loading: one source for every language, never a previous screen.
         {
-            viewer_clan_transition::State kept;
-            std::vector<uint32_t> parchment(256*192);
-            for(size_t i=0;i<parchment.size();++i)parchment[i]=0x800000u+static_cast<uint32_t>(i%97);
-            kept.update(upper.data(),black.data(),nullptr,256,true,parchment.data(),{});
-            kept.update(upper.data(),bright.data(),nullptr,256,false,nullptr,{});
-            std::vector<uint32_t> with;Layout with_hits;
-            compose(upper.data(),bright.data(),with,parchment.data(),{},&with_hits);
-            CHECK(kept.visible && kept.canvas==with && kept.canvas!=full);
-            check_territory_load(upper, bright, parchment, with);
-            // Loading after a visit to Home keeps the real sheet, including its pattern.
-            kept.forget_readings_after_load();
-            kept.reset();
-            kept.update(upper.data(), bright.data(), nullptr, 256, false, nullptr, {});
-            CHECK(kept.visible && kept.canvas == with);
+            using dev_game_language::Language;
+            std::vector<uint32_t> wood(256 * 192);
+            for (size_t i = 0; i < wood.size(); ++i) {
+                wood[i] = 0x800000u + static_cast<uint32_t>(i % 97);
+            }
+            viewer_law::Assets assets;
+            for (auto language : {Language::english, Language::french, Language::spanish}) {
+                assets.words.language = language;
+                const DrawData data{&assets};
+                std::vector<uint32_t> expected;
+                system_paper(wood.data(), expected, language);
+                viewer_clan_transition::State fresh;
+                fresh.update(upper.data(), bright.data(), nullptr, 256, false, wood.data(), data);
+                CHECK(fresh.visible && fresh.canvas != full);
+                CHECK(std::equal(expected.begin(), expected.begin() + width, fresh.canvas.begin()));
+                // The header is the same in every language. The bottom weave begins at a different column.
+                const int first_column = language == Language::english ? 88 : 115;
+                CHECK(fresh.canvas[(height - 1) * width + 12] == wood[191 * 256 + first_column]);
+                const auto first = fresh.canvas;
+                fresh.forget_readings_after_load();
+                fresh.reset();
+                using namespace viewer_page_memory;
+                std::vector<uint8_t> memory(ram_size);
+                std::memcpy(memory.data() + scene_addr - ram_base, &map_scene, sizeof(map_scene));
+                fresh.update(upper.data(), black.data(), nullptr, 256, false, wood.data(), data, {memory.data()});
+                const auto halfway = dim(bright, 128);
+                fresh.update(upper.data(), halfway.data(), nullptr, 256, false, wood.data(), data, {memory.data()});
+                const auto light = territory_light(halfway.data());
+                const auto weave = (height - 1) * width + 12;
+                CHECK(fresh.visible && light > 0);
+                CHECK((fresh.canvas[weave] & 255) == ((expected[weave] & 255) * unsigned(light) >> 8));
+                fresh.update(upper.data(), bright.data(), nullptr, 256, false, wood.data(), data, {memory.data()});
+                CHECK(fresh.visible && fresh.canvas == first);
+                fresh.reset();
+                fresh.update(upper.data(), bright.data(), nullptr, 256, false, nullptr, data);
+                std::vector<uint32_t> without_wood;
+                compose(upper.data(), bright.data(), without_wood, nullptr, data);
+                CHECK(fresh.canvas == without_wood);
+            }
         }
         // The same page under another upper screen is not Territory.
         viewer_clan_transition::State other;

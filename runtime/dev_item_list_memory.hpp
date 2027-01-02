@@ -36,6 +36,9 @@ inline Owner menu_owner(const uint8_t* ram) {
         }
         return parts.strange ? Owner::unknown : Owner::roster;
     }
+    if (pages::items(memory).open) { // in a battle
+        return Owner::item_list;
+    }
     // Another menu with the same list: only while it is up.
     const auto list = viewer_parts::find(memory, pages::places[pages::item_list].type);
     return list.up ? Owner::item_list : Owner::unknown;

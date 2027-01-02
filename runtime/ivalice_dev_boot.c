@@ -1,5 +1,8 @@
 /* Development runner. Guest semantics run ONLY in generated native C.
  * Explicit BIOS-free post-loader profiles; no guest CPU interpreter. */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L /* lstat in dev_replace_file.h, before the first system header */
+#endif
 #ifdef _MSC_VER
 #define _CRT_SECURE_NO_WARNINGS
 #endif
@@ -43,6 +46,7 @@
 #include "dev_frame_profile.h"
 #include "dev_time_sample.h"
 #include "dev_mods.h"
+#include "dev_portrait_repair.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -299,9 +303,9 @@ static uint64_t ram_dump_at[32];static unsigned ram_dump_count;
 static struct {uint64_t frame;uint32_t address,value;unsigned width;} ram_pokes[256];
 static unsigned ram_poke_count,ram_tools;
 static uint64_t screen_hash_first,screen_hash_last,screen_hash_step;
-static uint64_t screen_hash(const uint32_t* pixels){
+static uint64_t screen_hash(const uint32_t* pixels,unsigned width){
     uint64_t h=1469598103934665603ull;
-    for(unsigned i=0;i<256u*192u;++i){h^=pixels[i]&0xffffffu;h*=1099511628211ull;}
+    for(unsigned i=0;i<width*192u;++i){h^=pixels[i]&0xffffffu;h*=1099511628211ull;}
     return h;
 }
 static void read_watch_init(void); /* diagnostic read watch, defined with read_bus */
@@ -352,8 +356,14 @@ static void ram_tools_frame(uint64_t frame){
     }
     if(screen_hash_step && frame>=screen_hash_first && frame<=screen_hash_last && !((frame-screen_hash_first)%screen_hash_step)){
         const uint32_t* top=dev_video_presented_screen(0);const uint32_t* bottom=dev_video_presented_screen(1);
-        if(top && bottom)fprintf(stderr,"DEV_SCREEN_HASH frame=%llu top=%016llx bottom=%016llx\n",(unsigned long long)frame,
-            (unsigned long long)screen_hash(top),(unsigned long long)screen_hash(bottom));
+        if(top && bottom){
+            fprintf(stderr,"DEV_SCREEN_HASH frame=%llu top=%016llx bottom=%016llx",(unsigned long long)frame,
+                (unsigned long long)screen_hash(top,256),(unsigned long long)screen_hash(bottom,256));
+            /* In 16:9 also the whole picture: the two screens alone say nothing about its sides. */
+            unsigned width=256;const uint32_t* wide=dev_video_presented_wide(1,&width);
+            if(wide && width>256)fprintf(stderr," wide=%016llx width=%u",(unsigned long long)screen_hash(wide,width),width);
+            fputc('\n',stderr);
+        }
     }
 }
 static uint8_t* view(unsigned cpu,uint32_t a,DevAccess access){
@@ -2198,6 +2208,11 @@ static DevCardSource mods_wrap(DevCardSource source){
             dev_mods_patch_count(mods),dev_mods_patch_count(mods)?"on":"off");
     return dev_mods_patch_count(mods)?dev_mods_source(mods):source;
 }
+/* The repair is outside of the mods, so it sees a mod's portrait and leaves that alone. */
+static DevPortraitRepair portrait_repair;
+static DevCardSource game_cartridge(DevCardSource source){
+    return dev_portrait_repair_source(&portrait_repair,mods_wrap(source),dev_portrait_gilmunto);
+}
 void dev_boot_shutdown(void){
     dev_mods_free(mods);mods=NULL;
     for(unsigned cpu=0;cpu<2;++cpu){dev_native_index_destroy(native_index[cpu]);native_index[cpu]=NULL;free((void*)block_only[cpu]);block_only[cpu]=NULL;}
@@ -2239,7 +2254,7 @@ void dev_boot_run(const DevBootProfile* p,DevBootReport* report){
     require(p && report && p->name && p->ram && p->ram_count>0 && p->ram_count<=16 && p->images && p->image_count>0 && p->image_count<=32 && p->instruction_limit>0 && p->instruction_limit<=DEV_MAX_NATIVE_INSTRUCTIONS,"invalid boot descriptor");
     dev_boot_shutdown();profile=p;dev_cp15_reset(&cp15);dev_dma_reset(&dma);dev_card_reset(&card);geometry_stall_ticks=0;
     if(p->card_backup.context)check_card(dev_card_bind_serial(&card,p->card_backup));
-    if(p->card_source.read)check_card(dev_card_bind(&card,mods_wrap(p->card_source)));
+    if(p->card_source.read)check_card(dev_card_bind(&card,game_cartridge(p->card_source)));
     dev_timer_reset(&timers);memset(timer_now,0,sizeof(timer_now));memset(timer_deadline,0,sizeof(timer_deadline));card_seen=card_hold_until=wifi_seen=0;dev_spi_reset(&spi);dev_math_reset(&maths);dev_raster_reset(&raster);dev_input_reset(&input);dev_rtc_reset(&rtc);require(dev_rtc_seed_host(&rtc),"host RTC calendar unavailable");dev_audio_reset();dma_bus=0;
     active=0;steps=thumb_steps=mmio_writes=calls=irq_operations=0;done[0]=done[1]=0;
     window_changes=window_pressed_reads=0;
@@ -2514,7 +2529,7 @@ void dev_boot_run(const DevBootProfile* p,DevBootReport* report){
         dev_window_guest_ram(host_window,locate(0,0x02000000u,0x400000u,DEV_R)); /* read-only, presentation panels */
         dev_window_board_source(host_window,dev_video_dispatch_board);
         dev_window_page_under_help_source(host_window,dev_video_page_under_help);
-        if(dev_video_render_scale()>1u)dev_window_scaled_source(host_window,dev_video_presented_scaled,dev_video_render_scale());
+        if(dev_video_render_scale()>1u)dev_window_scaled_source(host_window,dev_video_window_scaled,dev_video_render_scale());
         /* One message from the launcher at the start (play.py: a save recovered from a session that
          * did not close normally), shown like the save-state notices. Window only; the game never sees it. */
         const char* start_notice=getenv("IVALICE_DEV_START_NOTICE");

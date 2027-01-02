@@ -14,6 +14,7 @@
 #include "dev_terrain_preview.hpp"
 #include "dev_ui_card.hpp"
 #include "dev_video.h"
+#include "dev_wide_background.hpp"
 #include "dev_wide_effect.hpp"
 
 #include <cstdint>
@@ -23,6 +24,7 @@ namespace dev_geometry {
 
 inline std::unique_ptr<melonDS::NDS> machine;
 inline dev_wide_effect::SpellWings spell_wings;
+inline wide_background::Strips background_strips;
 inline terrain_projection::Preview<melonDS::GPU3D> terrain_preview{dev_terrain_memory};
 inline uint32_t irq_level;
 inline bool fifo_stalled;

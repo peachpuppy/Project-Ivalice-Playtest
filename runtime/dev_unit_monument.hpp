@@ -1,8 +1,11 @@
 #pragma once
-#include "dev_jobs_cards.hpp"
 #include "dev_game_language.hpp"
+#include "dev_shop_cards.hpp"
+#include "dev_window_clan.hpp"
+#include "dev_window_law.hpp"
 #include <algorithm>
 #include <array>
+#include <optional>
 
 // The MVP monument of the DS Unit Info page: it grows by one step each time the unit is MVP (record +0x14, 0 to 20) and
 // stands over a plate with the word MVP ("AS" in French and Spanish). Drawn from the game's own art, never copied off its
@@ -34,6 +37,19 @@ struct Layouts {
         ok=true;
     }
 };
+// The empty monument is a statue on a tower, in palette bank 12. The block also repaints the rings of the page behind it.
+// The statue is colour 10. The tower is colour 12, but inside the inner ring that is the ring itself. So a pixel belongs
+// to the monument if it is colour 10, or colour 12 outside the ring's edge: a circle measured on the page.
+constexpr int ring_centre_x = 58;
+constexpr int ring_centre_y = -2;
+constexpr int ring_radius = 141;
+
+inline bool is_empty_monument(int page_column, int page_row, int colour_index) {
+    const int dx = page_column - ring_centre_x;
+    const int dy = page_row - ring_centre_y;
+    return colour_index == 12 * 16 + 10 ||
+           (colour_index == 12 * 16 + 12 && dx * dx + dy * dy >= ring_radius * ring_radius);
+}
 // Palette bank * 16 + colour of the block's pixel (x, y) after `count` times MVP.
 inline int at(const viewer_shop::PageBackground& bg,const Layouts& l,int count,int x,int y){
     const unsigned e=l.cell[static_cast<size_t>(std::clamp(count,0,most))*Layouts::cells+static_cast<size_t>(y/8*cols+x/8)];
@@ -45,7 +61,7 @@ inline int at(const viewer_shop::PageBackground& bg,const Layouts& l,int count,i
 // ring's edge the part not built yet has the inner ring's colour (12). On a panel of one colour it is all colour 10, as in
 // the ring (decor::figure draws the empty monument the same way). 0 = not the monument.
 inline int ink(int x,int y,int k){
-    if(viewer_jobs_cards::decor::figure_ink(page_x+x,page_y+y,k))return 12*16+10;
+    if(is_empty_monument(page_x+x,page_y+y,k))return 12*16+10;
     return k>12*16 && k<12*16+10?k:0;
 }
 // A colour of the art as the DS screen shows it: its 5 bits per part doubled to the screen's 6, then widened to 8.
@@ -57,17 +73,39 @@ inline uint32_t shown(uint32_t rgb){
 inline void put(viewer_shop_cards::Canvas& c,int x,int y,uint32_t rgb){
     if(x>=0 && y>=0 && x<viewer_clan::width && y<viewer_clan::height)c[static_cast<size_t>(y*viewer_clan::width+x)]=shown(rgb);
 }
-inline void draw(viewer_shop_cards::Canvas& c,const viewer_law::Assets& a,const Layouts& l,int count,
-                 dev_game_language::Language language,int x,int y){
-    const auto& bg=a.page_bg;
-    if(!bg.ok() || !l.ok)return;
-    for(int j=0;j<h;++j)for(int i=0;i<w;++i)
-        if(const int k=ink(i,j,at(bg,l,count,i,j)))put(c,x+i,y+j,bg.rgb[static_cast<size_t>(k)]);
-    const auto* t=a.translation(language);
-    const bool other=t && t->mvp_plate.size()==static_cast<size_t>(plate_w*plate_h);
-    for(int j=0;j<plate_h;++j)for(int i=0;i<plate_w;++i){
-        const int k=other?t->mvp_plate[static_cast<size_t>(j*plate_w+i)]:bg.at(plate_x+i,plate_y+j);
-        put(c,x+plate_x-page_x+i,y+plate_y-page_y+j,bg.rgb[static_cast<size_t>(k)]);
+// The plate comes from the page background. It is ready even when the game has not set up the statue.
+inline void draw_plate(viewer_shop_cards::Canvas& canvas, const viewer_law::Assets& assets,
+                       dev_game_language::Language language, int x, int y) {
+    const auto& bg = assets.page_bg;
+    if (!bg.ok()) return;
+    const auto* translation = assets.translation(language);
+    const bool translated = translation && translation->mvp_plate.size() == static_cast<size_t>(plate_w * plate_h);
+    for (int row = 0; row < plate_h; ++row) {
+        for (int col = 0; col < plate_w; ++col) {
+            const int k = translated ? translation->mvp_plate[static_cast<size_t>(row * plate_w + col)]
+                                     : bg.at(plate_x + col, plate_y + row);
+            put(canvas, x + col, y + row, bg.rgb[static_cast<size_t>(k)]);
+        }
     }
+}
+
+// Without the table only the unbuilt statue is known. Never guess a unit's progress.
+inline void draw(viewer_shop_cards::Canvas& canvas, const viewer_law::Assets& assets, const Layouts& layouts,
+                 int count, dev_game_language::Language language, int x, int y,
+                 std::optional<uint32_t> empty_colour = std::nullopt) {
+    const auto& bg = assets.page_bg;
+    if (!bg.ok()) return;
+    if (layouts.ok || count == 0) {
+        for (int row = 0; row < h; ++row) {
+            for (int col = 0; col < w; ++col) {
+                const int index = layouts.ok ? at(bg, layouts, count, col, row) : bg.at(page_x + col, page_y + row);
+                const int k = ink(col, row, index);
+                if (!k || (!layouts.ok && k != 12 * 16 + 10)) continue;
+                const auto colour = k == 12 * 16 + 10 && empty_colour ? *empty_colour : bg.rgb[static_cast<size_t>(k)];
+                put(canvas, x + col, y + row, colour);
+            }
+        }
+    }
+    draw_plate(canvas, assets, language, x + plate_x - page_x, y + plate_y - page_y);
 }
 }

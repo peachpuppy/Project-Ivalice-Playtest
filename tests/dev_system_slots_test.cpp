@@ -286,6 +286,47 @@ void test_fading_page() {
     }
 }
 
+// The B button in a real fade of Save and of Load: three of its colours in the game's 16:9 picture, measured at every
+// light. Our page shows the same button in its own place.
+void test_back_button_fades_with_the_page() {
+    struct Measured {
+        uint32_t outline, rim, face;
+    };
+    constexpr Measured at_light[] = {
+        {0x080400, 0x100c04, 0x100c04}, {0x0c0400, 0x20180c, 0x1c1408}, {0x140804, 0x302810, 0x2c2008},
+        {0x180c04, 0x413414, 0x38280c}, {0x200c04, 0x51411c, 0x493410}, {0x241004, 0x614d20, 0x553c14},
+        {0x2c1404, 0x715924, 0x654918}, {0x341808, 0x82692c, 0x75551c}, {0x381808, 0x8e7530, 0x825d1c},
+        {0x411c08, 0x9e8234, 0x926920}, {0x452008, 0xae8e38, 0x9e7124}, {0x4d2008, 0xbe9a41, 0xae7d28},
+        {0x512408, 0xcfa645, 0xba862c}, {0x59280c, 0xdfb649, 0xcb922c}, {0x5d280c, 0xefc351, 0xd79a30},
+        {0x652c0c, 0xffcf55, 0xe7a634},
+    };
+    constexpr int top = 173;
+    constexpr int first = 231;      // the outline's first column in the right 256 of the 16:9 picture
+    constexpr int our_column = 350; // inside our button
+    for (const Kind kind : {Kind::save, Kind::load}) {
+        for (int light = 1; light <= viewer_slot_pages::full_light; ++light) {
+            const Measured& button = at_light[light - 1];
+            Viewer viewer(kind);
+            viewer.memory.set_light(light);
+            for (uint32_t& pixel : viewer.screens.lower) {
+                pixel = transition::shade(pixel, light);
+            }
+            for (int y = top; y < ds_height; ++y) {
+                const uint32_t colour = y == top ? button.outline : y == top + 1 ? button.rim : button.face;
+                for (int x = first; x < ds_width; ++x) {
+                    viewer.screens.wide[static_cast<size_t>(y) * wide_width + (wide_width - ds_width) + x] = colour;
+                }
+            }
+            const bool is_settled = light == viewer_slot_pages::full_light;
+            CHECK(viewer.present() == (is_settled ? TransitionPage::slots : TransitionPage::cover));
+            CHECK(viewer.hits.pieces.empty() == !is_settled);
+            CHECK(viewer.at(our_column, slots::back_button_y) == button.outline);
+            CHECK(viewer.at(our_column, slots::back_button_y + 1) == button.rim);
+            CHECK(viewer.at(our_column, slots::back_button_y + 2) == button.face);
+        }
+    }
+}
+
 // A game is written into the empty second slot. Memory has it from the first picture of "Saving data", the game's card
 // says "No data." until that box is gone.
 void test_a_slot_that_was_empty() {
@@ -378,6 +419,7 @@ int main() {
     test_no_picture_without_our_page();
     test_question_keeps_its_pointer_until_it_goes();
     test_fading_page();
+    test_back_button_fades_with_the_page();
     test_a_slot_that_was_empty();
     test_cards_of_other_languages();
     std::puts("system slots ok");

@@ -33,8 +33,9 @@ constexpr uint32_t marked_job = 0xfbdb79; // the words under the table have the 
 
 // The table on our pages: the letters keep their size, the rows stand closer together.
 constexpr int row_height = 8;
+// French accents and the Spanish "?" that stands on its head reach over the first line of their row.
+constexpr int accent_rows = 2;
 constexpr int words_y = 116;
-constexpr int height = 130;
 
 inline uint32_t pixel_at(Screen screen, int x, int y) {
     return picture_limits::ds_pixel(screen, x, y);
@@ -111,40 +112,79 @@ void copy_ink(Canvas& canvas, Screen screen, viewer_clan::Rect area, int left, i
     }
 }
 
+// Finds the letters of the table's cells and the cells that are marked.
+struct TableReader {
+    static constexpr int marked_letter = 0xffe8ac;
+    static constexpr int letter = 0x674b36;
+
+    Screen upper;
+    JobPalette palette;
+
+    // The colour that a pixel of the table has on our page, or -1 if it is no letter.
+    int letter_colour(uint32_t pixel) const {
+        if (pixel == palette.legend) {
+            return marked_letter;
+        }
+        return palette.matches_shade(pixel, ds::job) ? letter : -1;
+    }
+
+    bool has_letters(int first_x, int y) const {
+        for (int x = first_x; x < first_x + ds::column_step; ++x) {
+            if (letter_colour(pixel_at(upper, x, y)) >= 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // A long name can cover one of the two places.
+    bool is_marked(int cell_x, int cell_y) const {
+        const auto has_mark = [&](int x) {
+            return palette.matches_shade(pixel_at(upper, x, cell_y + 1), ds::marked_job_ground);
+        };
+        return has_mark(cell_x + 2) || has_mark(cell_x + 50);
+    }
+
+    // How many rows an accent of this cell reaches over it.
+    int accent_height(int cell_x, int cell_y) const {
+        int height = 0;
+        while (height < accent_rows && has_letters(cell_x, cell_y - height - 1)) {
+            ++height;
+        }
+        return height;
+    }
+};
+
 // words_raised: how many rows the words under the table stand higher than on most pages.
 inline void draw(Canvas& canvas, Screen upper, int left, int top, int words_raised = 0) {
     constexpr int marked_brown = 0xae593a;
-    constexpr int marked_letter = 0xffe8ac;
-    constexpr int letter = 0x674b36;
     constexpr int words_brown = 0x63402c;
-    const JobPalette palette = job_palette(upper);
-    if (!palette.light) {
+    const TableReader table{upper, job_palette(upper)};
+    if (!table.palette.light) {
         return;
     }
-    for (int row = 0; row < rows; ++row) {
-        for (int column = 0; column < columns; ++column) {
-            const viewer_clan::Rect cell{column * ds::column_step, ds::first_row_y + row * ds::row_step,
-                                         ds::column_step, row_height};
-            const int x = left + cell.x;
-            const int y = top + row * row_height;
-            // A long name can cover one of the two places.
-            const bool is_marked = palette.matches_shade(pixel_at(upper, cell.x + 2, cell.y + 1), ds::marked_job_ground) ||
-                                   palette.matches_shade(pixel_at(upper, cell.x + 50, cell.y + 1), ds::marked_job_ground);
-            if (is_marked) {
-                viewer_clan::band(canvas, x, y, ds::column_step - 1, row_height, marked_brown);
-            }
-            copy_ink(canvas, upper, cell, x, y, [&](uint32_t pixel) {
-                if (pixel == palette.legend) {
-                    return marked_letter;
-                }
-                return palette.matches_shade(pixel, ds::job) ? letter : -1;
-            });
+    const auto for_each_cell = [&](const auto& draw_cell) {
+        for (int cell = 0; cell < rows * columns; ++cell) {
+            const int row = cell / columns;
+            const int cell_x = cell % columns * ds::column_step;
+            draw_cell(cell_x, ds::first_row_y + row * ds::row_step, left + cell_x, top + row * row_height);
         }
-    }
-    const viewer_clan::Rect words{0, ds::words_y, 256, ds::words_height};
-    copy_ink(canvas, upper, words, left, top + words_y - words_raised, [&](uint32_t pixel) {
-        return pixel == palette.legend ? words_brown : -1;
+    };
+    // An accent stands on the last lines of the row above. So the brown of all marked jobs comes first, then the
+    // letters.
+    for_each_cell([&](int ds_x, int ds_y, int x, int y) {
+        if (table.is_marked(ds_x, ds_y)) {
+            const int accent = table.accent_height(ds_x, ds_y);
+            viewer_clan::band(canvas, x, y - accent, ds::column_step - 1, row_height + accent, marked_brown);
+        }
     });
+    for_each_cell([&](int ds_x, int ds_y, int x, int y) {
+        const viewer_clan::Rect name{ds_x, ds_y - accent_rows, ds::column_step, accent_rows + row_height};
+        copy_ink(canvas, upper, name, x, y - accent_rows, [&](uint32_t pixel) { return table.letter_colour(pixel); });
+    });
+    const viewer_clan::Rect words{0, ds::words_y, 256, ds::words_height};
+    copy_ink(canvas, upper, words, left, top + words_y - words_raised,
+             [&](uint32_t pixel) { return pixel == table.palette.legend ? words_brown : -1; });
 }
 
 } // namespace viewer_jobs_table

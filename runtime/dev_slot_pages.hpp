@@ -17,12 +17,6 @@ using Ram = viewer_shop::Ram;
 // The page is one of the game's parts, in the list from its first dark picture to its last one.
 constexpr uint32_t page_part_kind = 0x0213350c;
 
-// The line at the top is another part. The number of its text tells the two pages apart.
-constexpr uint32_t line_part_kind = 0x020deb14;
-constexpr uint32_t line_text_offset = 0x5c;
-constexpr uint32_t save_line_text = 2011; // "Select a slot to save data."
-constexpr uint32_t load_line_text = 2046; // "Select data to load."
-
 // The page's own record. Its second word points back to the page's part.
 constexpr uint32_t record_pointer = 0x02134e6c;
 constexpr uint32_t record_part_offset = 0x04;
@@ -56,21 +50,34 @@ struct Page {
     bool is_fully_lit() const { return kind != Kind::none && light == full_light; }
 };
 
-inline Kind read_kind(const Ram& memory) {
-    if (!viewer_parts::has_part(memory, page_part_kind)) {
+// The button line's word at +0x5c varies with the time of entry. The page's two background bands
+// identify Save and Load in all 257 recorded pages, including Continue, fades and confirmations.
+// See dev_page_parts.hpp for the layout of a part and its piece table.
+inline Kind read_kind(const Ram& memory, uint32_t page) {
+    constexpr uint32_t table_offset = 0x28;
+    constexpr uint32_t count_offset = 0x2c;
+    constexpr uint32_t most_pieces = 1024;
+    constexpr uint32_t value_offset = 0x18;
+    constexpr uint32_t pointer_bytes = 4;
+    const uint32_t table = memory.u32(page + table_offset);
+    const uint32_t count = memory.u32(page + count_offset);
+    if (count < 3 || count > most_pieces || table % pointer_bytes || !memory.ok(table, count * pointer_bytes)) {
         return Kind::none;
     }
-    for (const viewer_parts::OpenPart& part : viewer_parts::open_parts(memory)) {
-        if (part.kind != line_part_kind || !memory.ok(part.object, line_text_offset + 4)) {
-            continue;
+    const auto piece_value = [&](uint32_t index) -> uint16_t {
+        const uint32_t piece = memory.u32(table + index * pointer_bytes);
+        if (piece % pointer_bytes || !memory.ok(piece, value_offset + sizeof(uint16_t))) {
+            return 0;
         }
-        const uint32_t text = memory.u32(part.object + line_text_offset);
-        if (text == save_line_text) {
-            return Kind::save;
-        }
-        if (text == load_line_text) {
-            return Kind::load;
-        }
+        return memory.u16(piece + value_offset);
+    };
+    const uint16_t upper_band = piece_value(1);
+    const uint16_t lower_band = piece_value(2);
+    if (upper_band == 0x0302 && lower_band == 0x0603) {
+        return Kind::save;
+    }
+    if (upper_band == 0x3433 && lower_band == 0x3534) {
+        return Kind::load;
     }
     return Kind::none;
 }
@@ -110,7 +117,7 @@ inline Page read_page(const Ram& memory) {
         return {};
     }
     Page page;
-    page.kind = read_kind(memory);
+    page.kind = read_kind(memory, part.object);
     page.light = read_light(memory);
     page.chosen = static_cast<int>(chosen);
     page.has_game = read_games(memory, record);

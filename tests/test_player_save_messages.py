@@ -55,7 +55,7 @@ class SaveMessages(unittest.TestCase):
         package = self.root / 'DevBoot/startup-01'
         native = package / 'native-build-01'
         native.mkdir(parents=True)
-        (native / ('ivalice_dev_boot.exe' if os.name == 'nt' else 'ivalice_dev_boot')).touch()
+        (native / ('ivalice_dev_boot.exe' if os.name == 'nt' else 'ivalice_dev_boot')).touch(mode=0o700)
         for name, start, result in [('run-20261221-130000', 14, 15), ('run-20261221-120000', 11, 12)]:
             self.current.write_bytes(authored(seq1=start))
             run = package / name

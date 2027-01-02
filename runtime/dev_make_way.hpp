@@ -6,6 +6,9 @@
 // A part of ours that such a window touches goes completely while the window opens, and comes back when the window has
 // shrunk away from it. The band with the name of an attack is no such window: it lets the picture shine through, and
 // its words stand in the middle, where nothing of ours is.
+#include "dev_card_hint.hpp"
+#include "dev_config_opening.hpp"
+#include "dev_judge_card_menus.hpp"
 #include "dev_message_windows.hpp"
 #include "dev_window_hud.hpp"
 
@@ -17,7 +20,7 @@ namespace viewer_make_way {
 
 using viewer_layout::Rect;
 
-enum Part { turn_queue, unit_label, judge_button, law_card, part_count };
+enum Part { turn_queue, unit_label, judge_button, law_card, judge_hint, part_count };
 using Places = std::array<Rect, part_count>; // in window pixels; an empty one is not shown
 
 constexpr int fade_pictures = 4;  // a window takes six to open; ours is gone before it gets there
@@ -55,16 +58,19 @@ inline int moved_by(const viewer_clan::Rect& box, const viewer_hud::UiLayout& mo
     return 0;
 }
 
-// A window shrinks to its centre. The list is one picture ahead of what is seen.
-inline viewer_clan::Rect shown_part(const viewer_message_windows::MessageWindow& window) {
-    const viewer_clan::Rect& box = window.box;
-    if (window.phase == viewer_message_windows::phase_opening) {
-        return box;
-    }
-    const int size = std::min(window.size + size_step, viewer_prompt::full);
+// A window grows from its centre and shrinks to it.
+inline viewer_clan::Rect part_of_size(const viewer_clan::Rect& box, int size) {
     const int columns = box.w * size / viewer_prompt::full;
     const int rows = box.h * size / viewer_prompt::full;
     return {box.x + (box.w - columns) / 2, box.y + (box.h - rows) / 2, columns, rows};
+}
+
+// The list is one picture ahead of what is seen.
+inline viewer_clan::Rect shown_part(const viewer_message_windows::MessageWindow& window) {
+    if (window.phase == viewer_message_windows::phase_opening) {
+        return window.box;
+    }
+    return part_of_size(window.box, std::min(window.size + size_step, viewer_prompt::full));
 }
 
 inline std::vector<GameWindow> find_windows(const viewer_shop::Ram& memory, const viewer_hud::UiLayout& moved,
@@ -74,22 +80,59 @@ inline std::vector<GameWindow> find_windows(const viewer_shop::Ram& memory, cons
         const viewer_clan::Rect box = shown_part(window);
         result.push_back({in_picture(plan, box.x + moved_by(window.box, moved), box.y, box.w, box.h)});
     }
+    // The settings of Config are a menu and not a message, so they are not in that list. In Spanish their box is so wide
+    // that it reaches the turn number beside the label. A menu does not say whether it opens or closes: it counts whole
+    // for as long as any of it is there.
+    const viewer_config_opening::Boxes config = viewer_config_opening::find_boxes(memory);
+    if (config.settings_scale > 0) {
+        const viewer_clan::Rect& box = config.settings;
+        result.push_back({in_picture(plan, box.x + moved_by(box, moved), box.y, box.w, box.h)});
+    }
     return result;
 }
 
-// `plan`: as long as the queue is shown, its first panel is the label under it.
-inline Places places_of_ours(const viewer_hud::Plan& plan) {
-    return {plan.queue_area, plan.queue ? plan.panels[0] : Rect{}, plan.helm, plan.law_home};
+// `plan`: as long as the queue is shown, its first panel is the label under it. `words`: of the Judge button's hint.
+inline Places places_of_ours(const viewer_hud::Plan& plan, const viewer_card_hint::Words& words = {}) {
+    return {plan.queue_area, plan.queue ? plan.panels[0] : Rect{}, plan.helm, plan.law_home,
+            viewer_card_hint::battle_box(plan, words)};
 }
+
+// The hint beside the Judge button. It goes for a window of the game, and while the Judge card slides: first the old
+// words fade out, then the new ones in.
+class HintFade {
+public:
+    // Once for each picture of the game. `is_due`: the hint may stand there now, and says `wanted`.
+    void step(bool is_due, viewer_card_hint::Action wanted) {
+        if (pictures_shown_ == 0) {
+            action_ = wanted;
+        }
+        const bool is_coming = is_due && action_ == wanted;
+        pictures_shown_ = std::clamp(pictures_shown_ + (is_coming ? 1 : -1), 0, fade_pictures);
+    }
+
+    int opacity() const { return 255 * pictures_shown_ / fade_pictures; }
+    viewer_card_hint::Action action() const { return action_; }
+
+private:
+    int pictures_shown_ = fade_pictures;
+    viewer_card_hint::Action action_ = viewer_card_hint::Action::judge;
+};
 
 class MakeWay {
 public:
+    HintFade hint;
+    viewer_judge_card::MenuWatch menus; // the Judge card goes away when the player goes on in one
+
     // `plan`: before leave_out_what_is_gone(). Once for each picture of the game.
     void step(const Places& ours, const std::vector<GameWindow>& windows) {
         for (size_t part = 0; part < ours.size(); ++part) {
             is_covered_[part] = std::any_of(windows.begin(), windows.end(), [&](const GameWindow& window) {
                 return touches(ours[part], window.place);
             });
+        }
+        // The hint names a key that opens the Judge card. While a window stands in the card's place, it does nothing.
+        is_covered_[judge_hint] = is_covered_[judge_hint] || is_covered_[law_card] || is_covered_[judge_button];
+        for (size_t part = 0; part < ours.size(); ++part) {
             pictures_away_[part] = std::clamp(pictures_away_[part] + (is_covered_[part] ? 1 : -1), 0, fade_pictures);
         }
         // The label hangs on the queue and never stands alone.
@@ -116,7 +159,8 @@ public:
     }
 
     // What is on its way out or in is drawn whole first. Then the map is laid over it: calls lay_map(where, opacity).
-    // The Judge card slides instead.
+    // The Judge card slides instead, through the place of the hint too. So the hint fades where it is drawn, under the
+    // card.
     template <class LayMap> void fade(const viewer_hud::Plan& plan, LayMap lay_map) const {
         const Places ours = places_of_ours(plan);
         const int tip = viewer_hud::ds_to_px(plan, 3); // of the label's bubble, above its first row

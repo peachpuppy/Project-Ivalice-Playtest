@@ -1,15 +1,16 @@
 #pragma once
-// Included inside viewer_jobs_cards, after dev_jobs_accept_card.hpp.
+// The unit's page (what the upper DS screen says about a unit) in pieces, so that every Unit Info card can lay it out
+// around the roster: the band (number and name, job, level, experience, MVP, eight stats with their changes), EQUIPMENT in
+// one to three columns, and ABILITIES. Positions count from the box of each piece.
 //
-// v0.4.3 (owner, Dec 12: "Yes, B + rework"): the unit's page (the DS upper screen's content) as movable pieces, so every
-// Unit Info card can lay it out around the roster the way the Change Jobs accept card does: a band (number and name, job,
-// Lv., EXP. and its meter, MVP, the eight stats in the page's order with its change column), EQUIPMENT (the game's item
-// icons and empty-slot sprite, in one to three columns) and ABILITIES (A, A, R, P with their names, one per row). The
-// values are the page's own (accept::Sheet: the Tracker and the page's digits), so nothing is invented or ahead of the
-// game; a name too wide for its place stands closer, whole (accept::whole_name), and a layout whose numbers do not fit says
-// so (fits) before anything is drawn. Positions are relative to each piece's box: the accept card's boxes give exactly
-// the accept card (dev_jobs_accept_card_test pins it).
-namespace unit_page {
+// The values are the page's own (accept::Sheet). A name that is too wide is drawn closer (accept::whole_name). The
+// functions with "fits" in their name tell, before anything is drawn, whether the numbers have room.
+#include "dev_job_bar.hpp"
+#include "dev_jobs_ornaments.hpp"
+#include "dev_jobs_sheet.hpp"
+#include "dev_jobs_sheet_places.hpp"
+
+namespace viewer_jobs_cards::unit_page {
 using accept::Sheet;
 using viewer_jobs_cards::stat_words;
 
@@ -30,7 +31,7 @@ inline Slot grown(Slot s){s.icon_x-=accept::row_shift;s.name_x-=accept::row_shif
 // Every name and number fits (checked before anything is drawn).
 inline bool header_fits(const DrawData& d,const Sheet& s,int meter_end=accept::meter_end){
     std::string numbered,level,exp;
-    return s.ok && accept::row1(d,s,numbered,level,exp,meter_end).ok;
+    return s.ok && accept::header_places(d,s,numbered,level,exp,meter_end).ok;
 }
 // Only the roster has space below EQUIPMENT. Keep the normal and compact
 // one-line paths first. Record the same break for measurement and painting.
@@ -67,9 +68,11 @@ inline GearWrap wrap_names(const DrawData& d,const Sheet& s,Rect gear){
 inline void header_text(Canvas& c,const DrawData& d,const Sheet& s,const uint32_t* upper,int dx,int dy,
                         bool mvp=true,int meter_end=accept::meter_end){
     std::string numbered,level,exp;
-    const accept::Row1 r=accept::row1(d,s,numbered,level,exp,meter_end);
+    const accept::HeaderPlaces r=accept::header_places(d,s,numbered,level,exp,meter_end);
+    constexpr int job_bar_y=17,least_job_bar=30;
+    viewer_job_bar::draw(c,r.job_x+dx,job_bar_y+dy,std::max(least_job_bar,viewer_shop_cards::advance(d,s.job)),s.job_bar);
     accept::whole_name(c,d,10+dx,5+dy,r.name_room,numbered);text(c,d,r.job_x+dx,5+dy,s.job);
-    text(c,d,r.lv_x+dx,5+dy,level,0xf3c773);text(c,d,r.exp_x+dx,5+dy,exp,0xf3c773);
+    text(c,d,r.level_x+dx,5+dy,level,0xf3c773);text(c,d,r.exp_x+dx,5+dy,exp,0xf3c773);
     meter(c,r.meter_x+dx,10+dy,meter_end-r.meter_x,s.exp,100,0xf3aa32);
     if(s.page && mvp)viewer_shop_cards::ink(upper,c,{98,176,26,8},accept::mvp_x+dx,10+dy,[&](uint32_t v){return v!=px(upper,94,175);});
 }
@@ -82,6 +85,8 @@ inline void header(Canvas& c,const DrawData& d,const Sheet& s,const uint32_t* up
 }
 // The roster's stats panel (owner, Dec 22: the MVP monument inside it, right of the numbers, as on the DS): the eight
 // words and values in the page's order, then the monument's column. It lies over the left end of the formation.
+constexpr int stats_x = 3;
+constexpr int stats_y = 25;
 constexpr int stats_w=107,stats_h=113,stat_step=13,stat_inset=5,stat_room=66;
 // A longer word (another language) makes the panel wider, never the letters smaller. Always counted with three digits,
 // so the panel keeps its size from one unit to the next.
@@ -91,9 +96,17 @@ inline Rect stats_box(const DrawData& d,const StatWords& words,int x,int y){
     return {x,y,stats_w+std::max(0,need-stat_room),stats_h};
 }
 // `keep`: columns of the box that stay free between the numbers and the monument.
-inline void stats(Canvas& c,const DrawData& d,const Sheet& s,const StatWords& words,Rect bx,int keep=0){
+inline int stat_value_edge(Rect box, int keep = 0) {
+    return box.x + stat_inset + stat_room + box.w - stats_w - keep;
+}
+inline void stats(Canvas& c,const DrawData& d,const Sheet& s,const StatWords& words,Rect bx,int keep=0,
+                  bool figure = false){
     box(c,bx.x,bx.y,bx.w,bx.h,0x073455,0x55bfdb,0x004979);
-    const int value=bx.x+stat_inset+stat_room+bx.w-stats_w-keep;
+    const int value = stat_value_edge(bx, keep);
+    if (figure) {
+        decor::figure(c, d, value + 1, bx.y + 5 - decor::figure_above_move,
+                      {value + 1, bx.y + 2, bx.x + bx.w - 3 - value, bx.h - 4});
+    }
     for(int i=0;i<8;++i){
         const int y=bx.y+1+stat_step*i,v=s.stat[static_cast<size_t>(i)];
         text(c,d,bx.x+stat_inset,y,words[static_cast<size_t>(i)]);
@@ -102,8 +115,7 @@ inline void stats(Canvas& c,const DrawData& d,const Sheet& s,const StatWords& wo
 }
 
 // The band: the header strip (number and name, job, Lv., EXP. and its meter, MVP) and the eight stats in four columns.
-inline void band(Canvas& c,const DrawData& d,const Sheet& s,const uint32_t* upper,Rect bx,bool decorations,int rows=2){
-    bx.h+=12*(rows-2);
+inline void band(Canvas& c,const DrawData& d,const Sheet& s,const uint32_t* upper,Rect bx,bool decorations){
     const int dx=bx.x-accept::band_box.x,dy=bx.y-accept::band_box.y,edge=bx.x+bx.w-5;
     box(c,bx.x,bx.y,bx.w,bx.h,0x073455,0x55bfdb,0x004979);
     viewer_clan::rounded(c,bx.x+4,bx.y+3,bx.w-8,14,2,0x003051);
@@ -111,7 +123,7 @@ inline void band(Canvas& c,const DrawData& d,const Sheet& s,const uint32_t* uppe
     // header strip; drawn before the stats, so every letter and digit stays on top.
     if(decorations)decor::figure(c,d,accept::figure_x+dx,19+dy+4-decor::figure_above_move,{bx.x,20+dy,edge-bx.x+1,bx.y+bx.h-3-(20+dy)});
     header_text(c,d,s,upper,dx,dy);
-    const auto at=accept::stat_places(d,s,bx.x+5,edge,rows);
+    const auto at=accept::stat_places(d,s,bx.x+5,edge);
     const auto words=stat_words(d);
     for(size_t i=0;i<8;++i){
         const int y=19+dy+12*at.row[i],v=s.stat[i],change=s.change[i];
@@ -153,8 +165,45 @@ inline void gear(Canvas& c,const DrawData& d,const Sheet& s,const uint32_t* uppe
         }else accept::whole_name(c,d,p.name_x,p.y-1,p.name_end-p.name_x,name);
     }
 }
-// ABILITIES in `cols` columns: A, A, R, P with their names.
-inline void skills(Canvas& c,const DrawData& d,const Sheet& s,Rect bx,int cols,bool decorations,int pitch=row_h,bool wide=false,int slots=4){
+// The height of a box with this many lines: the heading, the lines, the last of which is as high as its letter tag, and
+// the frame. The names need 14 rows from line to line: at 13 a tail touches the accent below it.
+constexpr int close_row_h = 14;
+constexpr int skills_height(int lines, int pitch) {
+    constexpr int tag_h = 16, frame = 2;
+    return heading_h + pitch * (lines - 1) + tag_h + frame;
+}
+constexpr int most_abilities = static_cast<int>(viewer_fitting_room::AbilityLines::max_count);
+inline bool has_fifth_ability(const Sheet& sheet) { return sheet.abilities.has_items_line(); }
+
+// Which lines of ABILITIES a box shows. The Alchemist has five ("Items" besides its two sets). A box that is too low
+// for that leaves "Items" out, so that no other line loses its place.
+struct ShownAbilities {
+    std::array<size_t, viewer_fitting_room::AbilityLines::max_count> line{};
+    size_t count = 0;
+};
+inline ShownAbilities shown_abilities(const Sheet& sheet, int box_height, int pitch) {
+    using viewer_fitting_room::AbilityLines;
+    const bool has_room = skills_height(static_cast<int>(sheet.abilities.count), pitch) <= box_height;
+    ShownAbilities shown;
+    for (size_t i = 0; i < sheet.abilities.count; ++i) {
+        const bool is_items_line = sheet.abilities.has_items_line() && i == AbilityLines::items_line;
+        if (has_room || !is_items_line) {
+            shown.line[shown.count++] = i;
+        }
+    }
+    return shown;
+}
+inline const viewer_shop::PageSprite& ability_tag(viewer_fitting_room::AbilityKind kind) {
+    using viewer_fitting_room::AbilityKind;
+    if (kind == AbilityKind::reaction) {
+        return viewer_shop::sprite_tag_r;
+    }
+    return kind == AbilityKind::passive ? viewer_shop::sprite_tag_p : viewer_shop::sprite_tag_a;
+}
+// ABILITIES in `cols` columns: the letter (A, R or P) and the name of each line.
+// `slots`: how many lines to draw, from the top.
+inline void skills(Canvas& c,const DrawData& d,const Sheet& s,Rect bx,int cols,bool decorations,int pitch=row_h,
+                   bool wide=false,int slots=most_abilities){
     const Rect in=wide?accept::grown(bx):bx;
     const auto& a=*d.assets;
     auto sprite=[&](const viewer_shop::PageSprite& p,int x,int y){viewer_fitting_cards::page_sprite(c,a.page_art,p,x,y);};
@@ -163,14 +212,15 @@ inline void skills(Canvas& c,const DrawData& d,const Sheet& s,Rect bx,int cols,b
     if(decorations)decor::dot(c,d,bx.x,bx.y,in.x);
     const int heading=bx.x+decor::abilities_heading;
     sprite(viewer_shop::sprite_abilities_1,heading,bx.y+2);sprite(viewer_shop::sprite_abilities_2,heading+32,bx.y+2);
-    const viewer_shop::PageSprite* tags[]={&viewer_shop::sprite_tag_a,&viewer_shop::sprite_tag_a,
-                                           &viewer_shop::sprite_tag_r,&viewer_shop::sprite_tag_p};
-    for(int i=0;i<slots;++i){
-        Slot p=slot_at(bx,i,4,cols,pitch);
+    const ShownAbilities shown=shown_abilities(s,bx.h,pitch);
+    const int count=static_cast<int>(shown.count);
+    for(int i=0;i<std::min(slots,count);++i){
+        const size_t line=shown.line[static_cast<size_t>(i)];
+        Slot p=slot_at(bx,i,count,cols,pitch);
         if(wide)p=grown(p);
-        sprite(*tags[i],p.icon_x,p.y);
-        accept::whole_name(c,d,p.name_x,p.y-1,p.name_end-p.name_x,s.ability[static_cast<size_t>(i)]);
+        sprite(ability_tag(s.abilities.line[line].kind),p.icon_x,p.y);
+        accept::whole_name(c,d,p.name_x,p.y-1,p.name_end-p.name_x,s.ability[line]);
     }
 }
 
-} // namespace unit_page
+} // namespace viewer_jobs_cards::unit_page

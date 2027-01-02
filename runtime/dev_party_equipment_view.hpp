@@ -42,7 +42,7 @@ struct View {
     // Help (Y) hides the first two slots on the DS; they come from the same picture without the box.
     PageUnderHelp under_help;
     int logged_different_pixels=0;
-    int under_help_wait=0; // pictures in a row without the page under the box; no longer than max_switch
+    int under_help_wait=0; // consecutive pictures without a complete slots page and Help text
     bool is_help_up=false; // open, or on its way in or out
     bool drawn_slot_help=false;
     bool wants_page_under_help(const viewer_shop::Ram& ram)const{return is_help_up && has_screen(ram);}
@@ -360,6 +360,7 @@ struct View {
         if(since_switch>=0 && ++since_switch>max_switch){
             reset();
             unit_record=t.unit.ok?t.unit.record:0;
+            native_pair = state.help == Help::open;
             return;
         }
         hits.pieces.clear();
@@ -368,7 +369,7 @@ struct View {
             leaving=state.leaving && visible;
             if(visible && !plain.empty() && (state.help==Help::opening || state.help==Help::closing)){
                 canvas=plain;
-                moving_box(canvas,{3,211-help_h,244,help_h},state.prompt);
+                moving_box(canvas, help_panel(help_h), state.prompt);
             }
             return;
         }
@@ -389,34 +390,33 @@ struct View {
         if(item_before && state.page==Page::inventory && !item_page::inventory_above(upper) && ++item_wait<=max_item_wait)return;
         const uint32_t* draw_lower=lower;
         if(state.help==Help::open){
-            // Not there, or of another moment: keep the card if there is one.
             draw_lower=under_help.picture(lower);
             log_refused_picture();
-            if(!draw_lower){
-                hits.pieces.clear();
-                if(++under_help_wait<=max_switch && !native_pair){
-                    holding_parent=!visible;
+        }
+        if(!draw_lower || !draw(next,hits,state,t,assets,icons,upper,draw_lower,wide,stride,ram,lower,&help_h,&plain)){
+            hits.pieces.clear();
+            if (state.help == Help::open) {
+                // A missing background and text that won't fit share one wait.
+                // Neither should leave the previous item on screen indefinitely.
+                if (!native_pair && under_help_wait < max_switch) {
+                    ++under_help_wait;
+                    holding_parent = !visible;
                     return;
                 }
                 reset();
-                native_pair=true;
+                native_pair = true;
                 return;
             }
-        }
-        under_help_wait=0;
-        if(!draw(next,hits,state,t,assets,icons,upper,draw_lower,wide,stride,ram,lower,&help_h,&plain)){
-            hits.pieces.clear();
             if(question_held){
                 canvas=held;visible=true;native_pair=false;
                 return;
             }
             if(since_switch>=0){visible=true;native_pair=false;return;}
-            // A Help page this card cannot lay out keeps the previous card (no touch targets).
-            if(state.help!=Help::none && visible){native_pair=false;return;}
             visible=false;
             native_pair=true;
             return;
         }
+        under_help_wait = 0;
         question_held=false;
         since_switch=-1;
         native_pair=false;

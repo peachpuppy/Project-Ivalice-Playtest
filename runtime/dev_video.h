@@ -66,6 +66,10 @@ int dev_video_upper_light(void);
  * With the setting at 1 it returns NULL and nothing is drawn. */
 const uint32_t* dev_video_presented_scaled(const uint32_t* native,unsigned native_width,
                                           unsigned* width,unsigned* height);
+/* The same for the live window, which comes after the VBlank swap: the 3D engine has the next picture's pieces then, so
+ * the sharper one has to be ready already. The first request has the following pictures prepared. */
+const uint32_t* dev_video_window_scaled(const uint32_t* native,unsigned native_width,
+                                        unsigned* width,unsigned* height);
 unsigned dev_video_render_scale(void);
 int dev_video_address(unsigned,uint32_t);
 void dev_video_write(unsigned,uint32_t,uint32_t,unsigned);

@@ -2,8 +2,8 @@
 // Original Project Ivalice device adapter, moved here from dev_geometry.cpp. The polygon list and its types derive from
 // melonDS, copyright 2016-2024 melonDS team. See docs/THIRD_PARTY_NOTICES.md and GPL copy.
 //
-// dev_geometry.cpp can leave out window pieces inside selected rectangles or during test pictures.
-// The rectangles use DS coordinates, so hide_ui() runs before the widescreen layout moves any pieces.
+// dev_geometry.cpp can leave out the window pieces of selected test pictures.
+// It works in DS coordinates, so hide_ui() runs before the widescreen layout moves any pieces.
 #pragma once
 
 #include "dev_geometry_device.hpp"
@@ -20,17 +20,6 @@
 #include <utility>
 
 namespace dev_geometry {
-
-// Pictures without the game's displays (dev_ui::is_hidden_piece; off by default).
-inline std::array<dev_ui::HideRect, 8> hidden_ui;
-inline int hidden_ui_count;
-inline void set_hidden_ui(const int* rects, int count) {
-    hidden_ui_count = 0;
-    for (int i = 0; rects && i < count && hidden_ui_count < static_cast<int>(hidden_ui.size()); ++i) {
-        hidden_ui[static_cast<size_t>(hidden_ui_count++)] = {rects[4 * i], rects[4 * i + 1], rects[4 * i + 2],
-                                                             rects[4 * i + 3]};
-    }
-}
 
 // QA (IVALICE_DEV_HIDE_UI=from-to[,from-to], up to 4 ranges): every UI piece but portrait art on those frames.
 inline bool is_hidden_for_test() {
@@ -77,12 +66,9 @@ inline bool is_portrait_hidden_for_test() {
 }
 
 inline void hide_ui() {
-    const bool is_test = is_hidden_for_test();
-    if (!is_test && !hidden_ui_count) {
+    if (!is_hidden_for_test()) {
         return;
     }
-    const dev_ui::HideRect* rects = is_test ? &dev_ui::every_ui_piece : hidden_ui.data();
-    const int rect_count = is_test ? 1 : hidden_ui_count;
     auto& gpu = device();
     const int side_columns = static_cast<int>(gpu.GetRenderWidth() - 256u) / 2;
     unsigned hidden_count = 0;
@@ -109,18 +95,16 @@ inline void hide_ui() {
         }
         // QA only (IVALICE_DEV_HIDE_UI_PORTRAIT=1 with IVALICE_DEV_HIDE_UI): the portrait too, to count units and
         // plinths alone.
-        const uint32_t texture = is_test && is_portrait_hidden_for_test() ? 0u : piece->TexParam;
-        if (dev_ui::is_hidden_piece(card, texture, rects, rect_count)) {
+        const uint32_t texture = is_portrait_hidden_for_test() ? 0u : piece->TexParam;
+        if (dev_ui::is_hidden_piece(card, texture)) {
             piece->Degenerate = true;
             ++hidden_ui_pieces;
             ++hidden_count;
         }
     }
-    if (is_test) {
-        std::fprintf(stderr, "DEV_HIDE_UI frame=%llu hidden=%u total=%llu\n",
-                     static_cast<unsigned long long>(dev_video_frames()), hidden_count,
-                     static_cast<unsigned long long>(hidden_ui_pieces));
-    }
+    std::fprintf(stderr, "DEV_HIDE_UI frame=%llu hidden=%u total=%llu\n",
+                 static_cast<unsigned long long>(dev_video_frames()), hidden_count,
+                 static_cast<unsigned long long>(hidden_ui_pieces));
 }
 
 } // namespace dev_geometry

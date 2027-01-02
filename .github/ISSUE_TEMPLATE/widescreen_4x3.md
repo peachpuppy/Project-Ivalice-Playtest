@@ -8,7 +8,7 @@ labels: widescreen
 <!-- Thanks! These reports help us find every screen that still needs converting.
 Please don't attach game files, saves or whole logs. -->
 
-**Version:** (e.g. v0.2.0)
+**Version:** (first line of VERSION.txt in the game folder, e.g. v0.4.10)
 
 **Where in the game:** (e.g. intro, after Luso falls into the book; a town shop; a battle with the Judge)
 

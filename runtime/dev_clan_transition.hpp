@@ -4,7 +4,7 @@
 #include "dev_clan_menu_list.hpp"
 #include "dev_clan_quest_text.hpp"
 #include "dev_page_dissolve.hpp"
-#include "dev_territory_resume.hpp"
+#include "dev_window_page_memory.hpp"
 
 // The DS slides whole windows across its parchment. Half of a departing list
 // and the empty sheet underneath are never new pages. Keep the last complete
@@ -68,7 +68,7 @@ struct State {
     Layout hits;
     bool native_pair = false; // a page or a message that we do not know: both DS screens, through the page guard
 
-    // Only a load breaks the link to the previous frame. Keep the paper saved from Clan Home.
+    // Only a load breaks the link to the previous frame.
     void forget_readings_after_load() {
         list.reset();
         laws.reset();
@@ -98,13 +98,12 @@ struct State {
     }
 
     void update(const uint32_t* upper, const uint32_t* lower, const uint32_t* wide, int stride, bool clan_open,
-                const uint32_t* parchment, const DrawData& window_data, viewer_clan_list::Ram ram = {},
-                uint64_t frame = 0) {
+                const uint32_t* parchment, const DrawData& window_data, viewer_clan_list::Ram ram = {}) {
         // While two pages share the picture, `beside_canvas` has the finished page, which is all that follow() knows.
         if (change.is_running()) {
             canvas.swap(beside_canvas);
         }
-        follow(upper, lower, wide, stride, clan_open, parchment, window_data, ram, frame);
+        follow(upper, lower, wide, stride, clan_open, parchment, window_data, ram);
         if (!visible || is_dimmed()) {
             change.stop();
         }
@@ -119,7 +118,7 @@ struct State {
 private:
     void follow(const uint32_t* upper,const uint32_t* lower,const uint32_t*,int,
                 bool clan_open, const uint32_t* parchment, const DrawData& window_data,
-                viewer_clan_list::Ram ram, uint64_t frame) {
+                viewer_clan_list::Ram ram) {
         if(!upper || !lower){reset();return;}
         native_pair = false;
         list.step(viewer_clan_list::read(ram));
@@ -137,14 +136,9 @@ private:
         if(!list.now.open)home_stands=false;
         list_has_left=!list.now.open && (list_has_left || list.now.leaving);
         const bool clan_upper=viewer_hud::clan_upper(upper);
-        // The window hands the Clan Menu's parchment to the System menu when the lower screen fades
-        // out, so Territory (reached through black) keeps its own copy of that sheet.
         const bool territory = clan_upper && territory_page(lower);
-        if (territory) territory_resume::paper.restore(sheet, frame);
-        if(parchment && sheet.empty())sheet.assign(parchment,parchment+256*192);
-        const uint32_t* territory_paper=parchment?parchment:sheet.empty()?nullptr:sheet.data();
         if (quest_text.now.open && clan_upper) {
-            show_quest_text(upper, lower, text_picture, territory_paper);
+            show_quest_text(upper, lower, text_picture, parchment, data);
             return;
         }
         // A restored state can start directly on a finished subpage without
@@ -155,12 +149,11 @@ private:
         // v0.4.3 (audit #28): Territory has its own 16:9 layout. The game reaches it through a
         // fade to black, which ends the Clan Menu's ownership of quest pages (d7d464c), so the
         // page and the Clan upper screen alone identify it.
-        if (territory) territory_resume::paper.remember(sheet, frame);
         if(next!=Page::other || territory){
             turn_to(territory?territory_page_number:static_cast<int>(next));
             // Report composes from the live board each frame. Its native Help
             // bubble moves with the board and must never be held behind it.
-            compose(upper,lower,canvas,territory?territory_paper:parchment,data,&hits);
+            compose(upper,lower,canvas,parchment,data,&hits);
             visible=true;
             crossed_black=false;
             has_complete_page=true;
@@ -176,14 +169,17 @@ private:
         }
         // Fading out: the finished layout. Fading in: only after the screen went black from a Clan page
         // other than Territory (the way back from Territory leads to the Clan Menu's parchment).
-        const bool may_fade=(territory_shown && has_complete_page && !crossed_black) || (crossed_black && !left_territory);
+        // A load during the fade may have no earlier Clan page. Auction Areas shares the map scene, so
+        // still require the Clan upper screen and the full set of Territory colour checks below.
+        const bool map_at_entry = !visible && ram.u32(viewer_page_memory::scene_addr) == viewer_page_memory::map_scene;
+        const bool may_fade = map_at_entry || (territory_shown && !crossed_black) || (crossed_black && !left_territory);
         if(const int fade=clan_upper && may_fade?territory_light(lower):-1;fade>=0){
             // Territory fading. Out: dim the finished layout. In: lay out the page rebuilt at
             // full brightness, then dim it, so the game's original window never shows.
             visible=true;
             if(!territory_shown || !has_complete_page || crossed_black){
                 territory_restore(lower,fade,restored);
-                compose(upper,restored.data(),canvas,territory_paper,data,&hits);
+                compose(upper, restored.data(), canvas, parchment, data, &hits);
                 has_complete_page=false;
                 territory_shown=true;
                 frozen.clear();
@@ -198,7 +194,12 @@ private:
         const bool is_unknown = is_in_menu && viewer_clan_page_parts::stands_on_paper(on_paper);
         if (is_in_menu && !is_unknown && page_shown == quest_text_number) {
             // The text has gone, and the page it was opened from is not back yet.
-            paper(territory_paper, upper, canvas);
+            system_paper(parchment, canvas, data.language());
+            hits.pieces.clear();
+            return;
+        }
+        if (is_in_menu && !is_unknown && page_shown == trial_number) {
+            draw_trial(upper, lower); // its frame stays until the next page dissolves in
             hits.pieces.clear();
             return;
         }
@@ -242,12 +243,12 @@ private:
             }
             if(after_territory && !black && light>=0){
                 after_territory=false;
-                entry(upper,lower,parchment,data,clan_upper,light);
+                entry(upper, parchment, data, clan_upper);
             }
             hold(light<0?0:light);
         }else if(light>=0){
             visible=true;
-            if(!has_complete_page)entry(upper,lower,parchment,data,clan_upper,light);
+            if(!has_complete_page)entry(upper, parchment, data, clan_upper);
             hold(light);
         }else if(visible && !crossed_black && clan_open && clan_upper){
             hold(256);
@@ -257,7 +258,7 @@ private:
     }
 
     static constexpr int full_light=248;            // of 256: the parchment has its full colours
-    static constexpr int no_page=-1,territory_page_number=100,quest_text_number=101; // beside the numbers of Page
+    static constexpr int no_page=-1,territory_page_number=100,quest_text_number=101,trial_number=102; // beside the numbers of Page
     int page_shown=no_page;
     viewer_pages::Dissolve change;
     std::vector<uint32_t> beside_canvas;            // see update()
@@ -266,6 +267,7 @@ private:
     viewer_parts::Seen<viewer_law_list::LawList> laws;
     viewer_parts::Seen<viewer_quest_text::QuestText> quest_text;
     viewer_pub_cards::MessagesOverPage over_page; // over the quest's text
+    viewer_pub_trials::Card trial_card;
     viewer_parts::Seen<viewer_clan_page_parts::OnPaper> on_paper;
     viewer_parts::Seen<dev_quest_numbers::ListInView> numbers; // the entries of the Quest List or the Clan Primer
     bool home_stands=false;                         // the whole menu has been shown and is still open
@@ -278,7 +280,6 @@ private:
     bool left_territory=false;    // ... and no Territory fade-in until a real page is composed
     std::vector<uint32_t> frozen;
     std::vector<uint32_t> restored;
-    std::vector<uint32_t> sheet;  // the Clan Menu's parchment, kept for Territory (never cleared)
     // The last picture was darker than the game's own colours: the screen fades, and nothing dissolves out of a fade.
     bool is_dimmed() const { return last_light >= 0 && last_light < full_light; }
 
@@ -290,20 +291,32 @@ private:
         page_shown = page_number;
     }
 
+    // The Pub's page for a trial. It has the DS lower screen in a frame, with the game's messages in it.
+    void draw_trial(const uint32_t* upper, const uint32_t* lower) {
+        trial_card.draw(upper, lower, true);
+        canvas = trial_card.canvas;
+        hits = trial_card.hits;
+    }
+
     // `page_picture` is the lower screen without the messages over it.
     void show_quest_text(const uint32_t* upper, const uint32_t* lower, const uint32_t* page_picture,
-                         const uint32_t* parchment) {
+                         const uint32_t* parchment, const DrawData& data) {
         over_page.add_names_to(messages);
+        const int number = quest_text.now.is_trial ? trial_number : quest_text_number;
         const bool stands = quest_text.now.header.rest();
         const int light = stands ? viewer_quest_text::light_of(lower) : 256;
-        if (light < full_light && visible && page_shown == quest_text_number) {
+        if (light < full_light && visible && page_shown == number) {
             hold(light);
             return;
         }
-        turn_to(quest_text_number);
-        paper(parchment, upper, canvas);
-        viewer_quest_text::draw(page_picture, quest_text.now, canvas, hits);
-        if (over_page.now.n) over_page.draw(lower, canvas, hits);
+        turn_to(number);
+        if (quest_text.now.is_trial) {
+            draw_trial(upper, lower);
+        } else {
+            system_paper(parchment, canvas, data.language());
+            viewer_quest_text::draw(page_picture, quest_text.now, canvas, hits);
+            if (over_page.now.count) over_page.draw(lower, canvas, hits);
+        }
 
         visible = true;
         has_complete_page = true;
@@ -313,24 +326,9 @@ private:
         last_light = -1;
     }
 
-    void entry(const uint32_t* upper,const uint32_t* lower,const uint32_t* parchment,
-               const DrawData& data,bool stats_ready,int light){
-        if(parchment || light>=250)paper(parchment?parchment:lower,upper,canvas,home_edge(data.language()));
-        else{
-            // Before the first full-colour paper sheet exists (the first visit
-            // of a session), take the sheet from this fading picture at full
-            // brightness; hold() dims it again. Flat edge colours here made
-            // the wood appear in one picture at the end of the fade (story 27,
-            // 5665-5666).
-            const int level=std::max(1,light);
-            restored.resize(256*192);
-            for(size_t i=0;i<restored.size();++i){
-                uint32_t rgb=0;
-                for(int s=0;s<24;s+=8)rgb|=uint32_t(std::min(255,(int((lower[i]>>s)&255u)*256+level/2)/level))<<s;
-                restored[i]=rgb;
-            }
-            paper(restored.data(),upper,canvas,home_edge(data.language()));
-        }
+    void entry(const uint32_t* upper, const uint32_t* parchment, const DrawData& data, bool stats_ready) {
+        // hold() dims the finished sheet once for every step, including the first visit.
+        system_paper(parchment, canvas, data.language());
         shell(canvas);
         hits.pieces.clear();
         if(stats_ready)home_ledger(upper,nullptr,canvas,data,hits);
@@ -343,7 +341,7 @@ private:
         const viewer_clan_list::Place& place = list.now;
         const int edge = place.rest_edge();
 
-        paper(parchment ? parchment : lower, upper, canvas, edge);
+        system_paper(parchment, canvas, data.language());
         shell(canvas);
         if (place.on_screen()) {
             const std::vector<uint32_t> screen = viewer_clan_list::screen_with_list_at_rest(lower, place);

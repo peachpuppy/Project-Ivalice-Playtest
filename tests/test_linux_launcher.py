@@ -15,6 +15,9 @@ if os.name != 'nt':
     import linux_launcher as launcher
     import play
 
+sys.path.insert(0, str(REPO / 'tests'))
+from test_linux_setup_window import *  # the windows of Setup are tested together with the launcher
+
 FAKE_MESSAGE = '#!/bin/sh\ncat > "$(dirname "$0")/shown.txt"\n'
 
 
@@ -27,6 +30,7 @@ class LinuxLauncher(unittest.TestCase):
         self.native = self.root / 'build/DevBoot/startup-1/native-build-01'
         self.native.mkdir(parents=True)
         (self.native / 'ivalice_dev_boot').write_bytes(b'AUTHORED MOCK, NEVER RUN')
+        (self.native / 'ivalice_dev_boot').chmod(0o700)
         program = self.native / 'ivalice_message'
         program.write_text(FAKE_MESSAGE)
         program.chmod(0o755)
@@ -78,6 +82,10 @@ class LinuxLauncher(unittest.TestCase):
         self.assertIn('No space left on device', self.log())
         self.assertNotIn('Your main save was not changed', self.log())
 
+    def test_an_unreadable_file_of_an_earlier_session_is_shown_with_its_path(self):
+        self.run_launcher("return play.unread(PermissionError(13, 'Permission denied', '/game (1)/session-1.lock'))")
+        self.assertIn('\nReason: /game (1)/session-1.lock: Permission denied\n', self.shown())
+
     def test_startup_failure_after_recovery_does_not_claim_an_unchanged_save(self):
         from test_ffta2_save_commit import authored
         saves = self.data / 'project-ivalice/saves'
@@ -110,18 +118,29 @@ class LinuxLauncher(unittest.TestCase):
                                'The newer main save was not replaced.',
                                'close the game, rename current.bin in the "saves" folder, copy the review file there'],
             play.BLOCKED_EXIT: ['could not write to your save folder', 'Keep the game folder.',
-                                'First check that the disk is not full and that you are allowed to change files in that folder.'],
+                                'First check that neither the disk of that folder nor the disk of the game folder is full, '
+                                'and that you are allowed to change files in that folder.'],
             play.KEPT_EXIT: ['The game ended with an error, but the progress you saved was kept.'],
             play.DAMAGED_EXIT: ['Your save file is damaged or is not a game save, so the game was not started. The file was not changed.',
-                                'rename the damaged current.bin in the "saves" folder, copy the newest backup there',
+                                'If available, check the log for a suggested .bin file.',
+                                'rename the damaged current.bin in the "saves" folder',
                                 'If no backup exists, keep the damaged file'],
+            play.LOCKED_EXIT: ['This account is not allowed to use the game folder, so the game was not started. '
+                               'Your saves were not changed.',
+                               'Keep the old folder: it may hold progress from a session that did not close normally.'],
+            play.UNREAD_EXIT: ['could not open a file that an earlier session left in the game folder, so the game was '
+                               'not started. The file may hold progress that is not in your main save yet.',
+                               'Keep this folder and start the game again.'],
+            play.TRADE_EXIT: ['Trade does not work in this version yet, so the game had to stop.',
+                              'The progress you saved is kept. Start the game again to play on.'],
             1: ['The game session ended with an error (code', 'Check your progress before restoring a backup.'],
         }.items():
             text = launcher.message(code, Path('/s/saves'), Path('/g/last-session.txt'))
             for sentence in sentences:
                 self.assertIn(sentence, squeeze(windows))
                 self.assertIn(sentence, squeeze(text))
-            self.assertIn('/g/last-session.txt', text)
+            if code != play.TRADE_EXIT:  # a known gap, nothing to look up
+                self.assertIn('/g/last-session.txt', text)
         self.assertNotIn('Copies of earlier saves are in', windows)
         self.assertNotIn('Copies of earlier saves are in', launcher.message(play.DAMAGED_EXIT, Path('/s'), None))
         self.assertIsNone(launcher.message(0, Path('/s'), None))
@@ -148,7 +167,28 @@ class LinuxLauncher(unittest.TestCase):
             (self.native / 'ivalice_dev_boot').unlink()
             with patch.object(launcher, 'open_log', return_value=(None, None)):
                 self.assertEqual(launcher.main(['--root', str(self.root)]), 1)
-        self.assertIn('run ./setup.sh first', show.call_args[0][2])
+        self.assertIn('"Project Ivalice Setup" in this folder first', show.call_args[0][2])
+
+    @unittest.skipIf(os.name != 'nt' and os.geteuid() == 0, 'root is not kept out')
+    def test_a_locked_game_folder_is_not_called_unbuilt(self):
+        self.addCleanup(self.native.chmod, 0o755)
+        self.native.chmod(0)
+        code = ('import sys; sys.path.insert(0, %r)\nimport linux_launcher as l\n'
+                'l.show = lambda build, title, text: print(text) or True\nsys.exit(l.main(["--root", %r]))\n'
+                % (str(REPO / 'tools'), str(self.root)))
+        done = subprocess.run([sys.executable, '-B', '-c', code], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        self.assertEqual(done.returncode, play.LOCKED_EXIT)
+        self.assertIn('not allowed to use the game folder', done.stdout)
+        self.assertNotIn('has not been built', done.stdout)
+
+    def test_sudo_is_refused_before_anything_is_written(self):
+        with patch.object(os, 'geteuid', return_value=0), patch.dict(os.environ, {'SUDO_UID': '1000'}), \
+             patch.object(play, 'main', side_effect=AssertionError('nothing may start')), \
+             patch.object(sys, 'stderr', io.StringIO()) as said:
+            self.assertEqual(launcher.main(['--root', str(self.root)]), 1)
+        self.assertIn('without sudo', said.getvalue())
+        self.assertFalse((self.root / 'last-session.txt').exists())
+        self.assertFalse(self.data.exists())
 
     def test_a_second_copy_uses_the_next_log(self):
         first = launcher.open_log([self.root])

@@ -17,6 +17,12 @@ are the development record and stay unchanged.
 | Python 3.14.10 embeddable package (Windows x64) | PSF License 2.0; bundled libraries keep their own licences: OpenSSL 3 (`libcrypto-3.dll`, `libssl-3.dll`; Apache-2.0), bzip2, libffi (MIT), Zstandard (BSD), Expat (MIT), mpdecimal (BSD-2-Clause), SQLite (public domain), LibTomMath (public domain/Unlicense), HACL* (MIT), XZ Utils liblzma (0BSD), zlib-ng (zlib licence), Microsoft Visual C++ runtime (redistributable terms) | ZIP `tools/python/` (unmodified except its `._pth` search path) | ZIP `tools/python/LICENSE.txt` (PSF, OpenSSL/Apache-2.0, bzip2, libffi, Zstandard, Microsoft runtime terms); the others: ZIP `THIRD-PARTY-NOTICES.txt` | [python.org](https://www.python.org/downloads/release/python-31410/) |
 | Hardware references: GBATEK by Martin Korth; Arm's ARM946E-S Technical Reference Manual and the ARM Architecture Reference Manual; endrift's hardware test suite; chip datasheets (for example ST M95512). melonDS and DeSmuME were used as behaviour references only (apart from the GPL melonDS 3D renderer sources listed above) | references only; no code or data copied | — | — | — |
 
+The Linux archive (`project-ivalice-linux/`) has the same `game/` and the same ndsrecomp files under `tools/ndsrecomp/`,
+with the program `nds_recompile` built for Linux. That program also contains the GNU C++ library and libgcc
+(GPL-3.0-or-later with the GCC Runtime Library Exception, which allows this). The archive has no compiler and no Python:
+Setup uses the computer's own, or asks before it downloads a public Ubuntu image. SDL2 comes from the system too. Its
+`THIRD-PARTY-NOTICES.txt` and `tools/ndsrecomp/BUILD-PROVENANCE.txt` have the details.
+
 No game code, graphics, sound, text, BIOS or firmware is included anywhere. The game is
 translated and compiled on the player's own PC from the player's own copy.
 
@@ -80,7 +86,7 @@ Pin: ndsrecomp 54967a4e26bcd6ad46445d51bab3214decc3fd59. Compile only runner/ven
 
 Exact GPL license retained at docs/licenses/GPL-3.0-ndsrecomp.txt. Upstream source headers and THIRD_PARTY_ATTRIBUTION.md retain the complete per-file notices/change history. Original Ivalice interface adapter is marked GPL-3.0-or-later in its own source; existing separate runtime source notices are unchanged. Build includes support headers under the same external vendor tree (GPU3D*.h, FIFO.h, NonStupidBitfield.h, Savestate.h, types.h, NDS.h/GPU.h/Platform.h and transitive shim declarations); no WiFi/CPU/network implementation is linked. Savestate.cpp satisfies device linkage, not a game save-state feature.
 
-2026-11-27 (owner approval, docs/DECISIONS.md): tools/prepare_dev_soft3d_source.py stages reviewed opt-in edits to the pinned runner/vendor/melonds/GPU3D_Soft.cpp into the build tree only (dev-soft3d-source/), checked by pinned-source and result SHA-256; CMake compiles that staged copy instead of the pinned file. The pinned checkout is unchanged and no melonDS file is copied into this repository; only the GPL-3.0-or-later edit fragments live in the prepare script (SPDX header, melonDS attribution: copyright 2016-2024 melonDS team; ndsrecomp modifications copyright 2026 Matthew Stanley). The staged file keeps melonDS's own copyright and licence header.
+2026-11-27 (owner approval, docs/DECISIONS.md): tools/prepare_dev_soft3d_source.py stages reviewed opt-in edits to the pinned runner/vendor/melonds/GPU3D_Soft.cpp into the build tree only (dev-soft3d-source/), checked by pinned-source and result SHA-256; CMake compiles that staged copy instead of the pinned file. The pinned checkout is unchanged and no melonDS file is copied into this repository; only the GPL-3.0-or-later edit fragments live in tools/soft3d_renderer_edits.py, which the prepare script uses (SPDX header, melonDS attribution: copyright 2016-2024 melonDS team; ndsrecomp modifications copyright 2026 Matthew Stanley). The staged file keeps melonDS's own copyright and licence header.
 
 2026-12-21: the same tool stages runner/vendor/melonds/GPU3D.cpp the same way (five edits, for exact widescreen columns). Its clipping and projection helper, runtime/dev_wide_clip.hpp, restates melonDS code for a wider view and is GPL-3.0-or-later with the same attribution (copyright 2016-2024 melonDS team; ndsrecomp modifications copyright 2026 Matthew Stanley).
 

@@ -119,32 +119,39 @@ inline bool read_window(const viewer_shop::Ram& memory, uint32_t window, Message
     return result.size > 0 && has_sides && is_partly_on_the_screen(result.box);
 }
 
-// Also those that are on their way: a speech balloon slides in from the side, 24 columns a picture.
-// Empty as well when the list cannot be trusted, because the game is just changing it.
-inline std::vector<MessageWindow> read_windows_in_sight(const viewer_shop::Ram& memory) {
-    std::vector<MessageWindow> result;
-    if (!memory.p) {
-        return result;
-    }
-    const uint32_t manager = memory.u32(window_manager_pointer);
-    if (manager % 4 || !memory.ok(manager, 4)) {
-        return result;
+// Calls take(window) with the address of every window in the game's list. False: the list cannot be trusted, because the
+// game is just changing it, and what was taken so far says nothing.
+template <class Take>
+bool for_each_window(const viewer_shop::Ram& memory, Take take) {
+    const uint32_t manager = memory.p ? memory.u32(window_manager_pointer) : 0;
+    if (manager == 0 || manager % 4 || !memory.ok(manager, 4)) {
+        return false;
     }
     uint32_t previous = 0;
     uint32_t window = memory.u32(manager);
     for (unsigned count = 0; window; ++count) {
         const bool is_readable = count < most_windows && window % 4 == 0 && memory.ok(window, 8);
         if (!is_readable || memory.u32(window) != previous) {
-            return {};
+            return false;
         }
+        take(window);
+        previous = window;
+        window = memory.u32(window + next_window_offset);
+    }
+    return true;
+}
+
+// Also those that are on their way: a speech balloon slides in from the side, 24 columns a picture.
+// Empty as well when the list cannot be trusted.
+inline std::vector<MessageWindow> read_windows_in_sight(const viewer_shop::Ram& memory) {
+    std::vector<MessageWindow> result;
+    const bool is_sound = for_each_window(memory, [&](uint32_t window) {
         MessageWindow message;
         if (read_window(memory, window, message)) {
             result.push_back(message);
         }
-        previous = window;
-        window = memory.u32(window + next_window_offset);
-    }
-    return result;
+    });
+    return is_sound ? result : std::vector<MessageWindow>{};
 }
 
 // Those that stand wholly on the DS screen.

@@ -56,7 +56,7 @@ public:
         disable_touch();
         messages.clear();
         help.follow({ram});
-        update_page(upper, under_message.follow(lower, {ram}), wide, stride, is_bare_scene, shop,
+        update_page(upper, under_message.follow(lower, {ram}, frame), wide, stride, is_bare_scene, shop,
                     DrawData{&assets}, frame);
         messages.add(under_message.names());
         if (change.end_picture(page_kind, canvas)) {
@@ -104,9 +104,7 @@ private:
             const uint32_t mode = static_cast<uint32_t>(shop.visit.mode);
             const uint32_t id = shop.detail_ready && shop.item.ok ? static_cast<uint32_t>(shop.item.id) : 0;
             if (frame && list_screen.empty()) {
-                shop_resume::stock.take(list_screen, room, id, mode, frame);
-                if (!list_screen.empty()) money.observe(list_screen.data());
-                has_whole_strip = !list_screen.empty() && viewer_shop_cards::category_offset(list_screen.data()) == 0;
+                take_covered_list(id, mode, frame);
             }
             show_item_info(upper, lower, shop, draw);
             if (frame) shop_resume::stock.remember(&list_screen, room, id, mode, frame);
@@ -189,6 +187,13 @@ private:
         }
     }
 
+    // The list under Item Info or under the box with the number, from a loaded state.
+    void take_covered_list(uint32_t id, uint32_t mode, uint64_t frame) {
+        shop_resume::stock.take(list_screen, room, id, mode, frame);
+        if (!list_screen.empty()) money.observe(list_screen.data());
+        has_whole_strip = !list_screen.empty() && viewer_shop_cards::category_offset(list_screen.data()) == 0;
+    }
+
     void show_item_info(Screen upper, Screen lower, const viewer_shop::Tracker& shop, const DrawData& draw) {
         if (!shop.detail_ready) {
             hold_page();
@@ -200,15 +205,18 @@ private:
 
     void show_list(Screen upper, Screen lower, const viewer_shop::Tracker& shop, const DrawData& draw, uint64_t frame) {
         const bool has_box = viewer_shop_cards::quantity(lower);
-        if (frame && !has_box && shop.detail_ready && shop.item.ok) {
+        if (frame && shop.detail_ready && shop.item.ok) {
             auto& stock = shop_resume::stock;
             const auto mode = static_cast<uint32_t>(shop.visit.mode);
             const auto id = static_cast<uint32_t>(shop.item.id);
-            if (has_room) stock.remember(nullptr, room, id, mode, frame);
-            else if (stock.list.empty()) stock.take(list_screen, room, id, mode, frame);
+            if (has_box && list_screen.empty()) {
+                take_covered_list(id, mode, frame);
+            }
+            if (has_room) stock.remember(has_box ? &list_screen : nullptr, room, id, mode, frame);
+            else if (!has_box && stock.list.empty()) stock.take(list_screen, room, id, mode, frame);
         }
         if (has_box && list_screen.empty()) {
-            list_screen.assign(lower, lower + ds_pixels); // a saved state can begin with the box open
+            list_screen.assign(lower, lower + ds_pixels); // a state from an older version can begin with the box open
         }
         const bool is_complete = !has_box && take_list(lower, draw);
         if (list_screen.empty() || (is_complete && is_text_behind(lower, shop))) {

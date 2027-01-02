@@ -46,7 +46,7 @@ static Screen page(const Scene& p){
     box(s,20,40,1,1,0x928241);
     const int slot[7]={17,47,77,128,179,209,239};
     if(p.affinity){
-        box(s,8,68,240,31,c_box);box(s,8,98,240,1,c_box_line);box(s,8,99,240,1,c_box_shade);
+        box(s,8,68,240,31,usual_box.fill);box(s,8,98,240,1,usual_box.line);box(s,8,99,240,1,usual_box.shade);
         words(s,33,72,25,8,0x7a3010);box(s,61,71,8,11,0xe04020);   // Weak: fire
         words(s,12,86,46,8,0x7a3010);                              // Half Damage: nothing
         words(s,137,86,31,8,0x7a3010);box(s,171,84,8,12,0x8020f0); // Absorb: one
@@ -270,14 +270,14 @@ int main(){
     }
     {   // The Weak / Absorb box stands under the Judge button, only with the lines that name something.
         Scene p;p.affinity=true;Card c=opened(page(p));const Canvas& k=c.draw();
-        CHECK(c.side==slide_frames && c.affinity.icons[1].empty() && c.affinity.icons[2].empty() && !c.affinity.icons[0].empty() && !c.affinity.icons[3].empty());
-        CHECK(px(k,box_x,box_y+4)==c_box_line && px(k,box_x+2,box_y+1)==c_box && px(k,box_x+30,box_y-1)==clear);
+        CHECK(c.side==slide_frames && c.affinity.lines[1].icons.empty() && c.affinity.lines[2].icons.empty() && !c.affinity.lines[0].icons.empty() && !c.affinity.lines[3].icons.empty());
+        CHECK(px(k,box_x,box_y+4)==usual_box.line && px(k,box_x+2,box_y+1)==usual_box.fill && px(k,box_x+30,box_y-1)==clear);
         CHECK(affinity_height(c.affinity)==5+14+14); // both beside their label
         CHECK(seen(k,0xe04020)==8*11 && seen(k,0x8020f0)==8*12 && c.strip.units.size()==7);
         // One icon stands beside the longest label, a group under it, eight elements in two rows; none is cut.
         for(int n:{1,2,6,8}){
-            Affinity a;a.label[1].w=47;a.label[1].h=8;a.label[1].px.assign(47*8,0xff7a3010u);
-            Bits& b=a.icons[1];b.w=9*n-1;b.h=11;b.px.assign(static_cast<size_t>(b.w*b.h),0u);
+            Affinity a;Bits& word=a.lines[1].label;word.w=47;word.h=8;word.px.assign(47*8,0xff7a3010u);
+            Bits& b=a.lines[1].icons;b.w=9*n-1;b.h=11;b.px.assign(static_cast<size_t>(b.w*b.h),0u);
             for(int y=0;y<11;++y)for(int x=0;x<b.w;++x)if(x%9!=8)b.px[static_cast<size_t>(y*b.w+x)]=0xffe04020u;
             CHECK(affinity_height(a)==(n==1?19:n<=6?30:43));
             Canvas o;o.ox=box_x;o.oy=box_y;draw_affinity(o,a);

@@ -6,6 +6,7 @@
 #include "dev_fitting_purchase.hpp"
 #include "dev_item_ability_panel.hpp"
 #include "dev_text_flow.hpp"
+#include "dev_unit_monument.hpp"
 #include <algorithm>
 #include <array>
 #include <string>
@@ -215,6 +216,14 @@ inline void copy_kind_and_description(Canvas& canvas, const ListShown& shown,
     }
 }
 
+// Keep the stat changes free. Use the gap between the two headings only if the actual words leave room.
+inline bool draw_list_plate(Canvas& canvas, const DrawData& draw, int left, int right, int y) {
+    constexpr int gap = 4;
+    if (!draw.assets || right - left < viewer_monument::plate_w + 2 * gap) return false;
+    viewer_monument::draw_plate(canvas, *draw.assets, draw.language(), (left + right - viewer_monument::plate_w) / 2, y);
+    return true;
+}
+
 inline void draw_unit_beside_list(Canvas& canvas, const DrawData& draw, const ListShown& shown) {
     constexpr int x = 234, end_x = 366, first_y = 46, line_step = 12;
     const Tracker& tracker = shown.tracker;
@@ -226,17 +235,24 @@ inline void draw_unit_beside_list(Canvas& canvas, const DrawData& draw, const Li
         draw_word_before(canvas, draw, long_end_x, first_y, level);
         draw_word(canvas, draw, long_x, first_y + line_step, tracker.job_name);
         draw_word_before(canvas, draw, long_end_x, first_y + line_step, exp);
+        if (!draw_list_plate(canvas, draw, long_x + viewer_shop_cards::advance(draw, tracker.job_name),
+                             long_end_x - viewer_shop_cards::advance(draw, exp), first_y + line_step + 3)) {
+            draw_list_plate(canvas, draw, long_x + viewer_shop_cards::advance(draw, name),
+                            long_end_x - viewer_shop_cards::advance(draw, level), first_y + 3);
+        }
     } else {
         draw_word(canvas, draw, x, first_y, name);
         draw_word_before(canvas, draw, end_x, first_y, tracker.job_name);
         draw_word(canvas, draw, x, first_y + line_step, level);
         draw_word_before(canvas, draw, end_x, first_y + line_step, exp);
+        draw_list_plate(canvas, draw, x + viewer_shop_cards::advance(draw, level),
+                        end_x - viewer_shop_cards::advance(draw, exp), first_y + line_step + 3);
     }
     draw_word(canvas, draw, x, first_y + 2 * line_step, hit_points(draw, tracker));
     draw_word_before(canvas, draw, end_x, first_y + 2 * line_step, magic_points(draw, tracker));
     draw_rule(canvas, 233, 84, 134);
     const uint32_t* values = has_item_sheet(shown.upper) ? shown.upper : nullptr;
-    draw_values(canvas, draw, tracker, x, 85, 11, 328, true, values, shown.worn());
+    draw_values(canvas, draw, tracker, x, 85, 11, 328, true, values, shown.is_unit_known ? shown.slot : -1);
 }
 
 inline void draw_list_page(Canvas& canvas, Layout& hits, const DrawData& draw, const ListShown& shown) {
@@ -288,7 +304,7 @@ inline void draw_abilities_of_item(const uint32_t* lower, Canvas& canvas, Layout
         }
         const shown::Columns whole_name{ability.name.front().x, ability.name.back().end() - ability.name.front().x};
         shown::copy_name(canvas, lower, ability, whole_name, text_x, y);
-        shown::copy_points(canvas, lower, ability, text_x, y + 16);
+        shown::copy_points(canvas, lower, ability, text_x, y + 17);
         shown::copy_job(canvas, lower, ability, job_end_x - ability.job.width, y + 12);
         hits.map(shown::moved_down(shown::ds::touch, ability.ds_y), mark.x, y + mark.y);
         y += row_step;

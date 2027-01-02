@@ -89,6 +89,11 @@ public:
         begin_+=std::min(whole,queued());
         return tempo;
     }
+    // The device has fallen silent: the next step fades in. The input stays.
+    void silence(){
+        std::fill(held_.begin(),held_.end(),0.0f);
+        faded_=true;
+    }
     // When input runs out, finish the pending sound with a short fade to
     // silence instead of letting the device stop abruptly (a click).
     // Writes `overlap` frames.
@@ -97,8 +102,7 @@ public:
             const float w=1.0f-(static_cast<float>(i)+0.5f)/overlap;
             for(unsigned c=0;c<2;++c)out[2*i+c]=to_pcm(held_[2*i+c]*w);
         }
-        std::fill(held_.begin(),held_.end(),0.0f);
-        faded_=true;
+        silence();
         return overlap;
     }
 

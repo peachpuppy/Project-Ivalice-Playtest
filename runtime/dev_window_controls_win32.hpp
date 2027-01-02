@@ -15,7 +15,6 @@
 #include <string>
 #include "dev_window_dpi_win32.hpp"
 #include "dev_window_controls.hpp"
-#include "dev_window_gamepad_win32.hpp"
 
 namespace viewer_controls {
 
@@ -30,7 +29,7 @@ public:
     // What the dialog edits, and how the viewer applies a change at once.
     struct Host {
         Map* map=nullptr;
-        viewer_pad::Win32Gamepads* pads=nullptr;
+        uint32_t (*poll_pad)(void*) = nullptr; // physical buttons, with viewer shortcuts suspended
         PathString path;              // empty: no controls file (Save disabled)
         void (*apply)(void*)=nullptr; // rebuild the viewer's key table and pad map
         void* context=nullptr;
@@ -94,7 +93,7 @@ public:
         if(vk==VK_ESCAPE){cancel(dialog,L"Cancelled.");return true;}
         if(s->capture_col!=1)return true; // waiting for a pad button
         if(const char* use=reserved_vk(vk)){
-            set_status(dialog,L"That key is used by the game window ("+widen(use)+L"). Press another key, or Esc to cancel.");
+            set_status(dialog,L"That key is reserved ("+widen(use)+L"). Press another key, or Esc to cancel.");
             return true;
         }
         const int k=find_key_vk(vk);
@@ -109,7 +108,8 @@ public:
         State* s=state(dialog);
         if(!s || s->capture_row<0 || s->capture_col!=2)return;
         if(pad_bit==viewer_pad::PAD_L3 || pad_bit==viewer_pad::PAD_R3){
-            set_status(dialog,std::wstring(L"That button is used by the game window (")+(pad_bit==viewer_pad::PAD_L3?L"objective panel":L"top screen")+L"). Press another, or Esc to cancel.");
+            const auto use = widen(reserved_key(pad_bit == viewer_pad::PAD_L3 ? "J" : "I"));
+            set_status(dialog, L"That button is used by the game window (" + use + L"). Press another, or Esc to cancel.");
             return;
         }
         const char* name=pad_name(pad_bit);
@@ -122,7 +122,9 @@ public:
         State* s=state(dialog);if(!s || row<0 || row>=static_cast<int>(KEY_ROWS) || (col!=1 && col!=2))return;
         if(col==2 && row>=12){set_status(dialog,L"Save states use keyboard keys only (the State menu also works).");return;}
         s->capture_row=row;s->capture_col=col;s->capture_add=add;
-        if(col==2 && s->host.pads){s->host.pads->poll(true);s->pad_baseline=s->host.pads->physical();}
+        if (col == 2 && s->host.poll_pad) {
+            s->pad_baseline = s->host.poll_pad(s->host.context);
+        }
         set_status(dialog,std::wstring(col==1?L"Press a key":L"Press a gamepad button")+L" for "+widen(row_label(display_bit(row)))+
                    (add?L" (adding)":L"")+L". Esc cancels.");
         SetFocus(dialog);
@@ -295,9 +297,10 @@ private:
             return 0;
         }
         case WM_TIMER:
-            if(w==TIMER && s->capture_row>=0 && s->capture_col==2 && s->host.pads){
-                s->host.pads->poll(true);
-                const uint32_t held=s->host.pads->physical();
+            if (w == TIMER && s->host.poll_pad) {
+                // A stick may also be pressed while choosing a row or after capture ends.
+                const uint32_t held = s->host.poll_pad(s->host.context);
+                if (s->capture_row < 0 || s->capture_col != 2) return 0;
                 const uint32_t fresh=held&~s->pad_baseline;
                 s->pad_baseline&=held; // a button let go counts again next time
                 if(fresh){uint32_t bit=1;while(!(fresh&bit))bit<<=1;pad(dialog,bit);}

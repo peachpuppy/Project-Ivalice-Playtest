@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from ffta2_save_commit import holds_no_save, only_uncommitted_changes
+from ffta2_save_commit import has_lost_last_save, holds_no_save, only_uncommitted_changes
 
 
 def directory(sequence, entries):
@@ -124,6 +124,29 @@ class SaveCommitTest(unittest.TestCase):
             after = before.copy()
             after[REGULAR + 2 * 0x3408] ^= 1
             self.assertFalse(only_uncommitted_changes(before, after))
+
+    def test_a_lost_last_save_is_proven_by_a_copy_that_still_has_it(self):
+        first_list, second_list, record = 100, 220 + 100, REGULAR + 5
+        for newer, older, copy in ((second_list, first_list, authored(10, 11)), (first_list, second_list, authored(12, 11)),
+                                   (second_list, first_list, authored(11, 11))):
+            with self.subTest(newer=newer):
+                damaged = copy.copy()
+                damaged[newer] ^= 1
+                damaged[record] ^= 1
+                self.assertTrue(has_lost_last_save(bytes(damaged), bytes(copy)))
+                damaged = copy.copy()
+                damaged[older] ^= 1  # what a save that was cut off leaves behind: the last whole one still counts
+                self.assertFalse(has_lost_last_save(bytes(damaged), bytes(copy)))
+                self.assertFalse(has_lost_last_save(bytes(copy), bytes(copy)))
+
+    def test_a_copy_from_another_game_proves_nothing(self):
+        damaged = authored(10, 11)
+        damaged[220 + 100] ^= 1
+        for copy in (authored(20, 21), authored(9, 11), formatted(), bytearray(65536), authored()[:-1]):
+            self.assertFalse(has_lost_last_save(bytes(damaged), bytes(copy)))
+        torn = formatted()  # the first save of a new game was cut off, and the copy is the empty chip before it
+        torn[220 + 12:256] = authored()[220 + 12:256]
+        self.assertFalse(has_lost_last_save(bytes(torn), bytes(formatted())))
 
     def test_formatted_chip_holds_no_save(self):
         self.assertTrue(holds_no_save(bytes(formatted())))

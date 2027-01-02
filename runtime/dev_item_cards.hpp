@@ -13,9 +13,11 @@
 #include "dev_item_list_with_jobs.hpp"
 #include "dev_message_layer.hpp"
 #include "dev_page_dissolve.hpp"
+#include "dev_page_resume.hpp"
 
 #include <algorithm>
 #include <cstddef>
+#include <utility>
 #include <vector>
 
 namespace viewer_item_cards {
@@ -49,11 +51,17 @@ struct State {
     Canvas info_picture;
     Canvas card_under_message; // the card under a prompt that opens before the full card can be drawn
     Canvas bar_picture;        // the bar with the categories, from before the hint's box covered its last rows
+    bool is_bar_picture_whole = false; // or the upper rows of the bar were still above the screen
+    TitleRow title_row;
     // The rows as they slid in; a hint of two lines covers the first of them before the list is ever clear.
     Canvas rows_on_way_in;
 
     unsigned pictures_without_page = 0;
     static constexpr unsigned max_pictures_without_page = 36;
+    // A battle's list has gone: the page has these pictures for the rest of its way, at the window's 24 rows for each
+    // (viewer_unit_info::Presenter::slide_step).
+    static constexpr unsigned pictures_to_leave_battle = 9;
+    static constexpr int whole_way_down = 169; // rows of the lower screen from the list's place to below the screen
     // Pictures in a row for which the game's Item List was up but could not be read. The game follows the player all
     // the time, so an old picture is never kept for long: after `max_unread_pictures` of them both DS screens are shown
     // until the page can be read again. The longest way of the game's own, from a page to another, takes less.
@@ -119,6 +127,8 @@ struct State {
         card_under_message.clear();
         rows_on_way_in.clear();
         bar_picture.clear();
+        is_bar_picture_whole = false;
+        title_row.show_at_once();
         is_dismissed = false;
         has_whole_list = false;
         pictured_item = -1;
@@ -139,6 +149,7 @@ struct State {
                 uint64_t frame = 0) {
         if (frame) {
             sort_resume::prompt.restore(*this, ram, upper, frame);
+            restore_list_under_hint(frame);
         }
         if (dissolve.is_running()) {
             canvas.swap(beside_canvas);
@@ -146,6 +157,7 @@ struct State {
         follow_game({upper, lower, shop, assets, parchment, returned_to_roster, ram});
         if (frame) {
             sort_resume::prompt.remember(*this, ram, frame);
+            remember_list_under_hint(frame);
         }
         if (!visible) {
             dissolve.stop();
@@ -196,17 +208,48 @@ struct State {
     void draw_way_in(const GamePicture& game, const WayIn& way_in) {
         const Canvas without_dimming = way_in.is_dimmed ? undimmed_picture(game.lower) : Canvas{};
         const Screen lower = way_in.is_dimmed ? without_dimming.data() : game.lower;
-        viewer_clan::system_paper(game.parchment, canvas);
+        viewer_clan::system_paper(game.parchment, canvas, viewer_clan::DrawData{game.assets}.language());
         viewer_clan::shell(canvas);
         Painter painter{canvas, hits, game.assets};
         PageOnWayIn coming_page(painter, lower, way_in, game.shop.item);
-        coming_page.draw_heading(bar_picture);
+        if (is_bar_picture_whole) {
+            title_row.next_picture();
+            title_row.draw(painter, bar_picture.data());
+        } else {
+            title_row.wait_for_bar();
+        }
         painter.draw_rows(rows_on_way_in.data());
         painter.draw_footer(lower, false);
         coming_page.draw_words(rows_on_way_in);
     }
 
 private:
+    // The first hint's box covers the last rows of the bar and the first rows of the list. Before it there was no clear
+    // list, so a saved state needs what was seen of them on the way in.
+    static constexpr std::size_t bar_pixels = (bar_rest_y + 1) * ds_width;
+
+    void remember_list_under_hint(uint64_t frame) const {
+        if (!visible || page != Page::hint || has_whole_list || bar_picture.size() != bar_pixels) {
+            return;
+        }
+        page_resume::Words words{is_bar_picture_whole ? 1u : 0u};
+        words.insert(words.end(), bar_picture.begin(), bar_picture.end());
+        words.insert(words.end(), rows_on_way_in.begin(), rows_on_way_in.end());
+        page_resume::item_list.remember(page_resume::Kind::item_list, frame, std::move(words));
+    }
+
+    void restore_list_under_hint(uint64_t frame) {
+        const page_resume::Words words = page_resume::item_list.take(page_resume::Kind::item_list, frame);
+        constexpr std::size_t without_rows = 1 + bar_pixels;
+        if (words.size() != without_rows && words.size() != without_rows + ds_pixels) {
+            return;
+        }
+        reset();
+        is_bar_picture_whole = words.front() != 0;
+        bar_picture.assign(words.begin() + 1, words.begin() + without_rows);
+        rows_on_way_in.assign(words.begin() + without_rows, words.end());
+    }
+
     static uint32_t sort_item(const uint8_t* ram) {
         if (menu_owner(ram) != Owner::item_list) {
             return 0;
@@ -224,6 +267,9 @@ private:
     static bool is_message(Page page) { return page == Page::hint || page == Page::sort || page == Page::help; }
 
     void follow_entry(bool is_item_list, bool returned_to_roster) {
+        if (is_item_list && !was_item_list && visible && slide > 0) {
+            reset(); // opened again before the page of the last visit had left
+        }
         if (is_item_list && !was_item_list && !visible && !is_dismissed) {
             is_entering = true;
         }
@@ -271,6 +317,7 @@ private:
         const int rim_y = find_bar_rim(lower, &is_free_of_box);
         if (rim_y >= 0 && is_free_of_box) {
             bar_picture = copy_bar(lower, rim_y);
+            is_bar_picture_whole = is_bar_whole(rim_y);
         }
     }
 
@@ -306,7 +353,7 @@ private:
     // The first hint comes before any clear list: its box opens over the card that is up.
     void open_message_over_card(const GamePicture& game, const MessageOnScreen& message) {
         const WayIn way_in = read_way_in(game.lower);
-        if (way_in.is_moving() && !rows_on_way_in.empty()) {
+        if ((way_in.is_moving() || !title_row.is_at_full_light()) && !rows_on_way_in.empty()) {
             draw_way_in(game, way_in);
             card_under_message = canvas;
         }
@@ -368,13 +415,18 @@ private:
     void wait_for_page(const GamePicture& game, const PageOnScreen& shown) {
         hits.pieces.clear();
         if (!shown.is_item_list()) {
-            if (!visible || ++pictures_without_page > max_pictures_without_page) {
+            unsigned pictures_left = max_pictures_without_page;
+            if (viewer_unit_pages::is_in_battle({game.ram})) {
+                slide = whole_way_down;
+                pictures_left = pictures_to_leave_battle;
+            }
+            if (!visible || ++pictures_without_page > pictures_left) {
                 reset();
             }
             return;
         }
         const int rows_below = find_rows_below_place(game.lower, shown);
-        if (rows_below >= 0) {
+        if (rows_below >= 0 && (visible || can_cover_button_line(game, rows_below))) {
             show_list_coming_up(game, rows_below);
         }
         if (is_entering && !visible) {
@@ -390,6 +442,13 @@ private:
         }
     }
 
+    // The line "L R Item Info" comes in as well, at the bottom of the screen. Over a battle the first pictures still have
+    // it in them (viewer_unit_info::Presenter::slide_over_field), so our page waits until it is high enough to hide it.
+    static bool can_cover_button_line(const GamePicture& game, int rows_below) {
+        constexpr int highest = 150; // rows below its place: the page's rim is then above the line's first row, 173
+        return rows_below <= highest || !viewer_unit_pages::is_in_battle({game.ram});
+    }
+
     // The page before and the game's list are both moving. The page before stays until the list has a rim. Our card
     // then comes up with it, its rows on their final places: each can be read before the card has brought it in.
     void show_list_coming_up(const GamePicture& game, int rows_below) {
@@ -403,15 +462,25 @@ private:
     }
 
     void follow_way_out(const GamePicture& game) {
-        if (!visible || !has_whole_list) {
+        if (!visible) {
             return;
         }
-        const auto item_list = viewer_unit_pages::items(viewer_shop::Ram{game.ram});
-        // Only on the way back to the roster. For Item Info the game's list goes as well, ours stays beside it.
-        if ((page == Page::list || page == Page::jobs) && (!item_list.open || item_list.leaving)) {
-            slide = std::max(slide, find_list_slide(game.lower));
+        const viewer_shop::Ram memory{game.ram};
+        const auto item_list = viewer_unit_pages::items(memory);
+        const bool is_battle = viewer_unit_pages::is_in_battle(memory);
+        // B can come before the page stands. Only a battle's list says then that it goes: the menu's parts look the same
+        // on the way in.
+        const bool has_list_page = has_whole_list && (page == Page::list || page == Page::jobs);
+        const bool can_go = has_list_page || (is_battle && (page == Page::none || page == Page::list));
+        // Only on the way back. For Item Info the game's list goes as well, ours stays beside it.
+        if (can_go && (!item_list.open || item_list.leaving)) {
+            const int rows = find_list_slide(game.lower);
+            // Over the roster the window ends the way when the roster is back (viewer_unit_info::Presenter::update). In
+            // a battle nothing says so before the X menu, and the page would stop with its last rows on the screen.
+            const bool has_left_screen = is_battle && slide > 0 && rows < 0;
+            slide = has_left_screen ? whole_way_down : std::max(slide, rows);
         }
-        if (item_list.changing && list_motion.is_at_rest_without_table()) {
+        if (has_whole_list && item_list.changing && list_motion.is_at_rest_without_table()) {
             draw_empty_half(game);
         }
     }
@@ -476,7 +545,8 @@ private:
         if (page == Page::hint && !has_whole_list && !keeps_list) {
             list_picture = copy_list_under_hint(game.lower, message.box, bar_picture, rows_on_way_in);
         }
-        if (page == Page::abilities) {
+        const bool shows_abilities_under_help = page == Page::help && are_abilities_in_sight(game.lower, message.box);
+        if (page == Page::abilities || shows_abilities_under_help) {
             info_picture.assign(game.lower, game.lower + ds_pixels);
         }
     }
@@ -485,6 +555,7 @@ private:
         const int rows_taller = std::max(0, find_panel_growth(lower));
         rows_on_way_in.clear();
         bar_picture.clear();
+        is_bar_picture_whole = false;
         if (is_description_in_place(lower, rows_taller)) {
             list_picture.assign(lower, lower + ds_pixels);
             move_to_english_places(list_picture, rows_taller);
@@ -509,10 +580,12 @@ private:
             turn_to(has_abilities_page() ? Half::abilities : Half::words);
         }
         hits.pieces.clear();
-        viewer_clan::system_paper(game.parchment, canvas);
+        viewer_clan::system_paper(game.parchment, canvas, viewer_clan::DrawData{game.assets}.language());
         if (has_table) {
+            title_row.show_at_once(); // that page moves its row by itself
             draw_page_with_table(game);
         } else {
+            title_row.next_picture();
             viewer_clan::shell(canvas);
             draw_page_without_table(game);
         }
@@ -535,14 +608,14 @@ private:
         const Screen list = shown_list();
         if (has_abilities_page()) {
             if (list) {
-                painter.draw_header(list, false);
+                title_row.draw(painter, list, false);
             }
             painter.draw_chosen_item_or_rows(list, game.shop.item);
             hits.pieces.clear(); // the list is no touch surface on this page
             painter.draw_abilities(info_picture.data(), game.shop.item);
             painter.draw_footer(game.lower, true);
         } else if (list) {
-            painter.draw_header(list);
+            title_row.draw(painter, list);
             painter.draw_rows(list);
             painter.draw_description(list, game.shop.item);
             painter.draw_footer(list, false);
@@ -589,10 +662,11 @@ private:
     // R was pressed: what the right half had is on its way out, as on the DS, and the new one can not be read yet.
     void draw_empty_half(const GamePicture& game) {
         turn_to(Half::empty);
-        viewer_clan::system_paper(game.parchment, canvas);
+        viewer_clan::system_paper(game.parchment, canvas, viewer_clan::DrawData{game.assets}.language());
         viewer_clan::shell(canvas);
         Painter painter{canvas, hits, game.assets};
-        painter.draw_header(list_picture.data(), !has_abilities_page());
+        title_row.next_picture();
+        title_row.draw(painter, list_picture.data(), !has_abilities_page());
         if (has_abilities_page()) {
             painter.draw_chosen_item_or_rows(list_picture.data(), game.shop.item);
         } else {

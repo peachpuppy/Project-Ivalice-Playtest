@@ -4,6 +4,7 @@
 // The Shop has it for every Item Info. Called by the Item List (dev_item_cards.hpp), the Shop (dev_shop_card_state.hpp)
 // and the Fitting Room (dev_fitting_cards.hpp). The names, AP, meters and jobs of the abilities are the game's own lettering, copied from the
 // lower DS screen. MASTER is not needed: the game never shows it here.
+#include "dev_ap_gauge.hpp"
 #include "dev_picture_limits.hpp"
 #include "dev_window_clan.hpp"
 #include "dev_window_shop.hpp"
@@ -30,7 +31,7 @@ constexpr Rect touch{113, 0, 137, 34};
 constexpr Rect cursor{112, 0, 12, 13};
 constexpr Rect name{124, 0, 131, 14};
 constexpr Rect points{138, 12, 26, 12};   // the AP it takes
-constexpr Rect meter{163, 14, 64, 7};     // how much of it is earned
+constexpr int gauge_y = 15;               // how much of it is earned (dev_ap_gauge.hpp)
 constexpr Rect job{188, 19, 66, 12};
 } // namespace ds
 
@@ -218,22 +219,21 @@ inline void copy_name(Canvas& canvas, Screen screen, const Ability& ability, con
     });
 }
 
-// The AP it takes, and the meter beside it. In the Fitting Room an ability that the unit cannot learn has neither, and
-// the rim of the job's plate stands in the meter's last row.
+// The AP it takes, and the gauge beside it: eight rows, the last ones above the job. In the Fitting Room an ability that
+// the unit cannot learn has neither.
 inline void copy_points(Canvas& canvas, Screen screen, const Ability& ability, int to_x, int to_y) {
     const auto is_digit = [](uint32_t pixel) { return pixel == 0xffffef; };
     if (!has_any(screen, moved_down(ds::points, ability.ds_y), is_digit)) {
         return;
     }
-    copy_ink(canvas, screen, moved_down(ds::points, ability.ds_y), to_x - 1, to_y - 2, [](uint32_t pixel) {
+    copy_ink(canvas, screen, moved_down(ds::points, ability.ds_y), to_x - 1, to_y - 3, [](uint32_t pixel) {
         if (pixel == 0xffffef) {
             return static_cast<int>(text_gold);
         }
         return pixel == 0x002c4d ? static_cast<int>(text_outline) : no_ink;
     });
-    copy_ink(canvas, screen, moved_down(ds::meter, ability.ds_y), to_x + 27, to_y, [](uint32_t pixel) {
-        return is_panel_ground(pixel) ? no_ink : static_cast<int>(pixel);
-    });
+    viewer_ap_gauge::draw(canvas, screen, viewer_ap_gauge::on_item_info, ability.ds_y + ds::gauge_y, to_x + 27, to_y,
+                          is_panel_ground);
 }
 
 inline void copy_job(Canvas& canvas, Screen screen, const Ability& ability, int to_x, int to_y) {

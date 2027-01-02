@@ -5,6 +5,7 @@
 #include "dev_money_line.hpp"
 #include "dev_picture_limits.hpp"
 #include <algorithm>
+#include <optional>
 #include <string>
 
 namespace viewer_fitting_cards {
@@ -78,15 +79,27 @@ inline const viewer_shop::Item* item_worn_in(const Tracker& tracker, int slot) {
     return item.id == tracker.unit.equipment[slot] && (item.id == 0 || item.ok) ? &item : nullptr;
 }
 
-inline int change_of_value(const viewer_shop::Item& tried, const viewer_shop::Item& equipped, viewer_shop::Stat stat) {
-    // The unit contributes the same base to both totals. Only the one slot
-    // being tried changes in the game's additive equipment calculation.
-    return tried.stat[stat] - (equipped.ok ? equipped.stat[stat] : 0);
+// What the unit gains or loses when the chosen item goes into this slot. Like the game, we add up all five items twice,
+// before and after: the first weapon also takes away what the job gives to bare hands, and the last one brings it back.
+inline int change_of_value(const Tracker& tracker, int slot, viewer_shop::Stat stat) {
+    auto tried = tracker.equipment;
+    tried[static_cast<size_t>(slot)] = tracker.shown;
+    return viewer_fitting_room::stat_value(tracker.unit, stat, tried) -
+           viewer_fitting_room::stat_value(tracker.unit, stat, tracker.equipment);
 }
 
+// What the DS page writes beside the value. Without an item (a category with nothing in it) the slot is left empty.
+// After a saved state was loaded the slot is not known; then the game's own number is read from its page.
+inline std::optional<int> find_change(const Tracker& tracker, int row, const uint32_t* upper, int slot) {
+    const bool is_choice_known = tracker.shown.ok || !tracker.shown.id;
+    if (is_choice_known && item_worn_in(tracker, slot)) {
+        return change_of_value(tracker, slot, viewer_fitting_room::page_stats[row]);
+    }
+    return upper ? tracker.digits.read_change(upper, row) : std::optional(0);
+}
+
+// The game's own digits, for a number that cannot be read.
 inline void copy_change(Canvas& canvas, const uint32_t* upper, int value, int end_x, int y) {
-    // A cold snapshot can start inside comparison without the previous slot.
-    // Preserve the real signed digits and their outline in that case.
     const int ds_y = viewer_fitting_room::PageDigits::row_y[value];
     constexpr uint32_t positive = 0x28d3e3, negative = 0xeb8271;
     for (int row_below = -1; row_below <= 8; ++row_below) {
@@ -118,8 +131,7 @@ inline void copy_change(Canvas& canvas, const uint32_t* upper, int value, int en
 }
 
 inline void draw_values(Canvas& canvas, const DrawData& draw, const Tracker& tracker, int x, int y, int row_step,
-                        int end_x, bool with_changes, const uint32_t* upper = nullptr,
-                        const viewer_shop::Item* equipped = nullptr) {
+                        int end_x, bool with_changes, const uint32_t* upper = nullptr, int changed_slot = -1) {
     for (int row = 0; row < viewer_shop::stat_count; row++) {
         auto stat = viewer_fitting_room::page_stats[row];
         draw_word(canvas, draw, x, y + row * row_step, viewer_shop_cards::stat_word(draw, stat));
@@ -128,16 +140,18 @@ inline void draw_values(Canvas& canvas, const DrawData& draw, const Tracker& tra
         if (value >= 0) {
             draw_word_before(canvas, draw, end_x, y + row * row_step, std::to_string(value));
         }
-        if (with_changes && tracker.shown.ok && equipped) {
-            const int change = change_of_value(tracker.shown, *equipped, stat);
-            if (change) {
-                std::string words = (change > 0 ? "+" : "") + std::to_string(change);
-                viewer_clan::label(canvas, draw, 366 - viewer_shop_cards::advance(draw, words), y + row * row_step,
-                                   words, change > 0 ? 0x30603d : 0x702d1d, change > 0 ? 0x5d885b : 0x9c4a33,
-                                   change > 0 ? 0xb6ef98 : 0xffb188);
-            }
-        } else if (with_changes && upper) {
+        if (!with_changes) {
+            continue;
+        }
+        const std::optional<int> change = find_change(tracker, row, upper, changed_slot);
+        if (!change) {
             copy_change(canvas, upper, row, 366, y + row * row_step);
+        } else if (*change) {
+            const bool is_gain = *change > 0;
+            const std::string words = (is_gain ? "+" : "") + std::to_string(*change);
+            viewer_clan::label(canvas, draw, 366 - viewer_shop_cards::advance(draw, words), y + row * row_step, words,
+                               is_gain ? 0x30603d : 0x702d1d, is_gain ? 0x5d885b : 0x9c4a33,
+                               is_gain ? 0xb6ef98 : 0xffb188);
         }
     }
 }
@@ -157,7 +171,9 @@ inline void draw_money(Canvas& canvas, const DrawData& draw, Money money, int y,
     viewer_money::draw_line(canvas, draw, money, line, line.is_tight ? tight_first_x : first_x, y);
 }
 
-inline void draw_values_of_item(Canvas& canvas, const DrawData& draw, const Tracker& tracker, int& y) {
+// The values of the chosen item in as many lines as they need. They begin a little right of `x`, where its name begins.
+inline void draw_values_of_item(Canvas& canvas, const DrawData& draw, const Tracker& tracker, int x, int& y) {
+    constexpr int indent = 2, line_width = 163;
     std::string line;
     for (auto stat : viewer_fitting_room::page_stats) {
         int value = tracker.shown.stat[stat];
@@ -165,15 +181,15 @@ inline void draw_values_of_item(Canvas& canvas, const DrawData& draw, const Trac
             continue;
         }
         std::string next = std::string(viewer_shop_cards::stat_word(draw, stat)) + " +" + std::to_string(value);
-        if (!line.empty() && viewer_shop_cards::advance(draw, line + "   " + next) > 163) {
-            draw_word(canvas, draw, 190, y, line);
+        if (!line.empty() && viewer_shop_cards::advance(draw, line + "   " + next) > line_width) {
+            draw_word(canvas, draw, x + indent, y, line);
             y += 13;
             line.clear();
         }
         line += (line.empty() ? "" : "   ") + next;
     }
     if (!line.empty()) {
-        draw_word(canvas, draw, 190, y, line);
+        draw_word(canvas, draw, x + indent, y, line);
         y += 13;
     }
 }

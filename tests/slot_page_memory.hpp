@@ -10,6 +10,9 @@ public:
     static constexpr uint32_t page_part = 0x02038000;
     static constexpr uint32_t line_part = 0x02038800;
     static constexpr uint32_t record = 0x02039000;
+    static constexpr uint32_t pieces = 0x02039200;
+    static constexpr uint32_t first_piece = 0x02039300;
+    static constexpr uint32_t second_piece = 0x02039400;
 
     explicit SlotPageMemory(Kind kind = Kind::save, int chosen = 0) {
         namespace pages = viewer_slot_pages;
@@ -19,10 +22,15 @@ public:
         write(viewer_parts::list + 4, line_part);
         write(page_part, pages::page_part_kind);
         write(page_part + 0x78, standing);
-        write(line_part, pages::line_part_kind);
+        write(line_part, 0x020deb14); // Back button
         write(line_part + 0x78, standing);
         const bool is_save = kind == Kind::save;
-        write(line_part + pages::line_text_offset, is_save ? pages::save_line_text : pages::load_line_text);
+        write(page_part + 0x28, pieces);
+        write(page_part + 0x2c, 17);
+        write(pieces + 4, first_piece);
+        write(pieces + 8, second_piece);
+        write(first_piece + 0x18, is_save ? 0x1c000302 : 0x1c003433);
+        write(second_piece + 0x18, is_save ? 0x1c000603 : 0x1c003534);
         write(pages::record_pointer, record);
         write(record + pages::record_part_offset, page_part);
         choose(chosen);

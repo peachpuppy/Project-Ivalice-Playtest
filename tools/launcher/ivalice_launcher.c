@@ -8,7 +8,7 @@
  *   tools\python\python.exe -B game\tools\play.py --build build --version <version>
  * play.py's messages go to last-session.txt next to this program (last-session-2.txt and so
  * on while another copy of the game is using the first one). If the session ends with an
- * error, a message box points there. The exit codes 3 to 6 of play.py get their own messages.
+ * error, a message box points there. The exit codes 3 to 9 of play.py get their own messages.
  * Saves are handled by play.py as before.
  * Message boxes are titled with the first line of VERSION.txt, if present.
  *
@@ -166,8 +166,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
                  L"Project Ivalice could not write to your save folder:\n%ls\\ProjectIvalice\\saves\n\n"
                  L"Keep the game folder. After fixing the problem, reopen this installation "
                  L"to check for recoverable saves.\n\n"
-                 L"First check that the disk is not full and that you are allowed to change files in that "
-                 L"folder.\n\n%ls", data, details);
+                 L"First check that neither the disk of that folder nor the disk of the game folder is full, and that "
+                 L"you are allowed to change files in that folder.\n\n%ls", data, details);
         MessageBoxW(NULL, text, release_title, MB_OK | MB_ICONWARNING);
     } else if (code == 5) { /* play.py KEPT_EXIT */
         swprintf(text, room,
@@ -178,10 +178,44 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR args, int show
         swprintf(text, room,
                  L"Your save file is damaged or is not a game save, so the game was not started. The file was not "
                  L"changed.\n\nCheck for a backup here:\n%ls\\ProjectIvalice\\saves\\backups\n\n"
-                 L"If you find one, rename the damaged current.bin in the \"saves\" folder, "
-                 L"copy the newest backup there and name the copy current.bin.\n"
+                 L"If available, check the log for a suggested .bin file.\n"
+                 L"If you have a good backup, rename the damaged current.bin in the \"saves\" folder, "
+                 L"copy that backup there and name the copy current.bin.\n"
                  L"If no backup exists, keep the damaged file. Check any original export.\n\n%ls", data, details);
         MessageBoxW(NULL, text, release_title, MB_OK | MB_ICONWARNING);
+    } else if (code == 7) { /* play.py LOCKED_EXIT */
+        swprintf(text, room,
+                 L"This account is not allowed to use the game folder, so the game was not started. "
+                 L"Your saves were not changed.\n\n"
+                 L"Extract the full ZIP into a new folder that you can write to, for example on the desktop, "
+                 L"and run Setup.cmd there. Do not run it as administrator.\n\n"
+                 L"Keep the old folder: it may hold progress from a session that did not close normally.\n\n%ls",
+                 details);
+        MessageBoxW(NULL, text, release_title, MB_OK | MB_ICONWARNING);
+    } else if (code == 8) { /* play.py UNREAD_EXIT */
+        swprintf(text, room,
+                 L"The game could not open a file that an earlier session left in the game folder, so the game was "
+                 L"not started. The file may hold progress that is not in your main save yet.\n\n"
+                 L"The file is in this folder. The session log gives its name:\n%ls\\build\\DevBoot\n\n"
+                 L"Keep this folder and start the game again. If this message comes back and your own Windows "
+                 L"account is an administrator, right-click the game and choose \"Run as administrator\" once. After "
+                 L"that, start it normally. Do not use another account's password for this: the game would open that "
+                 L"account's saves, not yours.\n\n"
+                 L"To play on without that progress, extract the full ZIP into a new folder and run Setup.cmd there."
+                 L"\n\n%ls", root, details);
+        MessageBoxW(NULL, text, release_title, MB_OK | MB_ICONWARNING);
+    } else if (code == 9) { /* play.py SETUP_EXIT */
+        swprintf(text, room,
+                 L"The game program is missing. If Setup is open, wait for it to finish.\n\n"
+                 L"If Setup stopped, keep this folder for save recovery. Extract the full ZIP into a new "
+                 L"writable folder and run Setup.cmd there. Do not run it as administrator.\n\n%ls", details);
+        MessageBoxW(NULL, text, release_title, MB_OK | MB_ICONERROR);
+    } else if (code == 10) { /* play.py TRADE_EXIT */
+        MessageBoxW(NULL,
+                    L"Trade does not work in this version yet, so the game had to stop.\n\n"
+                    L"It needs the wireless connection to a second DS. The progress you saved is kept. "
+                    L"Start the game again to play on.",
+                    release_title, MB_OK | MB_ICONINFORMATION);
     } else if (code != 0) {
         swprintf(text, room,
                  L"The game session ended with an error (code %lu). Check your progress before restoring a backup.\n\n"

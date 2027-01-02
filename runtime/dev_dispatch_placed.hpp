@@ -121,7 +121,6 @@ struct Banner {
     Canvas rows;                             // native rows 28-65
     std::vector<uint8_t> own;                // 1: the banner's own pixel, 0: the field behind it
     int dx=placed_field_dx;                  // a wider formation stands further left
-    void clear(){rows.clear();own.clear();dx=placed_field_dx;}
     void leave(){dx=placed_field_dx;}
     uint32_t at(int x,int y)const{return rows[size_t(y-top)*256+x];}
     bool is_banner(int x,int y)const{return own[size_t(y-top)*256+x]!=0;}
@@ -315,6 +314,27 @@ struct Uncovered {
         if (strip_is_decided) return;
         strip = shortened_strip_is_whole(page_at_rest) ? StripPlace::in_card : StripPlace::bottom_row;
         strip_is_decided = true;
+    }
+
+    // For a saved state (dev_page_resume.hpp): three numbers, both pictures, and the Back button if it is known.
+    static constexpr size_t screen = 256 * 192;
+    void save(std::vector<uint32_t>& words) const {
+        words.push_back(static_cast<uint32_t>(late));
+        words.push_back(strip == StripPlace::in_card);
+        words.push_back(strip_is_decided);
+        for (const Canvas* part : {&lower, &field, &back.pixels}) words.insert(words.end(), part->begin(), part->end());
+    }
+    void load(const std::vector<uint32_t>& words) {
+        constexpr size_t numbers = 3, button = BackButton::rows * BackButton::width;
+        const size_t pictures = numbers + 2 * screen;
+        if (words.size() != pictures && words.size() != pictures + button) return;
+        late = static_cast<int>(words[0]);
+        strip = words[1] ? StripPlace::in_card : StripPlace::bottom_row;
+        strip_is_decided = words[2] != 0;
+        const auto first = words.begin() + numbers;
+        lower.assign(first, first + screen);
+        field.assign(first + screen, first + 2 * screen);
+        back.pixels.assign(first + 2 * screen, words.end());
     }
 };
 

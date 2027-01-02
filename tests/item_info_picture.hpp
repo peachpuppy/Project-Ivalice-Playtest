@@ -17,7 +17,10 @@ constexpr uint32_t letter = 0xcfe7df;      // of a name in the Item List
 constexpr uint32_t shop_letter = 0xdfd7cf; // of a name in the shop
 constexpr uint32_t job_plate = 0x2434d7;
 constexpr uint32_t job_letter = 0xdfcf75;
-constexpr uint32_t meter_ground = 0x142434;
+constexpr uint32_t gauge_rim = 0x142434;
+constexpr uint32_t gauge_ground = 0x1c455d;
+constexpr uint32_t gauge_fill = 0x9ade6d;
+constexpr uint32_t plate_rim = 0x0c2455;
 constexpr uint32_t cursor = 0xff8600;
 constexpr uint32_t marked_job_brown = 0xae593a; // behind a marked job on our page
 
@@ -30,7 +33,17 @@ inline void paint_area(Canvas& screen, Rect area, uint32_t colour) {
 struct AbilityPicture {
     std::vector<int> word_widths;
     int job_width = 40;
+    int fill = 0; // of the 62 columns inside the gauge
 };
+
+// An AP gauge whose upper edge is on row y. The fill's lower corners are round, as on the DS.
+inline void paint_gauge(Canvas& screen, int y, int fill) {
+    paint_area(screen, {164, y, 62, 8}, gauge_rim);
+    paint_area(screen, {163, y + 1, 64, 6}, gauge_rim);
+    paint_area(screen, {164, y + 1, 62, 6}, gauge_ground);
+    paint_area(screen, {164, y + 1, fill, 5}, gauge_fill);
+    paint_area(screen, {165, y + 6, std::max(fill - 2, 0), 1}, gauge_fill);
+}
 
 // The lower screen with Item Info open.
 inline Canvas item_info(const std::vector<AbilityPicture>& abilities, int marked, uint32_t name_colour = letter) {
@@ -52,8 +65,9 @@ inline Canvas item_info(const std::vector<AbilityPicture>& abilities, int marked
             x += width + 5;
         }
         paint_area(screen, {142, y + 14, 12, 7}, 0xffffef); // the AP
-        paint_area(screen, {163, y + 15, 64, 5}, meter_ground);
-        paint_area(screen, {186, y + 20, 66, 12}, job_plate);
+        paint_gauge(screen, y + 15, ability.fill);
+        paint_area(screen, {189, y + 20, 63, 1}, plate_rim);
+        paint_area(screen, {188, y + 21, 65, 11}, job_plate);
         paint_area(screen, {190, y + 22, ability.job_width, 7}, job_letter);
     }
     return screen;

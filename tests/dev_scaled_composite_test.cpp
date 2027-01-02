@@ -1,4 +1,5 @@
 #include "dev_scaled_composite.hpp"
+#include "dev_render_workers.hpp"
 #include "dev_sprite_texture.hpp"
 #include "dev_menu_sprite.hpp"
 #include <array>
@@ -52,6 +53,29 @@ static bool roster_center() {
     }
     return true;
 }
+
+// The faster split applies only to the measured size. The diagnostic overrides still win.
+using dev_render_scale::drawing_workers;
+using dev_render_scale::column_width;
+using dev_render_scale::field_workers;
+using dev_render_scale::row_count;
+static_assert(field_workers(0, "") == 1 && field_workers(8, "") == 2 && field_workers(16, "") == 3);
+static_assert(field_workers(16, "1") == 1 && field_workers(16, "2") == 2);
+static_assert(row_count(190, 192, 1) == 190); // one thread draws the picture in one go, as before
+static_assert(row_count(190, 192, 3) == 32 && row_count(190, 192, 2) == 48);
+static_assert(row_count(190, 384, 4) == 190); // the sharper picture keeps its tiles
+static_assert(drawing_workers(1, 342, 16, true, "4") == 1);
+static_assert(drawing_workers(2, 342, 16, true, "") == 4);
+static_assert(drawing_workers(2, 342, 16, true, "3") == 3);
+static_assert(drawing_workers(2, 342, 16, false, "") == 3);
+static_assert(drawing_workers(2, 342, 8, true, "") == 3);
+static_assert(drawing_workers(2, 342, 0, true, "") == 2);
+static_assert(drawing_workers(2, 256, 16, true, "") == 3);
+static_assert(drawing_workers(3, 342, 16, true, "") == 3);
+static_assert(column_width(446, false, 684, 384, 4) == 342);
+static_assert(column_width(446, false, 684, 384, 3) == 446);
+static_assert(column_width(50, true, 684, 384, 4) == 50);
+static_assert(column_width(446, false, 1026, 576, 4) == 446);
 
 int main() {
     if(!roster_center())return 5;

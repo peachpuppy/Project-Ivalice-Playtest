@@ -1,8 +1,10 @@
 // Clan Trials comes and goes in one movement: the room glides to its place in the page and is
 // never shown twice, never jumps, and the way back is the same movement in reverse.
 // Authored pictures only, no game data.
+#include "dev_pub_page_change.hpp"
 #include "dev_pub_trials_movement.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -176,6 +178,71 @@ bool keeps_a_picture_only_while_it_moves() {
     CHECK(page.canvas.size() == static_cast<size_t>(trials::width) * trials::height);
     page.update(false, true, upper_screen.data());
     CHECK(page.canvas.empty());
+
+    // The next card comes over a page that still goes away, not after it.
+    std::vector<uint32_t> card(static_cast<size_t>(trials::width) * trials::height, trials::opening_colour);
+    card[5] = 0x123456;
+    page.lay_over(card);
+    CHECK(page.canvas.empty()); // nothing moves
+    page.update(true, true, upper_screen.data());
+    page.update(true, false, upper_screen.data());
+    const std::vector<uint32_t> alone = page.canvas;
+    page.lay_over(card);
+    CHECK(alone.size() == card.size() && page.canvas[5] == 0x123456);
+    page.canvas[5] = alone[5];
+    CHECK(page.canvas == alone);
+    return true;
+}
+
+// How many columns at the right show the trial's page, or -1 if the picture is anything else.
+int trial_columns(const viewer_pub_change::PageChange& change, uint32_t trial_colour, uint32_t quest_colour) {
+    std::vector<uint32_t> picture;
+    change.draw(picture);
+    if (picture.size() != static_cast<size_t>(trials::width) * trials::height) {
+        return -1;
+    }
+    const auto first = std::find(picture.begin(), picture.begin() + trials::width, trial_colour);
+    const int left = static_cast<int>(first - picture.begin());
+    for (size_t i = 0; i < picture.size(); ++i) {
+        const bool is_trial = static_cast<int>(i % trials::width) >= left;
+        if (picture[i] != (is_trial ? trial_colour : quest_colour)) {
+            return -1;
+        }
+    }
+    return trials::width - left;
+}
+
+// L / R in Current Quests: the trial's page slides over the quest's and off it, in even steps and never at once.
+bool slides_between_a_trial_and_a_quest() {
+    constexpr uint32_t trial_colour = 0x112233, quest_colour = 0x445566;
+    constexpr int step_width = trials::width / viewer_pub_change::PageChange::last_step;
+    const std::vector<uint32_t> trial(static_cast<size_t>(trials::width) * trials::height, trial_colour);
+    const std::vector<uint32_t> quest(trial.size(), quest_colour);
+    viewer_pub_change::PageChange change;
+    CHECK(!change.has_trial());
+
+    for (int step = 1; step < change.last_step; ++step) {
+        CHECK(change.slide_in(trial, step == 1 ? quest : trial)); // the ground is taken once, at the start
+        CHECK(trial_columns(change, trial_colour, quest_colour) == step * step_width);
+    }
+    CHECK(!change.slide_in(trial, trial)); // it has arrived
+    change.keep_trial(trial);
+
+    for (int picture = 0; picture < change.covered_pictures; ++picture) {
+        CHECK(change.slide_out(quest));
+        CHECK(trial_columns(change, trial_colour, quest_colour) == trials::width);
+    }
+    for (int step = change.last_step - 1; step >= 4; --step) {
+        CHECK(change.slide_out(quest));
+        CHECK(trial_columns(change, trial_colour, quest_colour) == step * step_width);
+    }
+    CHECK(change.slide_in(trial, trial)); // turned back on the way: it goes on from there
+    CHECK(trial_columns(change, trial_colour, quest_colour) == 5 * step_width);
+    for (int step = 4; step > 0; --step) {
+        CHECK(change.slide_out(quest));
+        CHECK(trial_columns(change, trial_colour, quest_colour) == step * step_width);
+    }
+    CHECK(!change.slide_out(quest) && !change.has_trial());
     return true;
 }
 
@@ -188,7 +255,8 @@ int main() {
                         room_glides_from_the_pub_to_the_frame(1280, 720) &&
                         room_fills_the_opening_in_every_step(1616, 909) &&
                         room_fills_the_opening_in_every_step(1280, 720) && talents_come_in_from_the_right() &&
-                        movement_ends_in_the_page() && keeps_a_picture_only_while_it_moves();
+                        movement_ends_in_the_page() && keeps_a_picture_only_while_it_moves() &&
+                        slides_between_a_trial_and_a_quest();
     if (!passed) {
         return 1;
     }

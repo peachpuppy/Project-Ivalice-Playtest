@@ -22,9 +22,12 @@ using DWORD=uint32_t;
 #define HRESULT_FROM_WIN32(x) static_cast<HRESULT>(0x80070000u|(static_cast<uint32_t>(x)&0xFFFFu))
 
 constexpr HRESULT S_OK=0;
+constexpr HRESULT E_PENDING=static_cast<HRESULT>(0x8000000Au);
 constexpr HRESULT E_FAIL=static_cast<HRESULT>(0x80004005u);
 constexpr HRESULT E_UNEXPECTED=static_cast<HRESULT>(0x8000FFFFu);
 constexpr HRESULT AUDCLNT_E_DEVICE_INVALIDATED=static_cast<HRESULT>(0x88890004u);
+constexpr HRESULT AUDCLNT_E_DEVICE_IN_USE=static_cast<HRESULT>(0x8889000Au);
+constexpr HRESULT AUDCLNT_E_SERVICE_NOT_RUNNING=static_cast<HRESULT>(0x88890010u);
 constexpr DWORD ERROR_NOT_FOUND=1168;
 constexpr WORD WAVE_FORMAT_PCM=1;
 

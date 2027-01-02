@@ -32,6 +32,8 @@ public:
     }
     // Is the list on the screen ours to write?
     bool is_kept() const { return list == List::kept; }
+    // What the picture before the list on the screen left behind, for a saved state; null if the list is not ours.
+    const Memory* memory_before() const { return list == List::kept ? &before : nullptr; }
     // The whole list has moved to the middle of a picture of another width: these places are the given ones now.
     void moved_as_a_whole(Polygon* const* polygons, unsigned count) {
         if (is_kept()) {

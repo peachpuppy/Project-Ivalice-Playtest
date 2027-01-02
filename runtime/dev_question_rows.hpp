@@ -11,7 +11,6 @@
 namespace viewer_question {
 using viewer_layout::Rect;
 
-constexpr int screen_width = 256;
 constexpr int row_height = 16;
 
 // Letters of one word are never this far apart, two words always are. Also the space between two words that had a line

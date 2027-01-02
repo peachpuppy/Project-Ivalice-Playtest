@@ -30,7 +30,7 @@ inline bool has_jobs_table(const Ram& ram) {
 
 inline ItemPages of_item_list(const Ram& ram) {
     namespace unit_pages = viewer_unit_pages;
-    const auto parts = unit_pages::read(ram);
+    const auto parts = unit_pages::read_item_list(ram);
     const auto menu = unit_pages::items(ram, parts);
     ItemPages pages;
     if (!menu.open) {

@@ -325,7 +325,7 @@ private:
         DXGI_SWAP_CHAIN_DESC1 d{};
         d.Width=static_cast<UINT>(std::max<LONG>(1,client.right));d.Height=static_cast<UINT>(std::max<LONG>(1,client.bottom));
         d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;d.SampleDesc.Count=1;d.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        // Three buffers: a free one is always ready, so Present never waits for the screen's refresh.
+        // Present still waits for the refresh when `latency` pictures are on their way (dev_window_slow_screen.hpp).
         d.BufferCount=3;d.Scaling=DXGI_SCALING_NONE;d.AlphaMode=DXGI_ALPHA_MODE_IGNORE;
         HRESULT hr=E_FAIL;
         if(ok && tearing){

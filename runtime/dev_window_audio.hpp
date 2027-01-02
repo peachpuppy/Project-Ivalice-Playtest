@@ -14,27 +14,51 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <memory>
+#include <string>
 
 #ifdef _WIN32
 struct IAudioClient;
 struct IAudioRenderClient;
+struct IMMDeviceEnumerator;
 #endif
 
 namespace viewer_audio {
 
 #ifdef _WIN32
+// A stream that is open on one output device.
+struct OpenOutput {
+    std::wstring device_id;
+    IAudioClient* client=nullptr;
+    IAudioRenderClient* render=nullptr;
+    UINT32 capacity=0;
+};
+struct OutputRequests;
+
+// The default output of Windows. Opening one can take Windows more than a second, and the game must not stand still for
+// that: a helper thread opens the outputs, and it also releases them. The game thread only plays on an open one.
 class WasapiOutput {
 public:
+    WasapiOutput()=default;
+    // For tests: a list of authored devices in place of the real one.
+    explicit WasapiOutput(IMMDeviceEnumerator* authored) : authored_devices(authored) {}
+    WasapiOutput(const WasapiOutput&)=delete;
+    WasapiOutput& operator=(const WasapiOutput&)=delete;
+    ~WasapiOutput();
+    // Never waits. E_PENDING: not open yet, ask again.
     HRESULT open(const WAVEFORMATEX& format, UINT32& capacity);
+    // Another output is open and waits for us: headphones were plugged in, or the player chose another one. open()
+    // changes over to it.
+    bool has_replacement() const;
     HRESULT padding(UINT32& frames);
     HRESULT write(const int16_t* stereo, UINT32 frames);
     HRESULT start();
     HRESULT clear();
     void close();
 private:
-    IAudioClient* client=nullptr;
-    IAudioRenderClient* render=nullptr;
-    bool owns_com=false;
+    IMMDeviceEnumerator* authored_devices=nullptr;
+    std::shared_ptr<OutputRequests> requests; // shared with the helper thread
+    OpenOutput output;                        // what the game plays on
 };
 #endif
 
@@ -66,6 +90,8 @@ public:
     static constexpr UINT32 low_water=768;       // fade out below 23 ms without input
     static constexpr unsigned cushion_step=1638;                     // +50 ms per stall
     static constexpr unsigned max_cushion=5*cushion_step;            // at most +250 ms
+    static constexpr std::chrono::milliseconds longest_window{200};  // of a speed measurement (normally 100 to 104 ms)
+    static constexpr std::chrono::seconds longest_pause{15};         // before a refused output is tried again
 
     // Tuning from IVALICE_DEV_AUDIO_TUNING (defaults when unset or invalid).
     explicit Playback(Device& device) : Playback(device,environment_tuning()) {}
@@ -89,21 +115,25 @@ public:
         open_default();
     }
 
+    // The window loses the focus, a menu opens, fast-forward begins or a state is loaded. Stopping the device in the
+    // middle of a wave is a click, so it still plays what it has (about 60 ms) and a short fade after it.
     void suspend(){
         if(!read_ || !active_)return;
         active_=false;
-        started_=false;
-        HRESULT hr=device_.clear();
-        if(FAILED(hr))fail(hr);
+        if(started_){
+            ending_=true;
+            write_ending();
+        }else{
+            stop_device();
+        }
     }
 
     void present(bool audible){
         if(!read_)return;
-        if(!audible){suspend();return;}
+        if(!audible){suspend();finish_ending();return;}
         if(!limit_){
-            if(Clock::now()<retry_at_)return;
-            open_default();
-            if(!limit_)return;
+            if(Clock::now()<retry_at_ && !device_.has_replacement())return;
+            if(!open_default())return;
         }
         const auto now=Clock::now();
         // Enough space to drain the pinned mixer's entire 8192-frame output
@@ -134,7 +164,15 @@ public:
         UINT32 queued=0;
         HRESULT hr=device_.padding(queued);
         if(FAILED(hr)){fail(hr);return;}
-        if(started_ && playing_ && queued==0)++stats_.underruns;
+        if(device_.has_replacement()){change_output(queued);return;}
+        ending_=false;
+        if(started_ && playing_ && queued==0){
+            // This thread was held up and the device fell silent. The sound fades in again, it does not start in the
+            // middle of a wave.
+            ++stats_.underruns;
+            staged_pos_=staged_count_=0;
+            stretch_.silence();
+        }
         const UINT32 target=std::min(limit_,device_target);
         const UINT32 low=std::min(low_water,target/2);
         while(queued<target){
@@ -157,11 +195,56 @@ public:
         if(limit_)device_.close();
         limit_=0;
         read_=nullptr;
-        active_=started_=false;
+        active_=started_=ending_=false;
     }
 private:
+    void stop_device(){
+        ending_=false;
+        started_=false;
+        const HRESULT hr=device_.clear();
+        if(FAILED(hr))fail(hr);
+    }
+    // The rest of the present block, then the fade. Both fit: the device holds 200 ms. A smaller one gets no fade.
+    // After a stall the sound has faded already.
+    void write_ending(){
+        UINT32 queued=0;
+        HRESULT hr=device_.padding(queued);
+        if(FAILED(hr)){fail(hr);return;}
+        const UINT32 rest=staged_count_-staged_pos_;
+        if(queued+rest+Stretcher::overlap>limit_){stop_device();return;}
+        if(rest)hr=device_.write(staged_.data()+2*staged_pos_,rest);
+        const UINT32 fade=stretch_.faded()?0:stretch_.fade_out(staged_.data());
+        staged_pos_=staged_count_=0;
+        if(fade && !FAILED(hr))hr=device_.write(staged_.data(),fade);
+        if(FAILED(hr)){fail(hr);return;}
+        stats_.output+=rest+fade;
+    }
+    // Called while nothing may be heard: the device stops as soon as it has played the fade.
+    void finish_ending(){
+        if(!ending_)return;
+        UINT32 queued=0;
+        const HRESULT hr=device_.padding(queued);
+        if(FAILED(hr)){fail(hr);return;}
+        if(queued==0)stop_device();
+    }
+    // Another output is open already. This one ends with a fade, then the sound goes on over there from the same place
+    // and fades in. The game's samples are kept, so nothing is lost and the speed measurement notices nothing.
+    void change_output(UINT32 queued){
+        if(started_ && !ending_){
+            ending_=true;
+            write_ending();
+            return;
+        }
+        if(started_ && queued)return; // still playing the fade
+        if(!open_default())return;
+        std::fprintf(stderr,"DEV_WINDOW_AUDIO moved to the new default output\n");
+        started_=ending_=false;
+        staged_pos_=staged_count_=0;
+        stretch_.silence();
+    }
     void restart(typename Clock::time_point now){
         active_=true;playing_=false;
+        ending_=false; // a device that still plays its fade goes on; the new sound follows it
         stretch_.reset();
         governor_.reset();measured_=rearm_=armed_=false;
         staged_pos_=staged_count_=0;
@@ -174,6 +257,10 @@ private:
         window_frames_+=count;
         const auto elapsed=now-window_start_;
         if(elapsed<std::chrono::milliseconds(100))return;
+        if(elapsed>longest_window){ // nobody looked for a while: that says nothing about the speed of the game
+            window_start_=now;window_frames_=0;
+            return;
+        }
         const double seconds=std::chrono::duration<double>(elapsed).count();
         const double ratio=std::clamp(window_frames_/(seconds*rate),Stretcher::min_tempo,2.0);
         rate_ratio_=measured_?rate_ratio_+(ratio-rate_ratio_)*0.3:ratio; // first window: take it directly
@@ -262,22 +349,36 @@ private:
                      stats_.input,stats_.output,stats_.underruns,stats_.fades,stats_.drops,mean,stats_.tempo_min,
                      stats_.tempo_max,1000.0*cushion_/rate,1000.0*target()/rate,governor_.speed());
     }
-    void open_default(){
+    // Returns false while there is no answer yet, and when there is no output.
+    bool open_default(){
         const WAVEFORMATEX format{WAVE_FORMAT_PCM,2,rate,rate*4,4,16,0};
         UINT32 capacity=0;
+        const auto asked=Clock::now();
         HRESULT hr=device_.open(format,capacity);
-        if(FAILED(hr) || capacity==0){fail(FAILED(hr)?hr:E_UNEXPECTED);return;}
+        if(hr==E_PENDING)return false; // a helper thread is at it; the next present() asks again
+        if(FAILED(hr) || capacity==0){
+            fail(FAILED(hr)?hr:E_UNEXPECTED);
+            // An output without a helper thread (SDL) holds up the game until it has an answer, and that can take a
+            // second. So asking again may cost at most a twentieth of the time. An answer can also take hours, when the
+            // computer slept in the meantime; the sound must not stay away for that.
+            const auto answered=Clock::now();
+            retry_at_=std::max(retry_at_,std::min(answered+20*(answered-asked),answered+longest_pause));
+            return false;
+        }
         limit_=capacity;
+        return true;
     }
     void fail(HRESULT hr){
         const bool was_open=limit_!=0;
         device_.close(); // Includes partially initialized devices.
-        active_=started_=playing_=false;
+        active_=started_=playing_=ending_=false;
         limit_=0;
         const bool is_gone=hr==AUDCLNT_E_DEVICE_INVALIDATED || hr==HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+        // Another program has the device for itself, or the sound service is still starting.
+        const bool is_busy=hr==AUDCLNT_E_DEVICE_IN_USE || hr==AUDCLNT_E_SERVICE_NOT_RUNNING;
         // An output that has played comes back after any error (sleep, other headphones, the sound service starting
         // again). One that never worked is not tried again.
-        if(is_gone || has_played_){
+        if(is_gone || is_busy || has_played_){
             if(was_open && !is_gone)
                 std::fprintf(stderr,"DEV_WINDOW_AUDIO lost hr=0x%08lx\n",
                              static_cast<unsigned long>(static_cast<uint32_t>(hr)));
@@ -297,6 +398,7 @@ private:
     DevWindowReadAudio read_=nullptr;
     UINT32 limit_=0;
     bool has_played_=false; // the device has started at least once
+    bool ending_=false;     // suspended, but the device still plays the end of the sound
     bool active_=false,started_=false,playing_=false,measured_=false,rearm_=false;
     double rate_ratio_=1.0,window_frames_=0;
     Stretcher stretch_;

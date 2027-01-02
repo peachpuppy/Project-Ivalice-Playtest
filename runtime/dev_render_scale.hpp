@@ -17,7 +17,9 @@
 #pragma once
 #include "GPU3D_Soft.h"
 #include "dev_picture_width.hpp"
+#include "dev_render_workers.hpp"
 #include "dev_sprite_texture.hpp"
+#include "dev_top_edge.hpp"
 #include <algorithm>
 #include <atomic>
 #include <climits>
@@ -47,7 +49,7 @@ constexpr int MaxWidth = picture_width::widest_one_screen; // the widest tile
 struct Ops {
     friend void setup_polygon(Ops, melonDS::SoftRenderer& s, int index, melonDS::Polygon* p, bool from_row0);
     friend void clear_buffers(Ops, melonDS::SoftRenderer& s, const melonDS::GPU& gpu);
-    friend void render_rows(Ops, melonDS::SoftRenderer& s, const melonDS::GPU& gpu, int npolys);
+    friend void render_rows(Ops, melonDS::SoftRenderer& s, const melonDS::GPU& gpu, int npolys, int rows);
     friend const melonDS::u32* color_buffer(Ops, melonDS::SoftRenderer& s);
 };
 template<typename Tag, auto Setup, auto Left, auto Right, auto List, auto Clear, auto Scan, auto Final, auto Color, auto Shadow>
@@ -63,10 +65,10 @@ struct OpsImpl {
     }
     friend void clear_buffers(Tag, melonDS::SoftRenderer& s, const melonDS::GPU& gpu) { (s.*Clear)(gpu); s.*Shadow = false; }
     // melonDS RenderPolygons, unthreaded, for polygons already set up.
-    friend void render_rows(Tag, melonDS::SoftRenderer& s, const melonDS::GPU& gpu, int npolys) {
+    friend void render_rows(Tag, melonDS::SoftRenderer& s, const melonDS::GPU& gpu, int npolys, int rows) {
         (s.*Scan)(gpu, 0, npolys);
-        for (int y = 1; y < Rows; ++y) { (s.*Scan)(gpu, y, npolys); (s.*Final)(gpu.GPU3D, y - 1); }
-        (s.*Final)(gpu.GPU3D, Rows - 1);
+        for (int y = 1; y < rows; ++y) { (s.*Scan)(gpu, y, npolys); (s.*Final)(gpu.GPU3D, y - 1); }
+        (s.*Final)(gpu.GPU3D, rows - 1);
     }
     friend const melonDS::u32* color_buffer(Tag, melonDS::SoftRenderer& s) { return s.*Color; }
 };
@@ -133,9 +135,9 @@ public:
         for (auto& helper : helpers)
             if (helper.thread.joinable()) helper.thread.join();
     }
-    // Tile interior size. The defaults use the renderer's whole buffer (448x192 minus the one-pixel
-    // overlap); smaller tiles are only for the seam self-test (IVALICE_DEV_RENDER_SCALE_TILE).
+    // Explicit tile sizes for the seam test override automatic sizing at every scale.
     void set_tile(int w, int h) {
+        custom_tile = true;
         tile_w = std::clamp(w, 8, detail::MaxWidth - 2);
         tile_h = std::clamp(h, 8, detail::Rows - 2);
     }
@@ -146,42 +148,103 @@ public:
         using namespace detail;
         if (refused) *refused = REFUSE_NONE;
         auto& g3 = gpu.GPU3D;
-        if (g3.GetRenderXPos() != 0) { if (refused) *refused = REFUSE_SCROLL; return nullptr; }
-        if (g3.RenderDispCnt & (1u << 14)) { if (refused) *refused = REFUSE_CLEAR_BITMAP; return nullptr; }
+        if (const Refusal why = refusal_of(g3); why != REFUSE_NONE) {
+            if (refused) {
+                *refused = why;
+            }
+            return nullptr;
+        }
         if (!primary.soft) primary.soft = std::make_unique<melonDS::SoftRenderer>();
         const int n = static_cast<int>(scale);
         out_w = static_cast<int>(width) * n; out_h = Rows * n;
         frame.assign(static_cast<size_t>(out_w) * static_cast<size_t>(out_h), 0u);
         prepare(g3, n);
-        const unsigned helper_count = n > 1 ? enable_helpers(scale) : 0;
-        for (unsigned i = 0; i < helper_count; ++i)
-            helpers[i].scratch.resize(primary.polys.size());
+        is_stopped = false;
         if (!pack.entries.empty() && n > 1) apply_pack(gpu,scale); // never in the scale-1 self-test
-        if (helper_count) {
-            // Clone AFTER sprite substitution. Each rasterizer owns the polygons and
-            // vertices it moves into tile coordinates. Texture bytes are read-only
-            // until all renderers finish, and tile interiors have disjoint output.
-            for (unsigned i = 0; i < helper_count; ++i)
-                helpers[i].scratch.copy_prepared(primary);
-            {
-                std::lock_guard<std::mutex> guard(work_mutex);
-                next_tile.store(0, std::memory_order_relaxed);
-                pending_helpers = helper_count;
-                for (unsigned i = 0; i < helper_count; ++i)
-                    helpers[i].job = &gpu;
-            }
-            work_ready.notify_all();
-            draw_pending_tiles(gpu, primary);
-            std::unique_lock<std::mutex> lock(work_mutex);
-            work_done.wait(lock, [this] { return pending_helpers == 0; });
-        } else {
-            for (int oy = 0; oy < out_h; oy += tile_h)
-                for (int ox = 0; ox < out_w; ox += tile_w)
-                    draw_tile(gpu, primary, ox, oy, std::min(tile_w, out_w - ox), std::min(tile_h, out_h - oy));
-        }
+        draw_with_helpers(gpu, n > 1 ? scaled_workers(scale, width) : 1);
         restore_texture(gpu);
-        tiles += columns() * rows();
-        ++frames;
+        return frame.data();
+    }
+    // Copies the polygon list as it is now, with the map pieces at the upper edge in step. draw_taken() draws the copy
+    // at the DS's own size, perhaps later and on another thread, when the list itself has changed again. False if the
+    // frame is refused.
+    bool take(const melonDS::GPU& gpu, unsigned width) {
+        if (refusal_of(gpu.GPU3D) != REFUSE_NONE) {
+            return false;
+        }
+        if (!primary.soft) {
+            primary.soft = std::make_unique<melonDS::SoftRenderer>();
+        }
+        out_w = static_cast<int>(width);
+        out_h = detail::Rows;
+        prepare(gpu.GPU3D, 1);
+        for (melonDS::Polygon& piece : primary.polys) {
+            top_edge::put_in_step(piece);
+        }
+        return true;
+    }
+    // The same for the sharper picture, which leaves the map pieces as the game has them. Not for a sprite pack: its
+    // art is lent to the texture memory, and the game's own drawing may be reading that.
+    bool take_scaled(const melonDS::GPU& gpu, unsigned width, unsigned scale) {
+        if (!pack.entries.empty() || refusal_of(gpu.GPU3D) != REFUSE_NONE) {
+            return false;
+        }
+        if (!primary.soft) {
+            primary.soft = std::make_unique<melonDS::SoftRenderer>();
+        }
+        out_w = static_cast<int>(width * scale);
+        out_h = detail::Rows * static_cast<int>(scale);
+        prepare(gpu.GPU3D, static_cast<int>(scale));
+        return true;
+    }
+    // `workers` counts the calling thread too. The picture is the same with any number of them.
+    const uint32_t* draw_taken(const melonDS::GPU& gpu, unsigned workers = 1) {
+        frame.assign(static_cast<size_t>(out_w) * static_cast<size_t>(out_h), 0u);
+        draw_with_helpers(gpu, workers);
+        return frame.data();
+    }
+    // From another thread: nobody needs the picture that draw_taken() is drawing. It ends after the tiles it has begun.
+    void stop() { is_stopped = true; }
+    // Before draw_taken() is given to another thread.
+    void allow_drawing() { is_stopped = false; }
+    // Hands over the finished pixels, so that the next picture can be drawn while somebody still reads them.
+    void swap_pixels(std::vector<uint32_t>& pixels) { std::swap(frame, pixels); }
+
+    static unsigned scaled_workers(unsigned scale, unsigned width) {
+#ifdef _WIN32
+        constexpr bool windows = true;
+#else
+        constexpr bool windows = false;
+#endif
+        return drawing_workers(scale, width, processors(), windows, worker_setting());
+    }
+    // For the DS-sized field under a page of ours (dev_field_rows.hpp).
+    static unsigned field_workers() { return dev_render_scale::field_workers(processors(), worker_setting()); }
+    // How many rows at the top of the 1x picture can be out of step with the map (dev_top_edge.hpp). Usually 0.
+    static int rows_out_of_step(const melonDS::GPU& gpu, unsigned width) {
+        const auto& g3 = gpu.GPU3D;
+        if (refusal_of(g3) != REFUSE_NONE || static_cast<int>(width) > detail::MaxWidth - 2) {
+            return 0;
+        }
+        int rows = 0;
+        for (unsigned i = 0; i < g3.RenderNumPolygons; ++i) {
+            rows = std::max(rows, top_edge::rows_out_of_step(*g3.RenderPolygonRAM[i]));
+        }
+        return std::min(rows, detail::Rows - 2);
+    }
+    // These rows once more, with the map pieces at the upper edge in step.
+    const uint32_t* render_top_rows(const melonDS::GPU& gpu, unsigned width, unsigned rows) {
+        if (!primary.soft) {
+            primary.soft = std::make_unique<melonDS::SoftRenderer>();
+        }
+        out_w = static_cast<int>(width);
+        out_h = static_cast<int>(rows);
+        frame.assign(static_cast<size_t>(out_w) * static_cast<size_t>(out_h), 0u);
+        prepare(gpu.GPU3D, 1);
+        for (melonDS::Polygon& piece : primary.polys) {
+            top_edge::put_in_step(piece);
+        }
+        draw_tile(gpu, primary, 0, 0, out_w, out_h);
         return frame.data();
     }
     // Diagnostic (IVALICE_DEV_SPRITE_DUMP=1, captures only): one block per distinct 8-bit-texel texture
@@ -266,21 +329,61 @@ private:
         bool attempted = false;
     };
     TileScratch primary;
-    Helper helpers[2];
+    Helper helpers[3];
     std::mutex work_mutex;
     std::condition_variable work_ready, work_done;
     std::atomic<int> next_tile{0};
+    std::atomic<bool> is_stopped{false};
     unsigned pending_helpers = 0;
     bool stopping = false;
     std::vector<int> base;                  // scaled vertex positions, 20 per polygon (x, y)
     std::vector<Scaled> boxes;
     std::vector<uint32_t> frame;
     int out_w = 0, out_h = 0;
+    bool custom_tile = false;
     int tile_w = detail::MaxWidth - 2, tile_h = detail::Rows - 2;
     unsigned long long frames = 0, tiles = 0, replaced = 0, no_room = 0;
     SpritePack pack;
     // Texture bytes lent to pack art for one scaled frame: address and the original bytes (restored after).
     unsigned lent_at = 0; std::vector<uint8_t> lent_bytes;
+
+    static Refusal refusal_of(const melonDS::GPU3D& g3) {
+        constexpr unsigned clear_picture = 1u << 14; // the tiles cannot draw a picture as the background
+        if (g3.GetRenderXPos() != 0) {
+            return REFUSE_SCROLL;
+        }
+        return g3.RenderDispCnt & clear_picture ? REFUSE_CLEAR_BITMAP : REFUSE_NONE;
+    }
+
+    void draw_with_helpers(const melonDS::GPU& gpu, unsigned workers) {
+        const unsigned helper_count = enable_helpers(workers - 1);
+        if (!custom_tile) {
+            tile_w = column_width(detail::MaxWidth - 2, false, out_w, out_h, helper_count + 1);
+            tile_h = row_count(detail::Rows - 2, out_h, helper_count + 1);
+        }
+        // Each rasterizer owns the polygons and vertices it moves into tile coordinates. Texture bytes are read-only
+        // until all renderers finish, and tile interiors have disjoint output.
+        for (unsigned i = 0; i < helper_count; ++i) {
+            helpers[i].scratch.resize(primary.polys.size());
+            helpers[i].scratch.copy_prepared(primary);
+        }
+        {
+            std::lock_guard<std::mutex> guard(work_mutex);
+            next_tile.store(0, std::memory_order_relaxed);
+            pending_helpers = helper_count;
+            for (unsigned i = 0; i < helper_count; ++i) {
+                helpers[i].job = &gpu;
+            }
+        }
+        work_ready.notify_all();
+        draw_pending_tiles(gpu, primary);
+        {
+            std::unique_lock<std::mutex> lock(work_mutex);
+            work_done.wait(lock, [this] { return pending_helpers == 0; });
+        }
+        tiles += columns() * rows();
+        ++frames;
+    }
 
     int columns() const { return (out_w + tile_w - 1) / tile_w; }
     int rows() const { return (out_h + tile_h - 1) / tile_h; }
@@ -299,18 +402,20 @@ private:
         }
     }
 
-    unsigned enable_helpers(unsigned scale) {
-        static const unsigned lanes = [] {
-            const char* setting = std::getenv("IVALICE_DEV_FINE_WORKERS");
-            if (setting && !std::strcmp(setting, "1")) return 1u;
-            if (setting && !std::strcmp(setting, "2")) return 2u;
-            if (setting && !std::strcmp(setting, "3")) return 3u;
-            if (setting && *setting) return 2u;
-            // Leave at least one reported hardware thread for the rest of the
-            // player when selecting the third lane. Unknown capacity keeps two.
-            return std::thread::hardware_concurrency() >= 4 ? 3u : 2u;
+    static unsigned processors() {
+        static const unsigned count = std::thread::hardware_concurrency();
+        return count;
+    }
+    static const std::string& worker_setting() {
+        static const std::string setting = [] {
+            const char* value = std::getenv("IVALICE_DEV_FINE_WORKERS");
+            return std::string(value ? value : "");
         }();
-        const unsigned wanted = lanes - 1;
+        return setting;
+    }
+
+    // Returns how many helpers there are, perhaps fewer than wanted.
+    unsigned enable_helpers(unsigned wanted) {
         for (unsigned i = 0; i < wanted; ++i) {
             auto& helper = helpers[i];
             if (!helper.attempted) {
@@ -318,7 +423,9 @@ private:
                 try {
                     helper.scratch.soft = std::make_unique<melonDS::SoftRenderer>();
                     helper.thread = std::thread(&Renderer::run_helper, this, std::ref(helper));
-                    if (i == 1) std::fprintf(stderr, "DEV_FINE_WORKERS scale=%u active=3\n", scale);
+                    if (i >= 1 && i + 1 == wanted) {
+                        std::fprintf(stderr, "DEV_FINE_WORKERS scale=%d active=%u\n", out_h / detail::Rows, i + 2);
+                    }
                 } catch (const std::system_error&) {
                     helper.scratch.soft.reset();
                 }
@@ -332,7 +439,7 @@ private:
         const int nx = columns(), count = nx * rows();
         for (;;) {
             const int i = next_tile.fetch_add(1, std::memory_order_relaxed);
-            if (i >= count) return;
+            if (i >= count || is_stopped) return;
             const int ox = (i % nx) * tile_w, oy = (i / nx) * tile_h;
             draw_tile(gpu, scratch, ox, oy, std::min(tile_w, out_w - ox), std::min(tile_h, out_h - oy));
         }
@@ -493,7 +600,7 @@ private:
             setup_polygon(Ops{}, s, j, &p, p.YTop < 0 && p.YTop != p.YBottom);
             ++j;
         }
-        render_rows(Ops{}, s, gpu, j);
+        render_rows(Ops{}, s, gpu, j, h + 2);
         const melonDS::u32* color = color_buffer(Ops{}, s);
         for (int y = 0; y < h; ++y) {
             const melonDS::u32* src = color + FirstPixelOffset + (y + 1) * ScanlineWidth + 1;

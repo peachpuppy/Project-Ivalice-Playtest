@@ -114,6 +114,20 @@ inline Part find(const Ram& r,uint32_t kind){
     });
     return read?found:Part{};
 }
+// How many columns farther to the left than usual a panel with slots stands (Fitting Room, Change Equipment, Set
+// Abilities). It has room for a name of 88 columns. For a longer one the game makes the panel that much wider. `part`
+// knows the resting place from the picture on in which the game fills the list; 0 before that.
+inline int slots_panel_columns_left(const Ram& ram, uint32_t part) {
+    constexpr uint32_t left_offset = 0x1c;
+    constexpr int usual_left = 128;
+    constexpr int most_columns = 16;
+    if (!part || !ram.ok(part, left_offset + 2)) {
+        return 0;
+    }
+    const int columns = usual_left - ram.u16(part + left_offset);
+    return columns > 0 && columns <= most_columns ? columns : 0;
+}
+
 // Is any of this part drawn? The game can take all its pieces off in one picture (see +0x28 above).
 // In 60 memory pictures every part with a table of pieces had the shape below. Some kinds have no table: false.
 inline bool draws_anything(const Ram& ram, uint32_t object) {

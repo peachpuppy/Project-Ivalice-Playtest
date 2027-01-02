@@ -3,6 +3,7 @@
 // and abilities. Called by dev_fitting_cards.hpp.
 #include "dev_fitting_drawing.hpp"
 #include <algorithm>
+#include <array>
 #include <string>
 
 namespace viewer_fitting_cards {
@@ -70,18 +71,71 @@ inline void draw_equipment_of_unit(Canvas& canvas, const DrawData& draw, const T
     }
 }
 
-// Two sets of actions, and the reaction and the passive ability beside them. The widest set takes 85 columns after its
-// sign; the right side still has room for the longest reaction, 72 columns.
+inline const viewer_shop::PageSprite& sign_of(viewer_fitting_room::AbilityKind kind) {
+    switch (kind) {
+    case viewer_fitting_room::AbilityKind::reaction: return viewer_shop::sprite_tag_r;
+    case viewer_fitting_room::AbilityKind::passive: return viewer_shop::sprite_tag_p;
+    default: return viewer_shop::sprite_tag_a;
+    }
+}
+
+constexpr int abilities_left_x = 175, abilities_right_x = 280;
+constexpr int ability_name_dx = 17; // from its sign
+constexpr size_t ability_rows_at_left = 2; // the two sets of actions
+
+// The column of the reaction and the passive ability. Some French and Spanish names are so long that they would leave
+// the page. Then the column moves to the left, as far as the set of actions in the same row has room for it.
+inline int right_column_of_abilities(const DrawData& draw, const Tracker& tracker) {
+    constexpr int names_end_x = 374, after_left_name = 2;
+    const auto width_of = [&](size_t line) {
+        return viewer_shop_cards::advance(draw, tracker.ability_name[line].data());
+    };
+    int room_ends = abilities_right_x, left_names_end = 0;
+    for (size_t line = 0; line < tracker.abilities.count; ++line) {
+        if (line < ability_rows_at_left) {
+            const int name_end = abilities_left_x + ability_name_dx + width_of(line);
+            left_names_end = std::max(left_names_end, name_end + after_left_name);
+        } else {
+            room_ends = std::min(room_ends, names_end_x - ability_name_dx - width_of(line));
+        }
+    }
+    return std::min(abilities_right_x, std::max(room_ends, left_names_end));
+}
+
+// Where the sign of an ability line stands.
+struct AbilityPlace {
+    bool is_left;
+    int y;
+};
+constexpr int beside_heading = 143, ability_row_1 = 159, ability_row_2 = 175;
+
+// In the order of the DS: two sets of actions, the reaction and the passive ability.
+constexpr std::array<AbilityPlace, 4> usual_ability_places{
+    {{true, ability_row_1}, {true, ability_row_2}, {false, ability_row_1}, {false, ability_row_2}}};
+
+// The Alchemist has a third set, "Items". It is a short word, so it stands under the first set, and the second one goes
+// above the reaction. Then the right column can begin so far to the left that the longest French and Spanish names fit.
+constexpr int right_x_with_items = 254;
+constexpr std::array<AbilityPlace, 5> ability_places_with_items{{{true, ability_row_1},
+                                                                 {false, beside_heading},
+                                                                 {true, ability_row_2},
+                                                                 {false, ability_row_1},
+                                                                 {false, ability_row_2}}};
+
+// The widest set takes 85 columns after its sign, the longest reaction 72 in English, 92 in Spanish and 97 in French.
 inline void draw_abilities_of_unit(Canvas& canvas, const DrawData& draw, const Tracker& tracker) {
-    constexpr int left_x = 175, right_x = 280, rule_end_x = 368;
-    const viewer_shop::PageSprite signs[] = {viewer_shop::sprite_tag_a, viewer_shop::sprite_tag_a,
-                                             viewer_shop::sprite_tag_r, viewer_shop::sprite_tag_p};
+    constexpr int left_x = abilities_left_x, before_right_column = 6;
+    const auto& abilities = tracker.abilities;
+    const bool has_items = abilities.has_items_line();
+    const int right_x = has_items ? right_x_with_items : right_column_of_abilities(draw, tracker);
+    const int rule_end_x = has_items ? right_x - before_right_column : 368;
     draw_word(canvas, draw, left_x, 141, draw.word(viewer_words::abilities));
     draw_rule(canvas, left_x, 156, rule_end_x - left_x);
-    for (int i = 0; i < 4; ++i) {
-        const int x = i < 2 ? left_x : right_x, y = 159 + i % 2 * 16;
-        page_sprite(canvas, draw.assets->page_art, signs[i], x, y);
-        draw_word(canvas, draw, x + 17, y - 1, tracker.ability_line[static_cast<size_t>(i)].data());
+    for (size_t i = 0; i < abilities.count; ++i) {
+        const AbilityPlace& place = has_items ? ability_places_with_items[i] : usual_ability_places[i];
+        const int x = place.is_left ? left_x : right_x;
+        page_sprite(canvas, draw.assets->page_art, sign_of(abilities.line[i].kind), x, place.y);
+        draw_word(canvas, draw, x + ability_name_dx, place.y - 1, tracker.ability_name[i].data());
     }
 }
 

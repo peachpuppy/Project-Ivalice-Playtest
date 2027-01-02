@@ -105,6 +105,14 @@ inline bool has_abilities_under_box(Screen lower) {
            viewer_shop::close_to(pixel_at(lower, 103, 150), 0x3c6dd7, 20);
 }
 
+// The help covers the heading of Item Info. The abilities stand below it and can be copied, with the cursor that goes on
+// moving between them.
+inline bool are_abilities_in_sight(Screen lower, const Rect& help) {
+    constexpr int first_ability_y = 64;
+    constexpr int help_edge = 2; // the box found by its ground has a rim of two rows
+    return help.y + help.h + help_edge <= first_ability_y && is_info_edge_in_place(lower);
+}
+
 // Until the game has dimmed its whole page for the first hint, the list can not be read.
 inline bool is_page_dimmed(Screen lower) {
     constexpr uint32_t dimmed_ground = 0x142830;

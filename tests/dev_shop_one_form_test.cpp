@@ -178,6 +178,36 @@ void test_first_list_border() {
     }
 }
 
+// The box that asks how many covers the third and fourth row of the game's list. Our page keeps them whole.
+void test_list_under_the_box_is_whole_after_loading() {
+    const Canvas top = item_page();
+    Canvas with_box = shop_list();
+    for (int y = 66; y <= 101; ++y) {
+        std::fill_n(with_box.begin() + y * 256, 256, y == 101 ? 0xae652cu : 0xe7a655u);
+    }
+    CHECK(viewer_shop_cards::quantity(with_box.data()));
+    Shop live(viewer_shop::Mode::buy);
+    live.merchant.item.id = 12;
+    live.merchant.stock_info_open = false;
+    live.show_until_still(top, shop_list());
+    constexpr uint64_t frame = 80;
+    live.state.update(top.data(), with_box.data(), live.room.data(), 342, live.merchant, live.assets, nullptr, true,
+                      frame);
+    auto& stock = shop_resume::stock;
+    Canvas scene{1};
+    stock.append(scene, frame);
+    constexpr auto edges = sizeof(uint32_t);
+    for (const uint64_t first : {frame, frame + 1}) {
+        Shop loaded(viewer_shop::Mode::buy);
+        loaded.state.reset();
+        loaded.merchant = live.merchant;
+        CHECK(stock.read(scene.data(), scene.size() * edges, edges, frame) == edges);
+        loaded.state.update(top.data(), with_box.data(), nullptr, 0, loaded.merchant, loaded.assets, nullptr, false,
+                            first);
+        CHECK(loaded.state.canvas == live.state.canvas);
+    }
+}
+
 // Loading directly on Item Info has no stock list on either screen.
 void test_item_info_restores_its_list() {
     Shop shop;
@@ -418,6 +448,7 @@ int main() {
     test_r_changes_only_the_left_part();
     test_item_info_fades();
     test_first_list_border();
+    test_list_under_the_box_is_whole_after_loading();
     test_item_info_restores_its_list();
     test_the_list_comes_back_as_it_is_now();
     test_the_page_stays_while_the_game_shows_none();

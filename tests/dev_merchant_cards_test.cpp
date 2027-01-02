@@ -1,7 +1,6 @@
 // Which card of the shop and of a unit's pages stays when several want the screen (dev_merchant_cards.hpp), asked with
 // a small window made for this test. The battle panel also uses the real renderer with authored values.
 #include "dev_merchant_cards.hpp"
-#include "dev_window_battle_panel.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -39,16 +38,27 @@ struct FakeCard {
     std::vector<uint32_t> save_optimize(const uint8_t*) const { return {}; }
     bool restore_optimize(std::vector<uint32_t>&, const uint8_t*) { return false; }
 
+    template <class... Anything> bool is_in_room(const Anything&...) const { return false; }
     void reset() { visible = false; }
     template <class... Anything> void update(const Anything&...) { visible = wants_screen; }
 };
 
+// Unit Info in a battle (dev_battle_unit_view.hpp).
+struct FakeBattleUnit {
+    bool is_open = false;
+    bool is_shown = false;
+    bool native_pair = false;
+
+    bool is_visible() const { return is_shown; }
+    void forget() { *this = {}; }
+};
+
 struct FakeWindow {
+    FakeBattleUnit battle_unit;
     uint64_t frames = 0;
     unsigned wide_w = 384;
     const uint8_t* guest_ram = nullptr;
-    std::vector<uint32_t> system_paper;
-    int law_assets = 0;
+    viewer_law::Assets law_assets;
     int icon_memory = 0;
     int shop = 0;
     bool fitting_room_owner = false;
@@ -103,6 +113,31 @@ void test_first_open_page_closes_the_later_ones() {
     }
 }
 
+void test_only_the_item_list_in_a_battle() {
+    std::vector<uint8_t> ram(0x400000);
+    uint8_t& scene_kind = ram[(viewer_hud::battle_phase_addr & 0x3fffff) + 3]; // the word's top byte
+    for (const Card card : all_cards) {
+        FakeWindow window;
+        window.guest_ram = ram.data();
+        (window.*card).wants_screen = true; // in a battle too: its Unit Info looks like the page of a menu
+        scene_kind = 0;
+        next_picture(window);
+        CHECK((window.*card).visible);
+        scene_kind = 1;
+        next_picture(window);
+        CHECK((window.*card).visible == (card == &FakeWindow::item_cards));
+    }
+
+    FakeWindow window; // opened in the battle, and closed there
+    window.guest_ram = ram.data();
+    window.item_cards.wants_screen = true;
+    next_picture(window);
+    CHECK(is_only_visible(window, &FakeWindow::item_cards));
+    window.item_cards.wants_screen = false;
+    next_picture(window);
+    CHECK(is_only_visible(window, nullptr));
+}
+
 void test_set_abilities_also_closes_the_others_without_its_card() {
     FakeWindow window;
     window.selected_unit.visible = window.shop_cards.visible = window.item_cards.visible = true;
@@ -141,68 +176,16 @@ void test_no_shop_card_on_the_page_of_a_unit() {
     CHECK(is_only_visible(window, nullptr));
 }
 
-struct BattleWindow {
-    viewer_layout::Options layout;
-    bool shop_panel = true;
-    viewer_shop::Tracker shop;
-    viewer_fitting_room::Tracker fitting;
-    viewer_law::Assets law_assets;
-    viewer_shop::IconMemory icon_memory;
-    viewer_fitting_room::BattlePageSlide bpage;
-    std::vector<uint32_t> bpage_px;
-    viewer_layout::Rect bpage_rect;
-    int bpage_w = 0, bpage_h = 0;
-};
-
-// A fading page follows the cover without repainting. After the page closes the panel still slides out.
-void test_battle_panel_keeps_its_last_picture() {
-    using viewer_card_owner::Show;
-    BattleWindow window;
-    window.layout.mode = viewer_layout::Mode::single;
-    window.fitting.active = true;
-    viewer_hud::Plan hud;
-    hud.wide = {0, 0, 1280, 720};
-    hud.cover = {0, 320, 800, 400};
-    const auto update = [&](Show show) {
-        viewer_battle_panel::update(&window, show, hud, hud.wide.w, hud.wide.h);
-        return viewer_battle_panel::is_visible(&window, hud);
-    };
-    window.bpage = {2, true};
-    CHECK(!update(Show::native));
-    CHECK(update(Show::battle));
-    CHECK(window.bpage_rect == hud.cover);
-    CHECK(window.bpage_w > 0 && window.bpage_h == viewer_fitting_room::wide_page_h);
-    CHECK(window.bpage_px.size() == static_cast<size_t>(window.bpage_w) * static_cast<size_t>(window.bpage_h));
-
-    window.bpage.redraw = false;
-    window.bpage_px.front() ^= 1u; // A redraw would erase this mark.
-    const auto saved = window.bpage_px;
-    hud.cover.x = 16;
-    CHECK(update(Show::battle));
-    CHECK(window.bpage_rect == hud.cover && window.bpage_px == saved);
-
-    const auto place = hud.cover;
-    hud.cover = {};
-    window.fitting.active = false;
-    window.bpage.slide = 1;
-    CHECK(update(Show::normal));
-    CHECK(window.bpage_rect == place && window.bpage_px == saved);
-    hud.wide.w = 0;
-    CHECK(!update(Show::normal));
-    hud.wide.w = 1280;
-    window.bpage.slide = 0;
-    CHECK(!update(Show::normal));
-}
 
 } // namespace
 
 int main() {
     test_first_open_page_closes_the_later_ones();
     test_set_abilities_also_closes_the_others_without_its_card();
+    test_only_the_item_list_in_a_battle();
     test_equipment_card_stays_until_the_unit_menu_can_draw();
     test_unit_menu_waits_for_the_item_list();
     test_no_shop_card_on_the_page_of_a_unit();
-    test_battle_panel_keeps_its_last_picture();
     std::printf("dev merchant cards: all checks passed\n");
     return 0;
 }

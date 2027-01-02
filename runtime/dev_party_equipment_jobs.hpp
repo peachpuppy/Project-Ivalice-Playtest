@@ -32,10 +32,79 @@ inline Rect bounds(const uint32_t* screen,Rect src,Predicate keep){
 // 1 when a piece holds DS column 128, which the old 16:9 picture left out (dev_wide_clip.hpp): it is one
 // column wider than when these widths were set, and may use that column.
 inline int over_centre(Rect r){return r.x<=128 && r.x+r.w>128;}
-struct Line {Rect src{};int x=0,y=0,over=0;};
+struct Line {Rect src{};int x=0,y=0,over=0,rise=0;};
+// The first row inside the text box. French and Spanish open the box lower than English: over its border there is still
+// the floor of the room.
+inline int first_text_row(const uint32_t* lower) {
+    constexpr int english_row = 114, lowest_border = 118;
+    constexpr uint32_t border = 0x140c0c;
+    for (int y = english_row; y <= lowest_border; ++y) {
+        if (px(lower, 60, y) == border && px(lower, 200, y) == border) {
+            return y + 1;
+        }
+    }
+    return english_row;
+}
+// How far the foot of the letters lies under the top of a line. An accent makes a line begin higher and a tail makes it
+// end lower. The foot is the last row with many strokes.
+inline int rise_of(const uint32_t* lower, Rect line) {
+    const auto is_stroke = [](uint32_t pixel) { return note_ink(pixel) && pixel != 0x1c243c; };
+    std::vector<int> strokes(static_cast<size_t>(line.h));
+    for (int row = 0; row < line.h; ++row) {
+        for (int x = line.x; x < line.x + line.w; ++x) {
+            strokes[static_cast<size_t>(row)] += is_stroke(px(lower, x, line.y + row));
+        }
+    }
+    const int most = line.h ? *std::max_element(strokes.begin(), strokes.end()) : 0;
+    int foot = line.h - 1;
+    while (foot > 0 && 2 * strokes[static_cast<size_t>(foot)] < most) {
+        --foot;
+    }
+    return foot;
+}
+// Puts the lines into the box under the table, `gap` rows apart. Only the DS's soft wraps are joined again; the kind of
+// item, its effect and its description stay paragraphs. Every letter keeps its size. False if there is no room.
+inline bool place_lines(std::array<Line, 5>& lines, int count, int gap) {
+    constexpr int first_row = 154, end_row = 196, left = 8, ds_left = 4, last_column = 378;
+    constexpr int widest_wrap_gap = 3, between_words = 3;
+    int row_top = first_row, row_end = first_row, first_in_row = 0;
+    for (int i = 0; i < count; ++i) {
+        Line& line = lines[static_cast<size_t>(i)];
+        line.x = left + std::max(0, line.src.x - ds_left);
+        line.over = over_centre(line.src);
+        if (i > 0) {
+            const Line& last = lines[static_cast<size_t>(i - 1)];
+            const int after = last.x + last.src.w + between_words, over = last.over + line.over;
+            // The first line is the kind of item. In French a tail in it and an accent under it come as close as a wrap.
+            const bool is_joined = i > 1 && line.src.y - (last.src.y + last.src.h) <= widest_wrap_gap &&
+                                   after + line.src.w <= last_column - 1 + over;
+            if (is_joined) {
+                line.x = after;
+                line.over = over;
+            } else {
+                first_in_row = i;
+                row_top = row_end + gap;
+            }
+        }
+        // The feet of all letters in a row stand on one line.
+        int rise = 0;
+        for (int k = first_in_row; k <= i; ++k) {
+            rise = std::max(rise, lines[static_cast<size_t>(k)].rise);
+        }
+        for (int k = first_in_row; k <= i; ++k) {
+            Line& part = lines[static_cast<size_t>(k)];
+            part.y = row_top + rise - part.rise;
+            row_end = std::max(row_end, part.y + part.src.h);
+        }
+        if (line.x + line.src.w > last_column + line.over || row_end > end_row) {
+            return false;
+        }
+    }
+    return true;
+}
 inline bool notes(const uint32_t* lower,std::array<Line,5>& lines,int& n){
     bool previous=false;
-    for(int y=114;y<174;++y){
+    for(int y=first_text_row(lower);y<174;++y){
         bool used=false;
         for(int x=4;x<=251;++x){
             const auto p=px(lower,x,y);
@@ -56,22 +125,18 @@ inline bool notes(const uint32_t* lower,std::array<Line,5>& lines,int& n){
         previous=used;
     }
     if(!n)return false;
-    int end=154;
-    for(int i=0;i<n;++i){
-        auto& line=lines[i];line.src=bounds(lower,line.src,note_ink);line.over=over_centre(line.src);
-        line.x=8+std::max(0,line.src.x-4);line.y=end;
-        if(i){
-            const auto& last=lines[i-1];
-            const int gap=line.src.y-(last.src.y+last.src.h);
-            const int after=last.x+last.src.w+3;
-            // Only rejoin native soft wraps, preserving the separate weapon
-            // type, effect and flavor paragraphs. All glyphs stay at 1x.
-            if(gap<=3 && after+line.src.w<=377+last.over+line.over){line.x=after;line.y=last.y;line.over+=last.over;}
-        }
-        end=std::max(end,line.y+line.src.h+1);
-        if(line.x+line.src.w>378+line.over || end>197)return false;
+    for (int i = 0; i < n; ++i) {
+        Line& line = lines[static_cast<size_t>(i)];
+        line.src = bounds(lower, line.src, note_ink);
+        line.rise = rise_of(lower, line.src);
     }
-    return true;
+    // Lines with accents on capital letters (French) are higher. Closer together, only their outlines touch.
+    for (const int gap : {1, 0, -1}) {
+        if (place_lines(lines, n, gap)) {
+            return true;
+        }
+    }
+    return false;
 }
 // DS columns 18-45 hold the row's mark and the item's icon, its name follows from column 46.
 constexpr int name_x=46;
@@ -152,7 +217,18 @@ inline bool draw_jobs(Canvas& c,Layout& hits,const State& s,const uint32_t* uppe
         pixels(lower,c,{229,37,11,72},105,46);
         hits.map({229,37,11,72},105,46);
     }
-    for(int row=0;row<14;++row)pixels(upper,c,{0,6+12*row,256,8},123,28+8*row);
+    namespace table = viewer_jobs_table;
+    for (int row = 0; row < table::rows; ++row) {
+        const int from_y = table::ds::first_row_y + row * table::ds::row_step;
+        const int to_y = 28 + row * table::row_height;
+        pixels(upper, c, {0, from_y, 256, table::row_height}, 123, to_y);
+        // An accent stands on the last lines of the row above: only its strokes come along.
+        table::copy_ink(c, upper, {0, from_y - table::accent_rows, 256, table::accent_rows}, 123,
+                        to_y - table::accent_rows, [](uint32_t pixel) {
+                            const bool is_letter = pixel == table::ds::job || pixel == table::ds::marked_job;
+                            return is_letter ? static_cast<int>(pixel) : -1;
+                        });
+    }
     // The legend gets its own band below the grid's last row (canvas 132-139).
     // Its lettering occupies original rows 179-184; rows 177-186 keep the
     // original dark band around it inside the panel border.

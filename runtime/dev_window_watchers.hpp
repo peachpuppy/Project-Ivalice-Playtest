@@ -22,7 +22,7 @@ using namespace viewer_shown_page;
 // The last thing drawn over a page of ours, before the watchers look at it.
 template <class Window>
 void update_messages(Window* window, uint64_t frame) {
-    if (!window->wide_mode || !hud_mode(window)) {
+    if (!hud_mode(window)) {
         window->messages.forget();
         return;
     }
@@ -43,7 +43,7 @@ void update_messages(Window* window, uint64_t frame) {
 
 template <class Window>
 void watch_last_step(Window* window, uint64_t frame) {
-    if (!window->wide_mode || !hud_mode(window)) {
+    if (!hud_mode(window)) {
         window->last_step.reset();
         window->last_screens.forget();
         window->hidden_window.forget();

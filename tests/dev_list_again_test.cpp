@@ -156,11 +156,11 @@ void check_scene(int mode, bool show_scene) {
     dev_video_shutdown();
 }
 
-// The side strips and the centre of a unit view use the same 8-bit fades. A full channel goes from 255
-// to 128 then 135. An empty one goes from 0 to 15.
-constexpr uint32_t faded_red = 0x870f0f;
-constexpr uint32_t faded_blue = 0x0f0f87;
-constexpr uint32_t faded_black = 0x0f0f0f;
+// The side strips and the centre of a unit view fade like the DS, in six bits. A full channel goes from 63 to 32, then
+// to 33, which is 0x86 on the screen. An empty one goes from 0 to 3, which is 0x0c.
+constexpr uint32_t faded_red = 0x860c0c;
+constexpr uint32_t faded_blue = 0x0c0c86;
+constexpr uint32_t faded_black = 0x0c0c0c;
 constexpr unsigned split_column = 40;
 constexpr unsigned sample_row = 96;
 
@@ -238,8 +238,10 @@ void check_presentation() {
     check_scene(unit_info, true);
     check_scene(dispatch, false);
     check_scene(dev_bare_scene_mode, true);
+    check_scene(dev_battle_unit_mode, true);
     check_faded_picture(unit_info);
     check_faded_picture(dev_bare_scene_mode);
+    check_faded_picture(dev_battle_unit_mode);
 }
 } // namespace wide_video
 
@@ -275,6 +277,9 @@ static void check_roster_presentation() {
     constexpr int unit_depth = 14000000;
     constexpr uint32_t portrait_texture = 4u << 26; // 256 colours
     constexpr uint32_t pointer_texture = (3u << 26) | (2u << 23) | (1u << 20); // 16 colours, 16 x 32
+    constexpr uint32_t weather_texture = (6u << 26) | (3u << 16); // see-through colours, repeats both ways
+    constexpr int mist_depth = 1310208;                           // both in front of the map, behind every window
+    constexpr int rain_depth = 2659840;
     constexpr scene_room::Room room{20, 20, 0};
     constexpr int with_panel = scene_room::pack(unit_info, room);
     scene = "roster presentation";
@@ -286,9 +291,12 @@ static void check_roster_presentation() {
     box(180, 30, 210, 60, ui_depth, 0x03e0); // menu
     box(100, 60, 120, 81, unit_depth, 0x7c00);
     box(104, 101, 116, 124, ui_depth, 0x03ff, 0, 8, 0, pointer_texture);
+    box(140, 80, 170, 110, mist_depth, 0x7fff, 0, 8, 0, weather_texture);
+    box(215, 80, 245, 110, rain_depth, 0x7fff, 0, 8, 0, weather_texture);
     command(0x50);
     const Picture original = next();
     CHECK(at(original, 18, 105) && at(original, 195, 45) && at(original, 110, 70) && at(original, 110, 110));
+    CHECK(at(original, 155, 95) && at(original, 230, 95));
 
     const auto show = [&](int request) {
         ++again;
@@ -306,6 +314,14 @@ static void check_roster_presentation() {
     CHECK(at(panel, 142, 92) == at(original, 110, 70) && !at(panel, 110, 70));
     CHECK(at(panel, 142, 132) == at(original, 110, 110) && !at(panel, 110, 110));
     CHECK(show(with_panel) == panel);
+    // A battle's Unit Info lies over the field, so nothing of the field moves. Its picture is drawn on another thread
+    // than the map's, and must be the same.
+    const Picture battle = show(dev_battle_unit_mode);
+    CHECK(at(battle, -25, 105) == at(original, 18, 105) && !at(battle, 18, 105) && !at(battle, 195, 45));
+    CHECK(at(battle, 110, 70) == at(original, 110, 70) && at(battle, 110, 110) == at(original, 110, 110));
+    // Mist and rain belong to the field.
+    CHECK(at(battle, 155, 95) == at(original, 155, 95) && at(battle, 230, 95) == at(original, 230, 95));
+    CHECK(show(dev_battle_unit_mode) == battle);
     const Picture roster = show(plain_roster);
     CHECK(at(roster, -25, 105) && !at(roster, 18, 105) && at(roster, 195, 45) && at(roster, 110, 70));
     const Picture board = show(dispatch);

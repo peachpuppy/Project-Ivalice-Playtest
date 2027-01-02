@@ -9,9 +9,11 @@ import json
 import ntpath
 import os
 import stat
+import subprocess
 from pathlib import Path, PureWindowsPath
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -23,8 +25,10 @@ SPEC.loader.exec_module(BUILD)
 
 # Copies the source with each `#include "x"` replaced by the header's text, lists what it read as
 # clang does (-MF) and notes every call. As the linker it joins the objects.
+# Each call leaves a file of its own: when two compilers added a line to one shared list at the same moment,
+# Windows sometimes kept only one of the lines, and a correct build looked like a skipped file.
 COMPILER = r'''
-import re, sys
+import re, sys, tempfile
 from pathlib import Path
 args = sys.argv[1:]
 out = Path(args[args.index('-o') + 1])
@@ -39,9 +43,92 @@ out.write_text(text(src))
 name = lambda p: p.as_posix().replace(' ', '\\ ')
 if '-MF' in args:
     Path(args[args.index('-MF') + 1]).write_text('obj: ' + ' \\\n  '.join(map(name, read)) + '\n', encoding='utf-8')
-with open(args[args.index('--calls') + 1], 'a') as log:
-    log.write(src.name + '\n')
+with tempfile.NamedTemporaryFile('w', dir=args[args.index('--calls') + 1], delete=False) as note:
+    note.write(src.name)
 '''
+
+
+class CompileOrder(unittest.TestCase):
+    def queue(self, platform, count, position=None, workers=16):
+        jobs = [{'src': 'part%d.c' % i, 'size': i} for i in range(count)]
+        if position is not None:
+            jobs[-position - 1]['src'] = '{repo}/runtime/dev_window_win32.cpp'
+        original = [dict(job) for job in jobs]
+        result = BUILD.compile_order(jobs, lambda job: job['size'], platform, workers)
+        self.assertEqual(jobs, original)
+        return jobs[::-1], result
+
+    def test_only_late_viewer_moves_after_hundred_largest(self):
+        expected, actual = self.queue('nt', 120, 115)
+        expected.insert(100, expected.pop(115))
+        self.assertEqual(list(map(id, actual)), list(map(id, expected)))
+
+    def test_viewer_is_last_in_smallest_queue_that_can_change(self):
+        jobs = [{'src': 'tiny%d.c' % i} for i in range(101)]
+        jobs.append({'src': '{repo}/runtime/dev_window_win32.cpp'})
+        expected = jobs[:100] + [jobs[101], jobs[100]]
+        self.assertEqual(BUILD.compile_order(jobs, lambda job: 1, 'nt', 16), expected)
+
+    def test_unchanged_size_order(self):
+        for args in [('posix', 120, 115), ('nt', 120, 3), ('nt', 120, 99), ('nt', 120, 100),
+                     ('nt', 101, 100), ('nt', 50, 49), ('nt', 0)]:
+            with self.subTest(args=args):
+                expected, actual = self.queue(*args)
+                self.assertEqual(actual, expected)
+
+    def test_no_matching_source_keeps_stable_ties(self):
+        jobs = [{'src': 'tiny%d.c' % i} for i in range(101)]
+        jobs.extend([{'src': '{repo}/other/display.cpp'}, {'src': '{repo}/sample/Display.cpp'},
+                     {'src': 'extra.c', 'argv': [BUILD.WINDOWS_VIEWER]}])
+        expected = jobs[:]
+        self.assertEqual(BUILD.compile_order(jobs, lambda job: 1, 'nt', 16), expected)
+
+    def test_other_worker_counts_never_promote(self):
+        for workers in (1, 2, 4, 8, 12, 15, 17, 24, 32):
+            with self.subTest(workers=workers):
+                stock, actual = self.queue('nt', 102, 101, workers)
+                self.assertEqual(actual, stock)
+
+    def test_full_queue_preserves_every_other_job_and_tie(self):
+        # Synthetic sizes put the viewer at rank 501 as in the 1,159-job reference run.
+        jobs = [{'src': 'part%d.c' % i, 'size': 3 if i < 500 else 1} for i in range(1159)]
+        jobs[1144] = {'src': '{repo}/runtime/dev_window_win32.cpp', 'size': 2}
+        original = list(map(id, jobs))
+        stock = original[:500] + [original[1144]] + original[500:1144] + original[1145:]
+        for platform, workers in [('nt', 15), ('nt', 16), ('nt', 17), ('posix', 16)]:
+            with self.subTest(platform=platform, workers=workers):
+                expected = stock.copy()
+                if (platform, workers) == ('nt', 16):
+                    expected.insert(100, expected.pop(500))
+                actual = BUILD.compile_order(jobs, lambda job: job['size'], platform, workers)
+                self.assertEqual(list(map(id, actual)), expected)
+                self.assertEqual(list(map(id, jobs)), original)
+
+
+class WithoutLauncher(unittest.TestCase):
+    """The wish for full speed has to reach the compiler itself, not the small program that starts it."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.programs = Path(folder.name)
+        for name in ('clang.exe', 'clang++.exe', 'clang-23.exe', 'clang-tidy.exe', 'llvm-ar.exe'):
+            (self.programs / name).write_bytes(b'')
+
+    def command(self, name):
+        return BUILD.without_launcher([str(self.programs / name), '-c', 'x.c'])
+
+    def test_c_and_cpp(self):
+        compiler = str(self.programs / 'clang-23.exe')
+        self.assertEqual(self.command('clang.exe'), [compiler, '-c', 'x.c'])
+        self.assertEqual(self.command('clang++.exe'), [compiler, '--driver-mode=g++', '-c', 'x.c'])
+
+    def test_other_programs_are_left_alone(self):
+        self.assertEqual(self.command('llvm-ar.exe')[0], str(self.programs / 'llvm-ar.exe'))
+
+    def test_two_compiler_versions_keep_the_launcher(self):
+        (self.programs / 'clang-24.exe').write_bytes(b'')
+        self.assertEqual(self.command('clang.exe')[0], str(self.programs / 'clang.exe'))
 
 
 class DependencyFile(unittest.TestCase):
@@ -56,7 +143,7 @@ class Rebuild(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.top = Path(folder.name) / 'with space'
-        for name in ('repo/runtime', 'package', 'toolchain/bin', 'upstream'):
+        for name in ('repo/runtime', 'package', 'toolchain/bin', 'upstream', 'calls'):
             (self.top / name).mkdir(parents=True)
         (self.top / 'toolchain/bin' / ('clang.exe' if os.name == 'nt' else 'clang')).write_text('')
         (self.top / 'compiler.py').write_text(COMPILER)
@@ -68,7 +155,7 @@ class Rebuild(unittest.TestCase):
         for src in ('{repo}/runtime/a.cpp', '{repo}/runtime/b.cpp', '{package}/bank.c'):
             out = '{build}/obj/' + Path(src).name + '.obj'
             jobs.append({'src': src, 'out': out, 'argv': [sys.executable, '-B', str(self.top / 'compiler.py'), '-o', out,
-                                                         '--calls', str(self.top / 'calls.txt'), '-c', src]})
+                                                         '--calls', str(self.top / 'calls'), '-c', src]})
         self.plan = {'format': 1, 'toolchain': 'stand-in', 'target': 'game.exe', 'stage': [], 'archive': [], 'compile': jobs,
                      'link': {'rsp': [], 'argv': [sys.executable, '-B', str(self.top / 'compiler.py'), 'link'] +
                               [job['out'] for job in jobs] + ['-o', '{build}/game.exe']}}
@@ -77,16 +164,20 @@ class Rebuild(unittest.TestCase):
         BUILD.REPO = self.top / 'repo'
         self.addCleanup(setattr, BUILD, 'REPO', old)
 
-    def build(self, package=None):
+    def compiled_files(self):
+        """The sources the stand-in compiler was called for since the last build() started."""
+        return sorted(note.read_text() for note in (self.top / 'calls').iterdir())
+
+    def build(self, package=None, jobs=2):
         """-> (files compiled, text of the finished program)"""
         package = package or self.top / 'package'
-        calls = self.top / 'calls.txt'
-        calls.write_text('')
+        for note in (self.top / 'calls').iterdir():
+            note.unlink()
         with contextlib.redirect_stdout(io.StringIO()):
             BUILD.main(['--package', str(package), '--upstream', str(self.top / 'upstream'), '--toolchain',
                         str(self.top / 'toolchain'), '--build', str(self.top / 'build'), '--plan', str(self.top / 'plan.json'),
-                        '--jobs', '2'])
-        return sorted(calls.read_text().split()), (package / 'native-build-01/game.exe').read_text()
+                        '--jobs', str(jobs)])
+        return self.compiled_files(), (package / 'native-build-01/game.exe').read_text()
 
     def test_copy_failure_does_not_publish_a_partial_player(self):
         final = self.top / 'package/native-build-01'
@@ -146,6 +237,23 @@ class Rebuild(unittest.TestCase):
         receipt = json.loads((final / 'build-portable.json').read_text())
         self.assertEqual(receipt['executable_sha256'], hashlib.sha256(player).hexdigest())
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows permissions')
+    def test_installed_player_has_the_permissions_of_the_package_folder(self):
+        """Setup may run as administrator. The game must still start for the normal user afterwards."""
+        package = self.top / 'package'
+
+        def permissions(path):
+            listing = subprocess.run(['icacls', path.name], cwd=path.parent, capture_output=True, check=True).stdout
+            return listing.replace(os.fsencode(path.name), b'').split()
+
+        everyone = '*S-1-1-0:(OI)(CI)RX'  # a right that only this test's package folder has
+        subprocess.run(['icacls', str(package), '/grant', everyone], capture_output=True, check=True)
+        ordinary = package / 'ordinary.txt'
+        ordinary.write_text('')
+        self.build()
+        for name in ('game.exe', 'build-portable.json'):
+            self.assertEqual(permissions(package / 'native-build-01' / name), permissions(ordinary))
+
     def test_redirected_output_rejected_before_compile(self):
         final = self.top / 'package/native-build-01'
         final.mkdir()
@@ -159,7 +267,31 @@ class Rebuild(unittest.TestCase):
         with patch.object(Path, 'lstat', junction), self.assertRaisesRegex(SystemExit, 'direct output directory'):
             self.build()
         self.assertFalse(list(final.iterdir()))
-        self.assertEqual((self.top / 'calls.txt').read_text(), '')
+        self.assertEqual(self.compiled_files(), [])
+
+    @unittest.skipUnless(os.name == 'nt', 'only Windows refuses to rename a folder with an open file in it')
+    def test_program_held_open_for_a_moment_is_still_installed(self):
+        """Antivirus programs open a new program to look at it, just when Setup wants to publish its folder."""
+        copy = BUILD.shutil.copy2
+        letting_go = []
+
+        def copy_and_hold(source, destination):
+            copy(source, destination)
+            held = open(destination, 'rb')
+            letting_go.append(threading.Timer(1, held.close))
+            letting_go[0].start()
+
+        with patch.object(BUILD.shutil, 'copy2', copy_and_hold):
+            self.assertEqual(self.build()[1], 'A 1 2 B BANK ')
+        letting_go[0].join()
+
+    @unittest.skipUnless(os.name == 'nt', 'only Windows refuses to rename a folder with an open file in it')
+    def test_program_held_open_for_good_is_an_error(self):
+        folder = self.top / 'ready'
+        folder.mkdir()
+        with open(folder / 'game.exe', 'wb'), self.assertRaises(PermissionError):
+            BUILD.rename_when_free(folder, self.top / 'final', seconds=0.5)
+        self.assertTrue((folder / 'game.exe').is_file())
 
     def test_unexpected_output_created_during_copy_is_left_alone(self):
         final = self.top / 'package/native-build-01'
@@ -267,7 +399,6 @@ class Rebuild(unittest.TestCase):
             stamp.write_text('{"key": 1}')
         self.assertEqual(self.build()[0], ['a.cpp', 'b.cpp', 'bank.c'])
 
-
     def test_new_pages_with_an_old_plan(self):
         """Only runtime/ was copied: the plan still compiles the upstream geometry engine."""
         engine = {'upstream/runner/vendor/melonds/GPU3D.cpp': 'OLD ', 'stage.cpp': 'NEW '}
@@ -287,7 +418,7 @@ class Rebuild(unittest.TestCase):
         (self.top / 'repo/runtime/dev_wide_clip.hpp').write_text('')
         with self.assertRaisesRegex(SystemExit, 'older than the source.*tools/ and release/'):
             self.build()
-        self.assertEqual((self.top / 'calls.txt').read_text(), '')  # stopped before the first file
+        self.assertEqual(self.compiled_files(), [])  # stopped before the first file
         self.plan['stage'] = [['tools/stage.py', str(self.top / 'stage.cpp'), '{build}/dev-soft3d-source/GPU3D.cpp']]
         engine_from('{build}/dev-soft3d-source/GPU3D.cpp')
         self.assertEqual(self.build(), (['GPU3D.cpp'], 'A 1 2 NEW BANK '))

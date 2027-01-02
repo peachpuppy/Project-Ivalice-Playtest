@@ -531,24 +531,16 @@ inline std::array<int,4> stock_word_places(const StockWords& found,int left,int 
     const int held=held_end-w[3].w,worn=std::min(worn_end,held-gap)-w[2].w,price=std::min(price_end,worn-gap)-w[1].w;
     return {left,price,worn,held};
 }
-// The same for the narrow list beside the jobs table. Where the words are too long to end over their numbers (Spanish),
-// they share the free columns of the band: "Nombre" and "Precio" lay on each other (Dec 23).
-inline std::array<int, 4> stock_word_places_beside_jobs(const StockWords& found) {
+// The same for the narrow list beside the jobs table. Four long words have no room there (Spanish): then the first,
+// "Nombre", is left out and the other three stand over their numbers (the owner's choice, Dec 30).
+struct WordsBesideJobs {
+    std::array<int, 4> places;
+    bool has_name;
+};
+inline WordsBesideJobs stock_words_beside_jobs(const StockWords& found) {
     constexpr int left = 13, price_end = 59, worn_end = 88, held_end = 116, gap = 3;
     const std::array<int, 4> places = stock_word_places(found, left, price_end, worn_end, held_end, gap);
-    const auto& words = found.word;
-    if (left + words[0].w + gap <= places[1]) {
-        return places;
-    }
-    const Rect& band = viewer_list_with_jobs::open.heading_band;
-    constexpr int gap_count = 3;
-    const int free_columns = std::max(0, band.w - words[0].w - words[1].w - words[2].w - words[3].w);
-    std::array<int, 4> shared{band.x};
-    for (size_t i = 1; i < shared.size(); ++i) {
-        const int one_more = static_cast<int>(i) <= free_columns % gap_count ? 1 : 0;
-        shared[i] = shared[i - 1] + words[i - 1].w + free_columns / gap_count + one_more;
-    }
-    return shared;
+    return {places, left + found.word[0].w + gap <= places[1]};
 }
 inline void stock_words(const uint32_t* l,Canvas& c,int left,int y,int price_end,int worn_end,int held_end){
     const StockWords found(l);
@@ -734,8 +726,10 @@ public:
         constexpr uint32_t ds_letter = 0xc78665;
         constexpr uint32_t open_letter = 0xe0a883; // clearer on the darker band
         const Rect& word = ds_headings[static_cast<size_t>(heading)];
+        const bool goes_away = heading == 0 && !has_name_beside_jobs;
+        const int shown_width = goes_away ? motion.late(word.w, 0) : word.w;
         for (int row = 0; row < word.h; ++row) {
-            for (int column = 0; column < word.w; ++column) {
+            for (int column = 0; column < shown_width; ++column) {
                 if (px(heading_screen, word.x + column, word.y + row) == ds_letter) {
                     canvas[static_cast<size_t>((y + row) * width + x + column)] =
                         motion.late_colour(ds_letter, open_letter);
@@ -779,7 +773,9 @@ protected:
             return;
         }
         std::copy_n(found.word.begin(), ds_headings.size(), ds_headings.begin());
-        open_heading_x = stock_word_places_beside_jobs(found);
+        const WordsBesideJobs beside_jobs = stock_words_beside_jobs(found);
+        open_heading_x = beside_jobs.places;
+        has_name_beside_jobs = beside_jobs.has_name;
         open_heading_y = 28;
     }
 
@@ -788,5 +784,6 @@ protected:
     const viewer_list_with_jobs::Motion& motion;
     const bool is_english;
     std::array<Rect, 4> ds_headings{};
+    bool has_name_beside_jobs = true;
 };
 } // namespace viewer_shop_cards

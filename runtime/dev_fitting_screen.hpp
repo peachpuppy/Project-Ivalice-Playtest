@@ -20,6 +20,7 @@ using viewer_clan::DrawData;
 using viewer_clan::Layout;
 using viewer_fitting_room::Step;
 using viewer_fitting_room::Tracker;
+using viewer_fitting_slots::SlotsPanel;
 using viewer_layout::Rect;
 using viewer_shop::px;
 using viewer_shop_cards::Canvas;
@@ -33,23 +34,6 @@ constexpr uint32_t light_letter = 0xcfe7df, letter_outline = 0x1c243c;
 constexpr uint32_t slots_blue = 0x3c6dd7; // the panel with the unit's items
 constexpr uint32_t key_face = 0xffffef, button_rim = 0xffcf55;
 
-inline bool guest_owner(const uint8_t* ram, bool visiting = false, const uint32_t* upper = nullptr,
-                        const uint32_t* lower = nullptr) {
-    const viewer_shop::Ram memory{ram};
-    const uint32_t step = memory.u32(viewer_fitting_room::fitting_room_step_addr);
-    if (!ram || memory.u32(viewer_fitting_room::fitting_room_flag_addr) != 1 || step > 2) {
-        return false;
-    }
-    const uint32_t unit = memory.u32(viewer_fitting_room::unit_ptr_addr);
-    // The eligible-jobs widget deliberately clears the unit pointer for its
-    // whole lifetime. The room and the stock chooser still own this visit.
-    if (!unit && step == 1) {
-        return visiting ||
-               (upper && lower && viewer_shop::buy_list(lower) && viewer_item_cards::job_palette(upper).light > 0);
-    }
-    return viewer_fitting_room::record_ok(memory, unit) && viewer_fitting_room::read_unit(memory, unit).ok;
-}
-
 inline bool is_letter(uint32_t pixel) {
     return pixel == light_letter || pixel == letter_outline || viewer_shop_cards::lettering(pixel);
 }
@@ -59,14 +43,15 @@ inline bool is_dimmed_letter(uint32_t pixel) {
 }
 
 // Also while the help covers the upper rows.
-inline bool has_edge_of_slots(const uint32_t* lower) {
-    return px(lower, 131, 81) == 0x0c0c24 && px(lower, 132, 81) == 0x34beff;
+inline bool has_edge_of_slots(const SlotsPanel& panel) {
+    return panel.pixel(131, 81) == 0x0c0c24 && panel.pixel(132, 81) == 0x34beff;
 }
 
-inline bool is_slots_page(const uint32_t* lower) {
+inline bool is_slots_page(const SlotsPanel& panel) {
+    const uint32_t* lower = panel.screen();
     // Panel edge at its DS columns 131/132 (130/131 in the 16:9 picture before the
     // centre-column fix); the interior samples are clear of the edge.
-    return has_edge_of_slots(lower) && px(lower, 133, 28) == slots_blue && px(lower, 235, 10) == slots_blue &&
+    return has_edge_of_slots(panel) && panel.pixel(133, 28) == slots_blue && px(lower, 235, 10) == slots_blue &&
            !viewer_fitting_slots::is_letter(
                px(lower, 252, 97)); // in the row of the last slot: the cursor's bar may lie there
 }
@@ -189,11 +174,11 @@ inline bool is_darker_than(const uint32_t* screen, int light) {
 
 // The French list stands two rows lower than the English and the Spanish one. Told by the small square before an item:
 // its first row is 25+16*i, or two more. The row under the cursor has the cursor there instead and tells nothing.
-inline int find_slots_drop(const uint32_t* lower) {
+inline int find_slots_drop(const SlotsPanel& panel) {
     for (int slot = 0; slot < 5; ++slot) {
         for (const int drop : {0, 2}) {
-            if (px(lower, 138, 25 + 16 * slot + drop) != slots_blue &&
-                px(lower, 138, 24 + 16 * slot + drop) == slots_blue) {
+            if (panel.pixel(138, 25 + 16 * slot + drop) != slots_blue &&
+                panel.pixel(138, 24 + 16 * slot + drop) == slots_blue) {
                 return drop;
             }
         }
@@ -201,13 +186,13 @@ inline int find_slots_drop(const uint32_t* lower) {
     return 0;
 }
 
-inline int find_slot_cursor(const uint32_t* lower) {
-    const int drop = find_slots_drop(lower);
+inline int find_slot_cursor(const SlotsPanel& panel) {
+    const int drop = find_slots_drop(panel);
     for (int slot = 0; slot < 6; slot++) {
         const int y = 17 + 16 * slot + drop;
         for (int row = 0; row < 17; row++) {
             for (int x = 132; x < 145; x++) {
-                auto pixel = px(lower, x, y + row);
+                auto pixel = panel.pixel(x, y + row);
                 if (pixel == button_rim || pixel == 0xffdb71) {
                     return slot;
                 }
@@ -332,6 +317,26 @@ inline bool is_list_in_place(const uint32_t* lower, int total) {
     return total >= 0 && px(lower, 60, 24) != 0x4d1c1c && px(lower, 60, 25) == 0x4d1c1c &&
            px(lower, 201, 25) == 0x4d1c1c && px(lower, 4, total + 6) == 0x24241c &&
            px(lower, 4, total + 8) == 0x000000 && px(lower, 4, total + 9) == 0x965134;
+}
+
+// Does the Fitting Room have the screens? `visiting`: it had them in the picture before, or in the saved one.
+inline bool guest_owner(const uint8_t* ram, bool visiting = false, const uint32_t* upper = nullptr,
+                        const uint32_t* lower = nullptr) {
+    const viewer_shop::Ram memory{ram};
+    const uint32_t step = memory.u32(viewer_fitting_room::fitting_room_step_addr);
+    if (!ram || memory.u32(viewer_fitting_room::fitting_room_flag_addr) != 1 || step > 2) {
+        return false;
+    }
+    const uint32_t unit = memory.u32(viewer_fitting_room::unit_ptr_addr);
+    // The eligible-jobs widget deliberately clears the unit pointer for its
+    // whole lifetime. The room and the stock chooser still own this visit.
+    if (!unit && step == 1) {
+        // A state from before v0.4.10 does not say that it was saved here; then the list and the table tell. The list's
+        // frame does not: the room shines through it, and it has other colours in every town.
+        return visiting || (upper && lower && is_list_in_place(lower, find_total_y(lower)) &&
+                            viewer_item_cards::job_palette(upper).light > 0);
+    }
+    return viewer_fitting_room::record_ok(memory, unit) && viewer_fitting_room::read_unit(memory, unit).ok;
 }
 
 } // namespace viewer_fitting_cards

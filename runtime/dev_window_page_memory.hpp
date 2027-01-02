@@ -3,11 +3,10 @@
 // i wanted to change the ui further in the future. we must find a fix").
 //
 // The single-screen window lays itself out by "page" (viewer_hud::Page: battle, info, clan, bazaar, auction, other).
-// Until now the page came from colours on the DS upper screen (viewer_hud::classify, clan_menu, bazaar_page,
-// auction_page, viewer_auction::page_dim). Fades and camera cuts fool colour checks: at the Klesta camera cut
-// (New Game, frame 23,623) the upper screen fades in from black through 0x100c08, which the Auction House's
-// "dimmed page" check accepts, so the 16:9 battlefield dropped to the narrow view with the auction column sliding in
-// for the 12-frame hold. Every new or changed screen layout could hit the same kind of problem.
+// The page once came from colours on the DS upper screen. Fades and camera cuts fool colour checks: at the Klesta
+// camera cut (New Game, frame 23,623) the upper screen fades in from black through 0x100c08, which passed for a dimmed
+// Auction House, and the 16:9 battlefield dropped to the narrow view. Every new or changed screen layout could hit the
+// same kind of problem.
 //
 // Now the page is read from game memory: what the game itself has open. Two things the game keeps, both already
 // used by other memory signals in this viewer (Shop, Item List, auction bidding and preview, Pub cards):
@@ -17,8 +16,8 @@
 //    outside; outside battles 0x00090006 = Clan Territory.
 // Measured with developer save states (RAM + both DS screens of the same frame) on 17+ routes on the Legion
 // (native Linux build of bd379a9, identity 6/6), Legion report v043-memory-pages.
-// When the widget list cannot be read (no game memory: a viewer without guest RAM), `known` is false and the viewer
-// keeps the colour checks. Pure logic, read only: tests/dev_window_page_memory_test.cpp.
+// When the widget list cannot be read, `known` is false and no page counts as open.
+// Pure logic, read only: tests/dev_window_page_memory_test.cpp.
 #include <array>
 #include <cstdint>
 #include "dev_window_hud.hpp"

@@ -244,7 +244,10 @@ inline void Painter::draw_abilities(Screen screen, const viewer_shop::Item& item
         copy_colours(screen, {138, ds_y + 12, 26, 12}, 208, row_y + 13, [](uint32_t pixel) -> int {
             return pixel == 0xffffef ? 0x563323 : pixel == 0x002c4d ? 0xe3c581 : -1;
         });
-        viewer_clan::copy(screen, {{163, ds_y + 14, 64, 7}, 235, row_y + 15}, canvas);
+        if (has_pixel(screen, {138, ds_y + 12, 26, 12}, [](uint32_t pixel) { return pixel == 0xffffef; })) {
+            viewer_ap_gauge::draw(canvas, screen, viewer_ap_gauge::on_item_info, ds_y + 15, 235, row_y + 16,
+                                  viewer_item_ability_panel::is_panel_ground);
+        }
         copy_colours(screen, {188, ds_y + 19, 65, 12}, 300, row_y + 12,
                      [](uint32_t pixel) -> int { return pixel == 0xdfcf75 ? 0x563323 : -1; });
         map_touch({113, ds_y, 137, 34}, 206, row_y - 1, 159, 26);

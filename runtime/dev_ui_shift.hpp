@@ -54,9 +54,13 @@ struct Separation {
     std::array<bool, max_cards> is_button;           // buttons in the lower corners
     int footers_depth;                               // a panel slides past behind them; 0: none does
     const std::array<bool, max_cards>* on_their_own; // see plan()
+    const std::array<uint8_t, max_cards>* window;    // see plan()
 
     bool keeps_apart(int a, int b) const {
         if (on_their_own && (*on_their_own)[slot(a)] != (*on_their_own)[slot(b)]) {
+            return true;
+        }
+        if (window && (*window)[slot(a)] != (*window)[slot(b)]) {
             return true;
         }
         if (is_button[slot(a)] != is_button[slot(b)]) {
@@ -169,15 +173,19 @@ inline int find_ends_to_follow(const Card* cards, int count, const Card& bar,
 }
 
 // `extra`: how many columns the wide picture has more on each side. `remembered`: the cards of the last picture, or
-// none. `on_their_own`: these cards join only each other (dev_ui_height_readout.hpp).
+// none. `on_their_own`: these cards join only each other (dev_ui_height_readout.hpp). `window`: the number of the window
+// that a card is a piece of, 0 for none; cards with different numbers do not join (dev_ui_wide_window.hpp and
+// dev_ui_list_over_portrait.hpp).
 inline void plan(const Card* cards, int count, int extra, Result& result, const RememberedCard* remembered = nullptr,
-                 int remembered_count = 0, const std::array<bool, max_cards>* on_their_own = nullptr) {
+                 int remembered_count = 0, const std::array<bool, max_cards>* on_their_own = nullptr,
+                 const std::array<uint8_t, max_cards>* window = nullptr) {
     count = std::min(count, max_cards);
     const std::array<bool, max_cards> is_button = find_corner_buttons(cards, count);
     find_bars(cards, count, is_button, remembered, remembered_count, result.bar);
 
     const int footers_depth = footers_before_panel(cards, count, result.bar);
-    const Separation separation{cards, find_preview_parts(cards, count), is_button, footers_depth, on_their_own};
+    const Separation separation{cards,         find_preview_parts(cards, count), is_button,
+                                footers_depth, on_their_own,                     window};
     group_touching_cards(cards, count, separation, result);
     move_groups_to_edges(cards, count, extra, separation, result);
 

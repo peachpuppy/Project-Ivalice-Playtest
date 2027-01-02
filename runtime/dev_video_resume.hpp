@@ -19,7 +19,9 @@ constexpr uint32_t settled_queue = 8u; // independent of the three geometry bits
 
 constexpr uint32_t area_strip = 16u;
 constexpr uint32_t world_strip = 32u;
-constexpr uint32_t map_strips = area_strip | world_strip;
+constexpr uint32_t menu_button = 64u;        // the clan's button beside the menu of a house or of the area map
+constexpr uint32_t world_menu_button = 128u; // and beside the one of the world map
+constexpr uint32_t map_strips = area_strip | world_strip | menu_button | world_menu_button;
 constexpr unsigned row_shift = 8;
 constexpr uint32_t row_mask = 0xffu << row_shift;
 
@@ -30,8 +32,8 @@ inline uint32_t with_panel_row(uint32_t strip, int top) {
     return area_strip | (static_cast<uint32_t>(top + 1) << row_shift);
 }
 
-// A settled date and gil strip stays in place on reload. An open page and its input guard
-// belong to the window and must never be opened by the save state.
+// The settled clan button, and on a map the date and Gil strip, stay in place on reload. An open page and its
+// input guard belong to the window and must never be opened by the save state.
 struct MapStrip {
     uint64_t shown_frame = 0;
     uint32_t shown = 0;
@@ -148,7 +150,7 @@ struct Sides {
         data.resize(words(width));
         std::memcpy(data.data(), bytes, size);
         const uint32_t strip = data[2] & map_strips;
-        const bool conflicting = strip == map_strips || (strip && has_settled_queue());
+        const bool conflicting = (strip & (strip - 1)) || (strip && has_settled_queue());
         const bool bad_row = (strip == area_strip) != (panel_top() >= 0) || panel_top() >= static_cast<int>(rows);
         if (data[0] != tag || data[1] != width || conflicting || bad_row || hud() > 7 || (data[2] && hud() < 4)) {
             data.clear();
@@ -192,6 +194,80 @@ struct Sides {
                 std::fill_n(row + margin + columns, margin, source[columns - 1]);
             }
         }
+    }
+};
+
+// Behind our pages the 3D picture is drawn without the game's tabs, buttons and lists. The window asks for that after
+// each picture for the one after it, and a state would lose both: the finished picture's middle, which cannot be drawn
+// again, and what was asked for the next one. This is the last part of what is saved, behind the part of the open page.
+struct Middle {
+    static constexpr uint32_t tag = 0x3144494d; // MID1
+    static constexpr size_t pixels = size_t(columns) * rows;
+    static constexpr size_t bytes = (3 + pixels) * sizeof(uint32_t);
+
+    uint64_t frame = 0;
+    uint32_t mode = 0;    // the page this picture was drawn for, as dev_video_presented_ui_mode packs it
+    uint32_t request = 0; // and the one asked for the next picture
+    std::vector<uint32_t> picture;
+
+    // Nothing is saved if both pictures are the game's own: the state has those anyway.
+    static void append(std::vector<uint32_t>& sides, const std::vector<uint32_t>& wide, unsigned width,
+                       const uint32_t* native, uint32_t mode, uint32_t request) {
+        if (sides.empty() || !native || !valid_width(width) || wide.size() != size_t(width) * rows) {
+            return;
+        }
+        const unsigned margin = (width - columns) / 2;
+        bool is_native = true;
+        for (unsigned y = 0; y < rows && is_native; ++y) {
+            const auto row = wide.begin() + y * width + margin;
+            is_native = std::equal(row, row + columns, native + y * columns);
+        }
+        if (is_native && !request) {
+            return;
+        }
+        sides.reserve(sides.size() + 3 + pixels);
+        sides.push_back(tag);
+        sides.push_back(mode);
+        sides.push_back(request);
+        for (unsigned y = 0; y < rows; ++y) {
+            const auto row = wide.begin() + y * width + margin;
+            sides.insert(sides.end(), row, row + columns);
+        }
+    }
+
+    // Returns the bytes left for the edges and the part of the open page.
+    size_t read(const void* data, size_t size, size_t edges, uint64_t loaded_frame) {
+        *this = {};
+        if (!data || !edges || size < edges + bytes) {
+            return size;
+        }
+        const auto* start = static_cast<const unsigned char*>(data) + (size - bytes);
+        uint32_t marker = 0;
+        std::memcpy(&marker, start, sizeof(marker));
+        if (marker != tag) {
+            return size;
+        }
+        start += sizeof(marker);
+        std::memcpy(&mode, start, sizeof(mode));
+        start += sizeof(mode);
+        std::memcpy(&request, start, sizeof(request));
+        start += sizeof(request);
+        picture.resize(pixels);
+        std::memcpy(picture.data(), start, pixels * sizeof(uint32_t));
+        frame = loaded_frame;
+        return size - bytes;
+    }
+
+    bool draw(uint64_t current, std::vector<uint32_t>& wide, unsigned width) const {
+        if (!frame || frame != current || picture.size() != pixels || !valid_width(width) ||
+            wide.size() != size_t(width) * rows) {
+            return false;
+        }
+        const unsigned margin = (width - columns) / 2;
+        for (unsigned y = 0; y < rows; ++y) {
+            std::copy_n(picture.begin() + y * columns, columns, wide.begin() + y * width + margin);
+        }
+        return true;
     }
 };
 

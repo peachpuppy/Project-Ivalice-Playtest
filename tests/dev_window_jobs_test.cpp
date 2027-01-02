@@ -40,25 +40,34 @@ static void test_job_widget(){
         CHECK(model.first==8 && model.length==13);
         std::vector<uint32_t> lower(256*192),canvas(384*216);
         viewer_clan::Layout hits;
-        viewer_jobs_cards::list(canvas,{},hits,lower.data(),model,true);
+        viewer_jobs_cards::draw_list(canvas, {}, hits, model, {}, {}, true);
         auto hit=[&](int x,int y){return viewer_clan::touch(hits,384,216,x,y);};
-        // Rows 8..12 are displayed but the underlying control still expects rows 0..4. (v0.4.3: the list's box at
-        // jobs_list, the old layout's points moved with it.)
-        const int ox=viewer_jobs_cards::jobs_list.x-4,oy=viewer_jobs_cards::jobs_list.y-8;
-        for(int i=0;i<5;++i){
-            auto p=hit(65+ox,35+oy+15*i);CHECK(p.x==139 && p.y==192+61+16*i);
+        // Rows 8..12 map to the five visible native rows, including the first and last touch pixels.
+        namespace cards = viewer_jobs_cards;
+        const int left = cards::jobs_list.x + 3;
+        const int right = left + cards::list_row_width - 1;
+        for (int i = 0; i < 5; ++i) {
+            const int y = cards::first_job_row + 7 + cards::job_step * i;
+            CHECK(hit(left, y).x == 83 && hit(right, y).x == 83 + cards::list_row_width - 1);
+            CHECK(hit(left + 56, y).x == 139 && hit(left + 56, y).y == 192 + 61 + 16 * i);
         }
-        CHECK(hit(149+ox,35+oy).x<0 && hit(60+ox,105+oy).x<0);
-        hits.pieces.clear();viewer_jobs_cards::list(canvas,{},hits,lower.data(),model,false);
-        CHECK(hit(65+ox,35+oy).x<0);
+        const int top = cards::jobs_list.y;
+        CHECK(hit(cards::bar_column, top + 21).y == 192 + 56);
+        CHECK(hit(cards::bar_column, top + 91).y == 192 + 127);
+        CHECK(hit(left - 1, top + 22).x < 0 && hit(right + 1, top + 44).x < 0);
+        hits.pieces.clear();
+        viewer_jobs_cards::draw_list(canvas, {}, hits, model, {}, {}, false);
+        CHECK(hit(left + 56, top + 27).x < 0);
         viewer_jobs_cards::State card;card.visible=card.can_help=card.can_back=true;
         card.update_list_job(4);card.list_pixels.assign(1,0xcfe700);
         card.update_list_job(4);CHECK(card.list_pixels.size()==1);
         card.update_list_job(8);CHECK(card.list_pixels.empty());
-        CHECK(card.key_at(80,85)==DEV_BUTTON_Y && card.key_at(90,104)==DEV_BUTTON_B);
-        CHECK(!card.key_at(30,104) && !card.key_at(80,75) && !card.key_at(90,113));
-        card.can_help=false;CHECK(!card.key_at(80,85) && card.key_at(90,104)==DEV_BUTTON_B);
-        card.can_back=false;CHECK(!card.key_at(90,104));
+        CHECK(card.key_at(150, 201) == DEV_BUTTON_Y && card.key_at(224, 201) == DEV_BUTTON_B);
+        CHECK(!card.key_at(80, 85) && !card.key_at(90, 104) && !card.key_at(150, 194));
+        card.can_help=false;
+        CHECK(!card.key_at(150, 201) && card.key_at(224, 201) == DEV_BUTTON_B);
+        card.can_back=false;
+        CHECK(!card.key_at(224, 201));
         viewer_layout::Rect area{4,18,246,68};
         viewer_jobs_cards::draw_dialog(canvas,hits,lower.data(),area,{viewer_jobs_cards::Overlay::confirm,false});
         CHECK(hits.pieces.empty());
@@ -121,6 +130,44 @@ static void test_job_widget(){
     CHECK(viewer_jobs_cards::dialog(r).kind == viewer_jobs_cards::Overlay::none);
     set_open_part_count(w32,0);w32(0x021299f0,0);w32(0x021299ec,0);
 }
+// An Alchemist has five slots on Set Abilities, the third is the set "Items". Change Equipment has the same kind of list,
+// for some units with five rows too: what tells them apart is the function that fills the list.
+static void test_five_ability_slots(){
+    using Page=viewer_jobs::UnitMenuPage;
+    const Ram r{ram.data()};
+    constexpr uint32_t slots=0x021367e4,choices=0x0213b864,line=0x020deb14,filled_by=sample_widget+0x1d8;
+    constexpr uint32_t fills_ability_slots=0x02135e6c,fills_equipment_slots=0x02135348;
+    const auto page=[&](bool following=false){return viewer_jobs::read_unit_menu(r,0,following);};
+    set_open_part_count(w32,1);
+    for(int row=0;row<5;++row){
+        menu_widget(0,slots,7,true,5,row);
+        w32(filled_by,fills_ability_slots);
+        CHECK(page().page==Page::ability_slots && page().row==row && page().length==5);
+        w32(filled_by,fills_equipment_slots);
+        CHECK(page().page==Page::unknown);
+    }
+    w32(filled_by,fills_ability_slots);
+    // The choices over them, and the slots that stand and wait for their cursor: they still say that they are five.
+    menu_widget(0,slots,3,false,5,1);menu_widget(1,choices,7,true,3,2);set_open_part_count(w32,2);
+    CHECK(page().page==Page::ability_choices && page().row==2);
+    menu_widget(0,slots,7,false,5,4);menu_widget(1,choices,3,false,3,2);
+    menu_widget(2,line,3,false,1,0);w32(sample_widget+2*0x200+0x20,0x001000c8);w32(sample_widget+2*0x200+0x7c,0x20);
+    set_open_part_count(w32,3);
+    CHECK(page(true).page==Page::ability_transition && page(true).waiting_slot==4 && page(true).length==5);
+    // A long name makes the panel wider: the game puts it farther to the left. The page says so in both its forms.
+    constexpr uint32_t panel_left=sample_widget+0x1c;
+    CHECK(page(true).panel_columns_left==0);
+    w16(panel_left,119);
+    CHECK(page(true).waiting_slot==4 && page(true).panel_columns_left==9);
+    w32(sample_widget+2*0x200+0x20,0);w32(sample_widget+2*0x200+0x7c,0);
+    menu_widget(0,slots,7,true,5,0);w32(filled_by,fills_ability_slots);set_open_part_count(w32,1);
+    for(const auto& [left,columns]:{std::pair{128u,0},{119u,9},{0u,0},{129u,0}}){
+        w16(panel_left,left);
+        CHECK(page().page==Page::ability_slots && page().panel_columns_left==columns);
+    }
+    w16(panel_left,0);
+    w32(filled_by,0);set_open_part_count(w32,0);
+}
 // The menu's list of open widgets as recorded on the spare (Dec 22): the first seven are always the same, behind them
 // stands what each page has opened so far, in the order of the visits, idle once its page is left.
 static void test_abilities_after_other_pages(){
@@ -170,9 +217,7 @@ static void test_ability_handover(){
     viewer_shop::IconMemory icons;
     std::vector<uint32_t> upper(256*192),lower(256*192);
     auto tick=[&](){state.update(upper.data(),lower.data(),nullptr,0,tracker,assets,icons,ram.data());};
-    tick();CHECK(!state.visible && state.holding_parent); // The new page and the portrait have yet to arrive.
-    state.face.pixels={1};
-    tick();CHECK(!state.visible && state.holding_parent && !state.interactive);
+    tick();CHECK(!state.visible && state.holding_parent && !state.interactive); // The new page has yet to arrive.
     state.base.assign(384*216,0x123456);state.hits.map({0,0,4,4},0,0);
     tick();CHECK(state.visible && state.picture()==state.base && state.hits.pieces.empty() && state.key_at(300,198)==0);
     upper[50*256+250]=0x3071db;upper[149*256+250]=upper[130*256+136]=0x08b2b2;
@@ -242,6 +287,10 @@ static void test_ability_handover(){
             for(const Row& row:{Row{18,25,111,false},Row{26,28,121,false},Row{53,28,111,true},Row{78,78,111,true}}){ // en, es, fr, the longest that fit
                 say(viewer_words::help,row.help);say(viewer_words::back,row.back);say(viewer_words::resistance,row.list-111+60);
                 const auto p=a::pages::places(d,viewer_jobs_cards::stat_words(d));
+                // Keep the roster's eight rows in place even when translated words widen the column.
+                CHECK(p.stats.x==3 && p.stats.y==25 && p.stats.w==107+row.list-111 && p.stats.h==113);
+                CHECK(p.vitals.x==p.stats.x && p.vitals.w==p.stats.w && p.vitals.y==p.stats.y+p.stats.h+2);
+                CHECK(p.vitals.h>=2+viewer_jobs_cards::decor::head_dy+viewer_shop::sprite_silhouette.h);
                 CHECK(p.list.x==row.list && p.help.w==24+row.help && p.back.w==std::max(49,24+row.back));
                 for(const auto& b:{p.help,p.back})
                     CHECK(b.x+b.w<=p.list.x-2 && b.y>=p.vitals.y+p.vitals.h+2 && b.y+b.h<=212);
@@ -421,11 +470,45 @@ static void test_ability_handover(){
         // no touch; with the cursor back the same picture takes them. Without a list that stands, the last picture stays.
         const auto low=lower;std::fill(lower.begin(),lower.end(),0x1c969eu);
         lower[145*256+131]=0x0c1424;lower[145*256+132]=0x1ce7e7;lower[154*256+245]=0x146d86;lower[155*256+245]=0x0c1424;
-        state.base.assign(384*216,42);tracker.menu_state={Page::ability_transition,-1,-1,0,0,2};
+        state.base.assign(384*216,42);tracker.menu_state={Page::ability_transition,-1,-1,0,4,2};
         tick();CHECK(state.visible && !state.interactive && state.base!=viewer_shop_cards::Canvas(384*216,42));
         CHECK(state.key_at(335,195)==0);const auto waiting=state.base;
         tracker.menu_state={Page::ability_slots,2,-1,0,4};
         tick();CHECK(state.interactive && state.base==waiting && state.key_at(335,195)==DEV_BUTTON_Y);
+        {   // An Alchemist's fifth slot: its row is marked, it takes the touch of the game's fifth row, and the card ends
+            // below it. With four slots there is nothing in that place.
+            constexpr int fifth_row=29+4*16,ds_fifth_row=192+70+4*16;
+            const auto mark=[&]{return state.base[static_cast<size_t>((fifth_row+7)*384+60)]==0x2cefb6;};
+            const auto place=[&]{return viewer_clan::touch(state.hits,384,216,60,fifth_row+7).y;};
+            CHECK(!mark() && place()<0);
+            tracker.menu_state={Page::ability_slots,4,-1,0,5};
+            tick();CHECK(state.visible && state.interactive && mark() && place()==ds_fifth_row+7);
+            const auto fifth=state.base;state.base.assign(384*216,42);
+            tracker.menu_state={Page::ability_transition,-1,-1,0,5,4};
+            tick();CHECK(state.visible && !state.interactive && state.base==fifth);
+        }
+        {   // A long name of an ability: the game's panel begins farther to the left with all that is in it. The card is the
+            // same, and a touch goes to the moved row. Before the panel stands there, the card is not drawn from it.
+            const auto usual_screen=lower;
+            constexpr int icon_x=140,icon_y=74;
+            constexpr int card_end=112*384; // below the card this test's scene shows the rim itself
+            lower[icon_y*256+icon_x]=0x14140c;
+            tracker.menu_state={Page::ability_slots,2,-1,0,4};
+            tick();const auto usual=state.base;
+            const auto touched=viewer_clan::touch(state.hits,384,216,60,36).x;
+            for(const int columns:{1,6,9}){
+                lower=usual_screen;
+                tracker.menu_state.panel_columns_left=columns;state.base.assign(384*216,42);
+                tick();CHECK(state.base==viewer_shop_cards::Canvas(384*216,42));
+                lower[145*256+131]=lower[145*256+132]=0x1c969e;
+                lower[145*256+131-columns]=0x0c1424;lower[145*256+132-columns]=0x1ce7e7;
+                lower[icon_y*256+icon_x-columns]=0x14140c;
+                state.base.assign(384*216,42);
+                tick();CHECK(state.visible && state.interactive && std::equal(usual.begin(),usual.begin()+card_end,state.base.begin()));
+                CHECK(viewer_clan::touch(state.hits,384,216,60,36).x==touched-columns);
+            }
+            lower=usual_screen;
+        }
         state.base.assign(384*216,42);tracker.menu_state={Page::ability_transition};
         tick();CHECK(state.visible && !state.interactive && state.base==viewer_shop_cards::Canvas(384*216,42));
         lower=low;state.base.assign(384*216,42);tracker.menu_state={Page::ability_slots,1,-1,0,4};
@@ -576,55 +659,40 @@ static void check_covered_icons(const std::vector<uint32_t>& lower, viewer_abili
         CHECK(card[static_cast<size_t>((now.top - 1) * width + icon_x + 5)] == colour);
     }
 }
-// Help over the list of Change Jobs: every piece of the list is under the open box or beside it, none is cut. Every row
-// of the list is written over its whole height here, as with a letter "g" and an accent.
+// All five names and the bar stay above Help, even at the native text limits.
 static void test_jobs_help_cuts_nothing() {
     namespace cards = viewer_jobs_cards;
     constexpr int width = 384;
     constexpr uint32_t ground = 0x445566;
-    constexpr uint32_t list_ground = 0x2486a6;
-    std::vector<uint32_t> lower(256 * 192, list_ground);
-    for (int y = 54; y < 54 + 5 * 16; ++y) {
-        for (int x = 86; x < 140; ++x) {
-            lower[static_cast<size_t>(y * 256 + x)] = 0xcfe7df;
-        }
-    }
     viewer_jobs::UnitMenuState page;
     page.page = viewer_jobs::UnitMenuPage::jobs;
     page.row = 0;
     page.length = 13;
     viewer_clan::Layout hits;
     std::vector<uint32_t> list(width * 216, ground);
-    cards::list(list, {}, hits, lower.data(), page, false);
+    cards::draw_list(list, {}, hits, page, {}, {}, false);
 
-    const std::vector<uint32_t> no_words(256 * 192, 0x247d86);
-    std::vector<uint32_t> box(width * 216, ground);
-    cards::draw_dialog(box, hits, no_words.data(), {4, 6, 248, 52}, {cards::Overlay::help, true});
-    // How many of the pixels that the list draws in this part are under the box, and how many beside it.
-    struct Count { int under = 0, beside = 0; };
-    const auto count = [&](viewer_layout::Rect part) {
-        Count result;
-        for (int y = part.y; y < part.y + part.h; ++y) {
-            for (int x = part.x; x < part.x + part.w; ++x) {
-                const auto at = static_cast<size_t>(y * width + x);
-                if (list[at] != list_ground) {
-                    ++(box[at] != ground ? result.under : result.beside);
-                }
+    std::vector<uint32_t> message(256 * 192, 0x247d86);
+    message[6 * 256 + 4] = 0xcfe7df;
+    message[57 * 256 + 251] = 0xffcf6d;
+    const auto before = list;
+    cards::draw_dialog(list, hits, message.data(), {4, 6, 248, 52}, {cards::Overlay::help, true});
+    CHECK(hits.pieces.empty());
+    // Every row and both arrows remain visible. The first and last ink in Help
+    // are inside the card and leave the button row free.
+    for (int y = 0; y < 216; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const auto at = static_cast<size_t>(y * width + x);
+            if (x < 126 || y < cards::help_top) {
+                CHECK(list[at] == before[at]);
             }
         }
-        return result;
-    };
-    const auto is_under = [&](viewer_layout::Rect part) { return count(part).under > 0 && count(part).beside == 0; };
-    const auto is_beside = [&](viewer_layout::Rect part) { return count(part).beside > 0 && count(part).under == 0; };
-    const auto& frame = cards::jobs_list;
-    constexpr int row_width = 127;
-    constexpr int row_height = 15;
-    const int first_row = frame.y + 20;
-    CHECK(is_under({frame.x + 4, frame.y + 4, 40, 11}));                          // the word JOBS and its mark
-    CHECK(is_under({frame.x + 5, first_row, row_width, 3 * row_height}));         // three rows
-    CHECK(is_beside({frame.x + 5, first_row + 3 * row_height, row_width, 30}));   // the other two
-    CHECK(is_beside({frame.x + 134, frame.y + 20, 5, 75}));                       // the scroll bar and its arrows
+    }
+    CHECK(list[138 * width + 130] == 0xcfe7df);
+    CHECK(list[189 * width + 377] == 0xffcf6d);
+    CHECK(cards::help_button.y > 189 && cards::back_button.y > 189);
 }
+
 // The Help box covers a row of the lists under it completely or not at all, in every size it has while it opens.
 static void test_help_box_cuts_no_row() {
     namespace abilities = viewer_ability_cards;
@@ -792,7 +860,7 @@ static std::vector<uint32_t> screen(uint32_t c){return std::vector<uint32_t>(256
 static void put(std::vector<uint32_t>& s,int x,int y,uint32_t c){s[static_cast<size_t>(y)*256+x]=c;}
 static void column(int16_t m,int16_t j,int16_t e,int16_t s){
     const int16_t v[4]={m,j,e,s};
-    for(int k=0;k<4;++k)w16(viewer_jobs::job_change_addr+2u*k,static_cast<uint16_t>(v[k]));
+    for(int k=0;k<4;++k)w16(viewer_jobs::job_change_address+2u*k,static_cast<uint16_t>(v[k]));
 }
 // Pixels of a colour in the stat rows' change column (left half of the page, right of the values).
 
@@ -844,7 +912,7 @@ static void test_selected_unit_commands(){
     viewer_clan::Layout targets;
     auto touch=[&](int x,int y){return viewer_clan::touch(targets,384,216,x,y);};
     viewer_selected_unit::map_help(targets,read());
-    {   // The description box (v0.4.3: x 78-265, y 97-160) maps onto the native text box interior.
+    {   // The description box maps onto the native text box interior.
         const auto& box=viewer_selected_unit::words_box;
         CHECK(touch(box.x+68,box.y+17).x==75 && touch(box.x+68,box.y+17).y==192+40); // Native tutorial tap.
         CHECK(touch(box.x+box.w-4,box.y+40).x>=0); // Empty space inside the description still belongs to it.
@@ -1020,37 +1088,35 @@ static void test_selected_unit_roster(){
         if(x0<132 && y1>=164)return false;
         return x0>=0 && y0>=0 && x1<384 && y1<216;
     };
-    for(const auto r:{su::roster_header,su::roster_gear,su::roster_skills,
+    for(const auto r:{su::roster_header,su::roster_gear,su::roster_skills,su::race_mark,
                       su::roster_pills.select,su::roster_pills.items,su::roster_pills.back})CHECK(clear(r));
     CHECK(su::roster_stats.y>su::roster_header.y+su::roster_header.h+1 && su::roster_stats.y+su::roster_stats.h+1<164); // the HP card
     CHECK(su::roster_stats.x+su::roster_stats.w<116);   // of 24 units only the one at the far left is behind it
-    // The Unit Menu's pills sit inside its box's heading row, right of the heading, and do not overlap.
-    int heading=60; // room of the heading left of them; Spanish MENU is a short word
-    const auto inside=[&heading](viewer_layout::Rect r,viewer_layout::Rect box){return r.x>=box.x+heading && r.y>=box.y+2 && r.x+r.w<=box.x+box.w-2 &&
-                                                                         r.y+r.h<=su::command_top;};
-    CHECK(inside(su::menu_pills.select,su::menu_box) && inside(su::menu_pills.items,su::menu_box) && inside(su::menu_pills.back,su::menu_box));
-    CHECK(su::menu_pills.select.x+su::menu_pills.select.w<su::menu_pills.items.x && su::menu_pills.items.x+su::menu_pills.items.w<su::menu_pills.back.x);
-    CHECK(su::command_top+2*su::command_h<=su::menu_box.y+su::menu_box.h-2 && su::menu_box.y+su::menu_box.h+2<=su::words_box.y);
-    CHECK(su::words_box.y+su::words_box.h+1<164); // above the game's HP card
-    CHECK(su::key_at(100,60,su::menu_pills)==DEV_BUTTON_A && su::key_at(230,60,su::menu_pills)==DEV_BUTTON_B &&
-          su::key_at(230,205,su::roster_pills)==DEV_BUTTON_B && !su::key_at(230,205,su::menu_pills));
-    // French and Spanish have wider words: other places, the same rules.
+    // Selection adds a command list and six complete Help lines in the central gap.
+    CHECK(su::command_box.x==148 && su::command_box.y>=su::roster_header.y+su::roster_header.h+2);
+    CHECK(su::command_top+5*su::command_h<=su::command_box.y+su::command_box.h-2);
+    CHECK(su::command_box.y+su::command_box.h<=su::words_box.y);
+    CHECK(su::words_box.x==su::command_box.x && su::words_box.y+su::words_box.h+2<=180);
+    CHECK(su::words_box.x+su::words_box.w+1<=su::roster_skills.x+viewer_jobs_cards::decor::dot_dx);
+    CHECK(su::key_at(230,205,su::roster_pills)==DEV_BUTTON_B && !su::key_at(100,60,su::roster_pills));
+    // Both pages share the same buttons. A and B clear even the tallest modal question.
     using dev_game_language::Language;
     for(const auto l:{Language::english,Language::french,Language::spanish}){
-        const auto roster_at=su::roster_pills_of(l),menu_at=su::menu_pills_of(l),layer_at=su::layer_pills(l);
-        for(const auto r:{roster_at.select,roster_at.items,roster_at.back})CHECK(clear(r));
-        heading=l==Language::spanish?45:60;
-        for(const auto r:{menu_at.select,menu_at.items,menu_at.back,layer_at.select,layer_at.back})CHECK(inside(r,su::menu_box));
-        CHECK(menu_at.select.x+menu_at.select.w<menu_at.items.x && menu_at.items.x+menu_at.items.w<menu_at.back.x);
-        CHECK(layer_at.select.x>=menu_at.items.x && layer_at.select.x+layer_at.select.w==menu_at.items.x+menu_at.items.w);
-        CHECK(su::select_x(l,0)==layer_at.select.x && su::select_x(l,viewer_prompt::full)==menu_at.select.x);
+        const auto roster_at=su::roster_pills_of(l),layer_at=su::layer_pills(l);
+        for(const auto r:{roster_at.select,roster_at.items,roster_at.back,layer_at.select,layer_at.back})CHECK(clear(r));
+        CHECK(layer_at.select.y>=188 && layer_at.select.x+layer_at.select.w<layer_at.back.x);
+        CHECK(layer_at.back.x==roster_at.back.x && layer_at.back.y==roster_at.back.y);
+        CHECK(su::key_at(layer_at.select.x+5,layer_at.select.y+6,layer_at)==DEV_BUTTON_A);
+        CHECK(su::key_at(roster_at.items.x+5,roster_at.items.y+6,layer_at)==0);
         const auto apart=[](viewer_layout::Rect a,viewer_layout::Rect b){return a.x+a.w<b.x || b.x+b.w<a.x || a.y+a.h<b.y || b.y+b.h<a.y;};
         CHECK(apart(roster_at.select,roster_at.items) && apart(roster_at.items,roster_at.back) && apart(roster_at.select,roster_at.back));
-        for(const auto& p:{roster_at,menu_at})
-            CHECK(su::key_at(p.select.x+9,p.select.y+5,p)==DEV_BUTTON_A && su::key_at(p.items.x+9,p.items.y+5,p)==DEV_BUTTON_X &&
-                  su::key_at(p.back.x+9,p.back.y+5,p)==DEV_BUTTON_B);
+        CHECK(su::key_at(roster_at.select.x+9,roster_at.select.y+5,roster_at)==DEV_BUTTON_A);
+        CHECK(su::key_at(roster_at.items.x+9,roster_at.items.y+5,roster_at)==DEV_BUTTON_X);
+        CHECK(su::key_at(roster_at.back.x+9,roster_at.back.y+5,roster_at)==DEV_BUTTON_B);
         const auto back=viewer_jobs_cards::back_place(l);
-        CHECK(back.x+back.w==viewer_jobs_cards::back_button.x+viewer_jobs_cards::back_button.w && back.x+back.w<viewer_jobs_cards::jobs_list.x);
+        CHECK(back.x + back.w == viewer_jobs_cards::back_button.x + viewer_jobs_cards::back_button.w);
+        CHECK(back.x > viewer_jobs_cards::help_button.x + viewer_jobs_cards::help_button.w);
+        CHECK(back.x + back.w < viewer_jobs_cards::accept::grown(viewer_jobs_cards::accept::skills_box).x);
     }
     // The formation's taps reach the same point of the game's screen (DS -> canvas +43,+24 at the 16:9 frame's width),
     // never from a panel.
@@ -1060,7 +1126,31 @@ static void test_selected_unit_roster(){
     CHECK(viewer_clan::touch(hits,384,216,110,115).x<0);
     CHECK(viewer_clan::touch(hits,384,216,111,115).x==68 && viewer_clan::touch(hits,384,216,111,136).x==68);
     CHECK(viewer_clan::touch(hits,384,216,79,139).x<0 && viewer_clan::touch(hits,384,216,79,140).x==36);
-    CHECK(viewer_clan::touch(hits,384,216,269,133).x==226 && viewer_clan::touch(hits,384,216,269,134).x<0); // ABILITIES
+    // The Abilities crest rises above the panel, and the expanded rim starts at 267.
+    CHECK(viewer_clan::touch(hits,384,216,269,133).x<0 && viewer_clan::touch(hits,384,216,267,150).x<0);
+    CHECK(viewer_clan::touch(hits,384,216,269,126).x==226 && viewer_clan::touch(hits,384,216,279,133).x==236);
+    CHECK(viewer_clan::touch(hits,384,216,266,143).x==223 && viewer_clan::touch(hits,384,216,262,133).x==219);
+    viewer_clan::Layout plain;
+    su::map_roster(plain, stride, su::roster_stats, 0, true, su::roster_gear, false);
+    CHECK(viewer_clan::touch(plain,384,216,269,133).x==226 && viewer_clan::touch(plain,384,216,267,150).x<0);
+    // A shifted roster moves the tap coordinates, but the crest, rim and
+    // all five wrapped equipment names stay put. Only row 133 remains exposed.
+    {
+        viewer_clan::Layout shifted;
+        constexpr int shift = 28;
+        constexpr int extra_rows = viewer_fitting_room::equipment_slots * viewer_jobs_cards::unit_page::GearWrap::step;
+        auto gear = su::roster_gear;
+        gear.h += extra_rows;
+        su::map_roster(shifted, stride, su::roster_stats, shift, true, gear);
+        const auto at = [&](int x, int y) { return viewer_clan::touch(shifted, 384, 216, x, y); };
+        CHECK(at(269, 133).x < 0 && at(279, 133).x == 208);
+        CHECK(at(266, 143).x == 195 && at(267, 143).x < 0);
+        CHECK(at(291, 132).x == 220 && at(292, 132).x < 0);
+        CHECK(at(292, 133).x == 221 && at(292, 133).y == 192 + 109);
+        CHECK(at(292, 134).x < 0 && at(326, 133).x == 255 && at(327, 133).x < 0);
+    }
+    CHECK(viewer_clan::touch(hits,384,216,260,66).x<0);
+    CHECK(viewer_clan::touch(hits,384,216,260,67).x==217);
     for(int row=0;row<4;++row)for(int slot=0;slot<6;++slot){
         const int x=194+(row?1:0)-32*row+16*slot,y=64+16*row+8*slot;
         const auto hit=viewer_clan::touch(hits,384,216,x,y);
@@ -1070,15 +1160,14 @@ static void test_selected_unit_roster(){
     CHECK(unit.x==150 && unit.y==192+80);
     const auto low=viewer_clan::touch(hits,384,216,43+140,24+145);
     CHECK(low.x==140 && low.y==192+145);
-    for(const auto r:{su::roster_header,su::roster_stats,su::roster_gear,su::roster_skills,
+    for(const auto r:{su::roster_header,su::roster_stats,su::roster_gear,su::roster_skills,su::race_mark,
                       su::roster_pills.select,su::roster_pills.items,su::roster_pills.back})
         for(int y=r.y;y<r.y+r.h;y+=3)for(int x=r.x;x<r.x+r.w;x+=3)CHECK(viewer_clan::touch(hits,384,216,x,y).x<0);
     CHECK(viewer_clan::touch(hits,384,216,30,150).x<0); // the portrait
     CHECK(viewer_clan::touch(hits,384,216,100,190).x<0); // the HP card
 }
-// The dark edge below a "p" of the fifth line stood on the rim of the box, and the words that are kept while the game's
-// own box is away had lost the first and the last row of their letters.
-static void test_five_lines_stay_inside_their_box() {
+// Every row of the last descender survives wrapping and caching while the native box is away.
+static void test_six_lines_stay_inside_their_box() {
     namespace unit = viewer_selected_unit;
     constexpr int letter_rows = 12;
     const std::vector<unit::Word> words(unit::words_lines, unit::Word{{10, 20, unit::words_width - 1, letter_rows}, 3});
@@ -1087,9 +1176,40 @@ static void test_five_lines_stay_inside_their_box() {
     const auto& inside = unit::words_inside;
     const auto& last = places.back();
     CHECK(places.front().y == inside.y && places.front().source.h == letter_rows);
-    CHECK(last.source.h == letter_rows - 1);
+    CHECK(last.source.h == letter_rows);
     CHECK(last.y + last.source.h == inside.y + inside.h);
 
+    // The three native lines can fill six full lines. Never drop a word or shorten a glyph.
+    const std::vector<unit::Word> dense(12,unit::Word{{10,20,52,letter_rows},5});
+    viewer_layout::Rect area;
+    CHECK(unit::fit_description(dense,places,area) && places.size()==dense.size() && area.x==148);
+    for(size_t i=0;i<places.size();++i){
+        CHECK(places[i].y==inside.y+letter_rows*static_cast<int>(i/2));
+        CHECK(places[i].source.h==letter_rows && places[i].x+52<=inside.x+inside.w);
+    }
+    // Every source glyph still fits at the old width for a longer translation.
+    const std::vector<unit::Word> longer(12,unit::Word{{10,20,60,letter_rows},5});
+    CHECK(unit::fit_description(longer,places,area) && area.x==132 && places.size()==longer.size());
+    CHECK(places.front().x>=134 && places.back().x+60<=260 && places.back().source.h==letter_rows);
+    // The words of the French Dragoon and Warrior, as wide as on the DS. The whole page used to stay away.
+    const std::vector<int> dragoon{41, 3,  29, 11, 8,  25, 5,  20, 28, 18, 20, 20, 12, 16,
+                                   20, 29, 47, 14, 14, 33, 10, 14, 32, 31, 8,  30, 15, 36};
+    const std::vector<int> warrior{35, 3,  48, 13, 15, 11, 48, 39, 20, 37, 32, 10,
+                                   48, 14, 53, 5,  14, 21, 32, 48, 11, 44, 40};
+    for (const auto& widths : {dragoon, warrior}) {
+        std::vector<unit::Word> text;
+        for (const int width : widths) {
+            text.push_back({{10, 20, width, letter_rows}, 3});
+        }
+        CHECK(unit::fit_description(text, places, area) && places.size() == text.size());
+        CHECK(area.x == unit::widest_words.x && places.back().y + letter_rows <= inside.y + inside.h);
+        for (size_t i = 1; i < places.size(); ++i) {
+            const auto& before = places[i - 1];
+            CHECK(places[i].y > before.y || places[i].x >= before.x + before.source.w + unit::narrow_gap);
+        }
+    }
+    const std::vector<unit::Word> overflow(13,longer[0]);
+    CHECK(!unit::fit_description(overflow,places,area) && places.empty());
     constexpr uint32_t letter = 0xcfe7df;
     unit::Canvas canvas(384 * 216);
     const auto row_of = [&](int y) { return canvas.begin() + y * 384 + inside.x; };
@@ -1102,12 +1222,24 @@ static void test_five_lines_stay_inside_their_box() {
     canvas.assign(canvas.size(), 0);
     description.put(canvas);
     CHECK(canvas == drawn);
+
+    // The cached wide text includes its extra columns. A narrow cache excludes the crystal.
+    constexpr size_t extra=130*384+136;
+    canvas[extra]=letter;
+    description.keep(canvas,unit::wide_words);
+    canvas[extra]=0;
+    description.put(canvas);
+    CHECK(canvas[extra]==letter);
+    description.keep(canvas,unit::words_box);
+    canvas[extra]=0;
+    description.put(canvas);
+    CHECK(!canvas[extra]);
 }
 
 int main(){
     test_selected_unit_roster();
     test_selected_unit_commands();
-    test_five_lines_stay_inside_their_box();
+    test_six_lines_stay_inside_their_box();
     {
         constexpr int w=256;
         constexpr uint32_t base=0x1882cb,rim=0x1861cb;
@@ -1129,9 +1261,10 @@ int main(){
         result=viewer_ability_list::compose(src.data(),scratch);
         CHECK(result[96*w+18]==0x1234 && result[96*w+248]==0x5678 && result[96*w+249]==0x2345);
         CHECK(result[108*w+18]==base && result[180*w+249]==base);
-          src[107*w+175]=0x3456; // Low letter touches the progress band on a short page.
+          src[107*w+175]=0x3456; // A low letter touches the progress: still one line.
           result=viewer_ability_list::compose(src.data(),scratch);
-          CHECK(result!=src.data() && result[107*w+47]==0x3456 && result[108*w+47]==0x5678);
+          CHECK(result!=src.data() && result[107*w+47]==0x3456 && result[96*w+248]==0x5678);
+          CHECK(result[108*w+47]==0x1234); // The dark line of the letters, hidden by the progress on the DS.
           src[107*w+175]=base;
         // A dimmer copy of the same shaped page keeps its layout through a fade.
         auto dim=src;
@@ -1339,6 +1472,19 @@ int main(){
         CHECK(j.active && j.unit.job==4 && j.value(move)==3 && j.value(jump)==3 && j.value(defense)==20 && j.value(evasion)==5);
         CHECK(j.page_attack && j.value(attack)==53 && viewer_fitting_room::stat_value(j.unit,attack,j.equipment)==45); // the game's number wins
         CHECK(!j.equipment[1].ok);
+
+        // A state loaded with the page open: its values are there in the first picture, but only if they are this unit's.
+        auto loaded_page = j;
+        loaded_page.leave();
+        const uint32_t job_step = viewer_shop::Ram{ram.data()}.u32(viewer_fitting_room::fitting_room_step_addr);
+        w32(viewer_fitting_room::fitting_room_step_addr, 0); // the Unit Menu, as in a battle
+        loaded_page.update(new_page.data(), scene.data(), ram.data());
+        CHECK(loaded_page.tracking && !loaded_page.active);
+        loaded_page.take_loaded_page(old_page.data(), ram.data());
+        CHECK(!loaded_page.active);
+        loaded_page.take_loaded_page(new_page.data(), ram.data());
+        CHECK(loaded_page.active && loaded_page.value(evasion) == 5 && loaded_page.value(attack) == 53);
+        w32(viewer_fitting_room::fitting_room_step_addr, job_step);
         w8(rec+0x06,3);w16(rec+0x46,11);
         w8(job4+viewer_fitting_room::job_move,0);w8(job4+viewer_fitting_room::job_jump,0);
     }
@@ -1469,6 +1615,7 @@ int main(){
     test_ability_buttons();
         test_list_columns();
         using viewer_jobs::UnitMenuPage;
+        test_five_ability_slots();
         set_open_part_count(w32,1);
         menu_widget(0,0x021367e4,0x11f,false,4,1);
         a.update(info.data(),scene.data(),ram.data());CHECK(!a.set_abilities); // Allocated before native entry.

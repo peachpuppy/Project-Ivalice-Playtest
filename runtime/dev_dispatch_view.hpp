@@ -5,6 +5,7 @@
 #include "dev_late_parts.hpp"
 #include "dev_message_layer.hpp"
 #include "dev_page_dissolve.hpp"
+#include "dev_page_resume.hpp"
 
 namespace viewer_dispatch {
 enum class Page {none,original,leader,place,browse,question,arriving,slide};
@@ -85,8 +86,6 @@ inline Rect question_box(const viewer_shop::Ram& r,uint32_t party_mode=0){
     }
     return {};
 }
-inline Reading read_state(const viewer_shop::Ram& r);
-inline Page read(const viewer_shop::Ram& r){return read_state(r).page;}
 inline Reading read_state(const viewer_shop::Ram& r){
     constexpr uint32_t scene=0x0212ee24;
     constexpr uint32_t formation=0x02135158,button=0x020deb14;
@@ -321,14 +320,34 @@ struct View {
         hits.pieces.clear();
     }
 
+    // The party page under a question or a message. The DS draws its window over it, so a loaded state has to bring it.
+    // Also while no window is open: one can open before the page is read again, which takes the picture of the board and
+    // that comes two pictures after the load.
+    void restore_covered_page(uint64_t frame) {
+        const page_resume::Words words = page_resume::record.take(page_resume::Kind::dispatch_party, frame);
+        if (words.empty()) return;
+        Uncovered& page = words.front() ? party : bare;
+        page.load({words.begin() + 1, words.end()});
+    }
+    void remember_covered_page(uint64_t frame) const {
+        const bool is_party_page = has_party_bar(cards) || cards == Cards::party_tip;
+        const Uncovered& page = party.ready() ? party : bare;
+        if (!visible || !is_party_page || !page.ready()) return;
+        page_resume::Words words{party.ready() ? 1u : 0u};
+        page.save(words);
+        page_resume::record.remember(page_resume::Kind::dispatch_party, frame, std::move(words));
+    }
+
     void update(const uint32_t* upper, const uint32_t* lower, const uint8_t* ram,
                 const viewer_jobs_portrait::Catalog* portraits = nullptr, uint64_t frame = 0) {
         clear_frame();
         const auto state = read_state({ram});
         const bool tutorial = state.page == Page::original && state.prompt == Prompt::leader_tip;
         if (frame && tutorial) restore_overview(frame);
+        if (frame) restore_covered_page(frame);
         update_page(upper, lower, ram, portraits, state);
         if (!frame) return;
+        remember_covered_page(frame);
         if (tutorial && visible && shown && cards == Cards::overview && held && hits.pieces.empty() &&
             !change.is_running()) {
             dispatch_resume::overview.remember(canvas, held, frame);

@@ -149,6 +149,28 @@ int main(){
             CHECK(it_list.active && it_list.unit_list && !it_list.jobs_page);
             for(int i=0;i<200;++i)it_list.update(upper.data(),card.data(),nullptr);     // R: Item Info card
             CHECK(it_list.active && it_list.unit_list);
+            {   // Its Help stays open for as long as the player reads: the item is still there under it.
+                auto under_help = card;
+                std::fill_n(under_help.begin(), 256 * 80, 0x247d86);
+                for (const int x : {103, 107}) {
+                    put(under_help, x, 82, 0x2496a6);
+                    put(under_help, x, 148, 0x2496a6);
+                }
+                CHECK(!item_info(under_help.data()));
+                for (int picture = 0; picture < 200; ++picture) {
+                    it_list.update(upper.data(), under_help.data(), nullptr);
+                }
+                CHECK(it_list.active && it_list.unit_list);
+                // L and L again: the upper screen is dark between the item's page and the job page.
+                for (const auto& next_page : {jobs_top, upper}) {
+                    for (int picture = 0; picture < 30; ++picture) {
+                        it_list.update(other.data(), under_help.data(), nullptr);
+                        CHECK(it_list.active && it_list.unit_list);
+                    }
+                    it_list.update(next_page.data(), under_help.data(), nullptr);
+                    CHECK(it_list.active && it_list.unit_list);
+                }
+            }
             for(int i=0;i<20;++i)it_list.update(other.data(),unit_items.data(),nullptr);    // L: the upper page changing
             CHECK(it_list.active && it_list.unit_list && !it_list.jobs_page);
             for(int i=0;i<200;++i)it_list.update(jobs_top.data(),unit_items.data(),nullptr); // L: the job page

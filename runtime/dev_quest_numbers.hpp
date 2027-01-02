@@ -80,10 +80,17 @@ inline uint32_t open_block(viewer_shop::Ram ram, uint32_t pointer) {
     return block % 4 == 0 && ram.ok(block, block_bytes) ? block : 0;
 }
 
-// The Pub's quest list. Ask only while it is open (quest_page in dev_pub_cards.hpp).
+// The Pub's quest list. Ask only while it is open (quest_page in dev_pub_memory.hpp).
 inline ListInView read_pub_list(viewer_shop::Ram ram) {
     const uint32_t block = open_block(ram, pub_block_pointer);
     return block ? read_block(ram, block, Kind::quest) : ListInView{};
+}
+
+// The tab that is open in the Pub's quest list, counted from the left; -1: not known.
+inline int read_pub_tab(viewer_shop::Ram ram) {
+    const uint32_t block = open_block(ram, pub_block_pointer);
+    const int tab = block ? ram.u8(block + block_tab) : most_tabs;
+    return tab < most_tabs ? tab : -1;
 }
 
 // The Quest List or the Clan Primer of the Clan Menu.

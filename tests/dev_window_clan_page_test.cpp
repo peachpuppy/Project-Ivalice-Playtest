@@ -1,6 +1,7 @@
 // The clan page on the area map (dev_window_clan_page.hpp): when it shows, where it stands, how it moves, its keys.
 // Authored pixels only: the clan sheet below is drawn by this test from colour constants; nothing comes from a game.
 #include "dev_window_clan_page.hpp"
+#include "dev_card_hint.hpp"
 #include "open_parts_fixture.hpp"
 #include "dev_window_clan_spots.hpp"
 #include <cstdio>
@@ -141,7 +142,17 @@ static void page(){
     viewer_clan::Layout hits;viewer_clan::home_ledger(s.data(),nullptr,home,{},hits);
     for(int y=70;y<175;++y)for(int x=275;x<366;++x)CHECK(home[static_cast<size_t>(y*width+x)]==at(c,x+r.x-98,y+r.y-17) || y>150);
 }
-// A font for the key hint: 7 columns to the next letter, strokes at the right of the cell (as the game's J has them),
+// "jour(s)", "dia(s)": the tail of a letter in the countdown ends in row 186 and its outline in row 187. All of it is drawn.
+static void countdown_tail(){
+    constexpr uint32_t outline=0x106141,letter=0xb2cb82; // the countdown's words
+    Screen s=sheet(40,30,60);
+    fill(s,58,185,3,3,outline);fill(s,59,185,1,2,letter);
+    Canvas c(static_cast<size_t>(width)*height,clear);
+    draw_page(s.data(),c,{});
+    CHECK(count_pixels(c,page_rect,letter)==2);
+    CHECK(count_pixels(c,page_rect,outline)==3*3-2);
+}
+// A font for the key hint: 7 columns to the next letter, strokes at the right of the cell,
 // with an outline round them and a shadow that reaches past the letter's own width.
 static viewer_law::Assets letters(){
     viewer_law::Assets a;
@@ -169,7 +180,7 @@ static viewer_law::Assets letters(){
 static void badges(){
     const viewer_law::Assets font=letters();
     const DrawData data{&font,nullptr,-1};
-    for(const char* const key:{"J","L3","A","B","X"}){
+    for(const char* const key:{"L3","A","B","X"}){
         const int x=50,y=60,w=badge_width(data,key);
         const Rect ink=text_ink(data,key);
         CHECK(ink.w==(key[1]?11:4) && ink.h==8 && w>=badge_h && w>=ink.w+8);
@@ -192,20 +203,17 @@ static void badges(){
 static void hint(){
     const viewer_law::Assets font=letters();
     const DrawData data{&font,nullptr,-1};
-    CHECK(hint_rect({},false,0).w==0);                         // no font: no empty pill
-    for(const bool pad:{false,true}){
-        const Rect full=hint_rect(data,pad,page_rect.x+10);
-        CHECK(full.w>text_width(data,pad?"L3":"J")+text_width(data,"Close"));
-        CHECK(full.x>=page_rect.x+10 && full.x+full.w==hint_right && hint_right<259+page_rect.x-98);
-        CHECK(full.y>=page_rect.y+152 && full.y+full.h<=page_rect.y+page_rect.h-21); // under the statistics, over the rule
-        const Rect small=hint_rect(data,pad,page_rect.x+10+114+3); // the widest date moved up beside it
-        CHECK(small.w>0 && small.w<full.w && small.x>=page_rect.x+10+114+3);
-        const Screen s=sheet();
-        Canvas c(static_cast<size_t>(width)*height,clear);
-        draw_page(s.data(),c,data,pad);
-        CHECK(count_pixels(c,full,0xffcf55)>40 && count_pixels(c,full,0xffffef)>=60 && at(c,full.x,full.y+8)==0x652c0c && at(c,full.x+full.w-1,full.y+8)==0x652c0c);
-    }
-    CHECK(hint_rect(data,true,0).w>hint_rect(data,false,0).w);
+    CHECK(hint_rect({},0).w==0);                               // no font: no empty pill
+    const Rect full=hint_rect(data,page_rect.x+10);
+    CHECK(full.w==badge_width(data,"L3")+12+text_width(data,"Close"));
+    CHECK(full.x>=page_rect.x+10 && full.x+full.w==hint_right && hint_right<259+page_rect.x-98);
+    CHECK(full.y>=page_rect.y+152 && full.y+full.h<=page_rect.y+page_rect.h-21); // under the statistics, over the rule
+    const Rect small=hint_rect(data,page_rect.x+10+114+3); // the widest date moved up beside it
+    CHECK(small.w>0 && small.w<full.w && small.x>=page_rect.x+10+114+3);
+    const Screen s=sheet();
+    Canvas c(static_cast<size_t>(width)*height,clear);
+    draw_page(s.data(),c,data);
+    CHECK(count_pixels(c,full,0xffcf55)>40 && count_pixels(c,full,0xffffef)>=60 && at(c,full.x,full.y+8)==0x652c0c && at(c,full.x+full.w-1,full.y+8)==0x652c0c);
 }
 static void movement(){
     const Screen s=sheet();
@@ -272,10 +280,12 @@ static void world_button_beside_description(const State& state) {
     CHECK(button.x > description_end && button.x + button.w <= width);
     CHECK(button.y == 157 && button.y + button.h + lower_rim <= height);
     const Rect with_rim{button.x, button.y, button.w, button.h + lower_rim};
+    const Rect shortcut = viewer_card_hint::map_box(button, true);
     const Rect strip_with_rim{edge_right - 130, world_place.strip, 130, strip_two_h + lower_rim};
     for (int y = 0; y < height; ++y)
         for (int x = 0; x < width; ++x)
-            if (!with_rim.contains(x, y) && !strip_with_rim.contains(x, y)) CHECK(at(state.canvas, x, y) == clear);
+            if (!with_rim.contains(x, y) && !strip_with_rim.contains(x, y) && !shortcut.contains(x, y))
+                CHECK(at(state.canvas, x, y) == clear);
     CHECK(state.hit(width, height, button.x + 1, button.y + 1) == Hit::toggle);
     CHECK(state.hit(width, height, button.x + button.w - 1, button.y + button.h - 1) == Hit::toggle);
     CHECK(state.hit(width, height, 349, 85) == Hit::none); // the middle of the old place
@@ -504,7 +514,7 @@ static void spots(){
     CHECK(shop(102,68,4)==Spot::none && shop(118,84,4)==Spot::none);
     shop(118,68,4);widgets({viewer_clan_spots::base_widget,0x021071ac});CHECK(read()==Spot::none);
 }
-// On a menu: only the button, at the bottom right; on a page without room for it J alone brings the clan page.
+// On a menu: only the button, at the bottom right; on a page without room for it the key alone brings the clan page.
 static void menus(){
     const Screen s=sheet(114,60),black(256*192,0);
     const auto on=[&](Spot spot){Input i=input(s,-1);i.spot=spot;return i;};
@@ -536,12 +546,16 @@ static void key_frames(){
     const KeyFrames k("12,340, 5");
     CHECK(k.at.size()==3 && k.has(12) && k.has(340) && k.has(5) && !k.has(34));
 }
-// A settled map strip must not repeat its entrance after a reload or open the page.
+// A settled strip or button must not repeat its entrance after a reload or open the page.
 static void restored_map_strip() {
     const Screen upper = sheet(114, 60);
     constexpr uint64_t frame = 100;
     auto& strip = video_resume::map_strip;
-    for (Spot spot : {Spot::area, Spot::world}) {
+    const std::pair<Spot, uint32_t> names[] = {{Spot::area, video_resume::area_strip},
+                                               {Spot::world, video_resume::world_strip},
+                                               {Spot::menu, video_resume::menu_button},
+                                               {Spot::world_menu, video_resume::world_menu_button}};
+    for (const auto& [spot, name] : names) {
         strip = {};
         Input map = input(upper, spot == Spot::area ? 137 : -1);
         map.spot = spot;
@@ -552,7 +566,7 @@ static void restored_map_strip() {
         }
         live.update(map, frame);
         const uint32_t saved = strip.flags(frame);
-        CHECK(saved == (spot == Spot::area ? video_resume::area_strip : video_resume::world_strip));
+        CHECK(saved == name);
         CHECK(!strip.flags(frame + 1));
         for (uint64_t first : {frame, frame + 1}) {
             strip.expect(saved, frame);
@@ -576,8 +590,60 @@ static void restored_map_strip() {
     strip = {};
 }
 
+// L3 stands beside the clan's button while that rests on a map. Only the button takes a click.
+static void map_shortcuts() {
+    const Screen upper = sheet();
+    for (const bool world : {false, true}) {
+        Input map = world ? input(upper, -1) : input(upper);
+        if (world) map.spot = Spot::world;
+        State state;
+        const Rect crest_box = button_at(world ? world_place : area_place(map.panel_top));
+        const Rect stick = viewer_card_hint::map_box(crest_box, world);
+        CHECK(stick.w > 0 && stick.h > 0);
+        CHECK(stick.x >= 0 && stick.y >= 0 && stick.x + stick.w <= width && stick.y + stick.h <= height);
+        CHECK(world ? stick.y + stick.h < crest_box.y : stick.x + stick.w < crest_box.x);
+        const size_t area = static_cast<size_t>(stick.w * stick.h);
+        for (unsigned step = 1; step < slide_frames; ++step) {
+            state.update(map);
+            CHECK(count_pixels(state.canvas, stick, clear) == area);
+        }
+        state.update(map);
+        CHECK(count_pixels(state.canvas, stick, viewer_card_hint::ink) > 0);
+        CHECK(state.canvas[stick.y * width + stick.x] == clear); // the cap of a stick is round
+        CHECK(state.hit(width, height, crest_box.x + 1, crest_box.y + 1) == Hit::toggle);
+        for (int y = stick.y; y < stick.y + stick.h; ++y)
+            for (int x = stick.x; x < stick.x + stick.w; ++x)
+                CHECK(state.hit(width, height, x, y) == Hit::none);
+        map.light = light_full - 1;
+        state.update(map);
+        CHECK(count_pixels(state.canvas, stick, clear) == area);
+    }
+}
+
+// In French and Spanish the mark behind the money has two tall letters, and their outline is one row higher than the
+// English mark. Both kinds of strip show it, and the digits stand where they stand in English.
+static void tall_money_mark() {
+    constexpr uint32_t mark = 0x188259, digits = 0x491810;
+    constexpr int tall_letters = 5;
+    const Screen english = sheet();
+    Screen french = english;
+    fill(french, 240, 155, tall_letters, 2, mark);
+    for (const Place place : {area_place(138), world_place}) {
+        Canvas plain(static_cast<size_t>(width) * height, clear), tall = plain;
+        const Strip strip = strip_layout(french.data(), place);
+        draw_strip(english.data(), plain, strip_layout(english.data(), place));
+        draw_strip(french.data(), tall, strip);
+        CHECK(count_pixels(tall, strip.box, mark) == count_pixels(plain, strip.box, mark) + 2 * tall_letters);
+        for (size_t i = 0; i < plain.size(); ++i) {
+            CHECK((plain[i] == digits) == (tall[i] == digits));
+        }
+    }
+}
+
 int main(){
+    tall_money_mark();
+    map_shortcuts();
     restored_map_strip();
-    symbol();places();strip();page();badges();hint();movement();presence();world_map();fade();panels_with_the_upper_screen();keys();key_guard();spots();menus();key_frames();
+    symbol();places();strip();page();countdown_tail();badges();hint();movement();presence();world_map();fade();panels_with_the_upper_screen();keys();key_guard();spots();menus();key_frames();
     std::puts("dev_window_clan_page: PASS");
 }

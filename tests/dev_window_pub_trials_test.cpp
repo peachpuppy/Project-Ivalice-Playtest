@@ -22,7 +22,7 @@ int main(){
     put(0x02130fc8,0x021d4ee0);put(0x021d4ee0,0x020def9c);
     put(0x02130fcc,0x021d5000);put(0x021d5000,0x020e40bc);
     put(0x02130fd0,room);put(room,tr::room_widget);
-    put(list,tr::list_widget);put(notice,tr::notice_widget);
+    put(list,tr::list_widget);put(notice,viewer_pub_notice::widget);
     // The Pub menu: no list, no notice.
     CHECK(tr::trials_page(ram.data())==P::none);
     // The Clan Trials list (kind 3); the same list widget for Quest Roster (1) and Rumors (0) is not.
@@ -40,6 +40,22 @@ int main(){
     put(notice+0x84,0x00c90001);CHECK(tr::trials_page(ram.data())==P::none); // a quest's notice
     put(notice+0x84,0x00c90201);CHECK(tr::trials_page(ram.data())==P::none);
     put(notice+0x84,0x00600006);CHECK(tr::trials_page(ram.data())==P::notice);
+    // A notice that the clan has accepted (kind 4) is a trial or a quest: the type in the game's record says which.
+    // Numbers and types as measured on Dec 30: trials 85 to 98 have type 4, quest 390 has type 2, quest 210 type 5.
+    constexpr uint32_t table=0x022a7260;
+    const auto set_type=[&](uint32_t number,uint8_t type){ram[table-0x02000000+number*100]=type;};
+    set_type(85,4);set_type(98,4);set_type(390,2);set_type(210,5);
+    put(notice+0x84,0x00550004);CHECK(tr::trials_page(ram.data())==P::none); // no table: the game's own page stays
+    put(0x021314b0,table);
+    CHECK(tr::trials_page(ram.data())==P::notice);
+    put(notice+0x84,0x00620104);CHECK(tr::trials_page(ram.data())==P::notice);
+    for(const uint32_t quest:{390u,210u}){
+        put(notice+0x84,quest<<16|4);CHECK(tr::trials_page(ram.data())==P::none);
+    }
+    put(notice+0x84,0x00550008);CHECK(tr::trials_page(ram.data())==P::none); // Dispatch
+    put(notice+0x84,0x00550004);put(0x021314b0,table+1);CHECK(tr::trials_page(ram.data())==P::none);
+    put(0x021314b0,0x023ffff0);CHECK(tr::trials_page(ram.data())==P::none);
+    put(0x021314b0,table);
     // Back to the list, then out to the Pub menu.
     put(room+0xd4,0);put(room+0xd0,list);CHECK(tr::trials_page(ram.data())==P::list);
     put(room+0xd0,0);CHECK(tr::trials_page(ram.data())==P::none);

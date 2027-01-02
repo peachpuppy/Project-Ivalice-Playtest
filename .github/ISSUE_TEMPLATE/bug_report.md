@@ -5,7 +5,7 @@ title: ''
 labels: bug
 ---
 
-<!-- Please don't attach whole log files, saves or any game files. Logs can contain your Windows
+<!-- Please don't attach whole log files, saves or any game files. Logs can contain your
 user name and folder names. If we need more detail we'll ask for a short excerpt, with personal
 folder names replaced by "...". Security problems: see .github/SECURITY.md (report privately). -->
 
@@ -19,4 +19,6 @@ folder names replaced by "...". Security problems: see .github/SECURITY.md (repo
 
 **Controller (if a button is the problem):**
 
-**Windows version, processor and memory (if Setup failed):**
+**Windows version, or the name of your handheld or Linux version:**
+
+**Processor and memory (if Setup failed):**

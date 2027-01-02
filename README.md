@@ -14,6 +14,7 @@ needs some real testing. Both use the same in-game save, so you can switch at an
 
 **New in v0.4.10**
 
+- Setup is much faster: about 4 to 6 minutes on our Windows test laptop instead of 19.
 - A public package for Linux and SteamOS, with a Setup that starts with a double click.
 - The game folder can be moved or renamed after Setup. On Linux, open Setup in it once more afterwards.
 - In Widescreen, the Save and Load pages always have the 16:9 layout now, and the wood behind the menus is there on the
@@ -69,7 +70,24 @@ game. To build from the source instead, see [PLAYTESTING.md](PLAYTESTING.md).
 folder and run Setup there. **If the game could not save**, fix the problem and start the game again from the same
 folder: it brings back what you had saved.
 
-**Antivirus warnings**
+## Download and play (SteamOS / Linux, 64-bit)
+
+You need the same game file as on Windows (see "Required game version" above).
+
+1. Download **project-ivalice-linux.tar.gz** from the
+   [latest release](https://github.com/peachpuppy/Project-Ivalice-Playtest/releases/latest). On SteamOS, switch to
+   Desktop Mode, right-click the file and choose Extract > Extract here.
+2. Open the folder, double-click **Project Ivalice Setup**, choose Launch and pick your game file. The first time, Setup
+   asks before it downloads a compiler (about 250 MB). On a Legion Go S it took 10 to 15 minutes, plus that download.
+   Allow about 10 GB of free space and keep a handheld plugged in.
+3. At the end Setup offers to add the game to Steam. Then you can start it from Gaming Mode.
+
+It was tested on one Legion Go S. **If you have a Steam Deck or another handheld, please tell us how it goes.** The
+README in the folder explains saves, updates, other distributions and how to remove the game. Your save is
+`~/.local/share/project-ivalice/saves/current.bin`.
+
+## Antivirus warnings
+
 
 If Windows or your antivirus flags a file, leave the warning in place. Don't override it.
 If the release notes list a SHA-256, compare it with the ZIP's checksum. A matching checksum confirms the download
@@ -118,6 +136,8 @@ compiled into a native x86-64 program. There is no emulator CPU in the play loop
   its portrait was repaired.
 - On a second Windows PC, with a slightly earlier package: a full Setup in 3 minutes 10 seconds, a Setup stopped halfway and done
   again, and an update from v0.4.9. The test save and the changed controls were still there.
+- The Linux download was installed on a Legion Go S, added to Steam and started from there. A save from v0.4.9 loaded, and
+  the map and menus answered to button presses sent by a script.
 - All automatic tests passed: 561 on Windows and 355 on Linux.
 - The launcher's recovery after a crash was tested with invented saves.
 
@@ -144,7 +164,8 @@ real controller, or checked the sound by ear.
 2. The pinned [ndsrecomp](https://github.com/RetroPortingToolKit/ndsrecomp) translator
    (commit 54967a4) turns those ranges into C. Hot loops are stitched into larger native
    blocks by `tools/prepare_region_blocks.py`.
-3. The Windows ZIP uses its bundled compiler to build the game and runtime. The developer build uses CMake.
+3. The Windows ZIP uses its bundled compiler to build the game and runtime. On Linux, Setup uses a compiler in an Ubuntu
+   container. The developer build uses CMake.
 
 The recipe holds only addresses, names, fingerprints and small edit instructions for the
 generated C (line numbers plus short declarations), never game bytes.
@@ -168,7 +189,7 @@ The Windows and Linux downloads also include third-party tools with their own li
 the bundled `ndsrecomp` translator uses the PolyForm Noncommercial License 1.0.0, with separate
 terms for its MIT- and GPL-licensed components, so the playtest may only be used and shared for
 noncommercial purposes. That translator is source-available rather than open source; it is
-not part of this repository. The ZIP also bundles the llvm-mingw compiler (Apache-2.0 with LLVM
+not part of this repository. The Windows ZIP also bundles the llvm-mingw compiler (Apache-2.0 with LLVM
 exception, plus MinGW-w64 runtime terms) and the Python embeddable package (PSF License). See the
 [third-party notices](docs/THIRD_PARTY_NOTICES.md) for a table of every component, its licence and
 where its notices and source are.
